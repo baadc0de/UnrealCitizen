@@ -1,6 +1,7 @@
 #include "SCRpcRender.h"
 #if SC_WITH_RPC
 #include "SCRenderPath.h"
+#include "SCLook.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -24,6 +25,7 @@
 #include "SceneManagement.h"
 #include "SceneView.h"
 #include "SceneViewExtension.h"
+#include "RenderUtils.h"
 #include "ShowFlags/PostProcessShowFlags.h"
 #include "Slate/SceneViewport.h"
 #include "SCViewerSubsystem.h"
@@ -245,7 +247,7 @@ template<typename T> void EncodeSDR(const TArray<FFloat16Color>& Pixels, TArray6
         Dest.Add(TNumericLimits<T>::Max());
     }
 }
-bool SaveFrame(const FString& Filename, const FString& Format, const TArray<FFloat16Color>& Pixels, int32 W, int32 H)
+bool SaveFrame(const FString& Filename, const FString& Format, const TArray<FFloat16Color>& Pixels, int32 W, int32 H, bool bFastPng = false)
 {
     const bool bEXR = Format == TEXT("exr");
     auto& Module = FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
@@ -266,7 +268,7 @@ bool SaveFrame(const FString& Filename, const FString& Format, const TArray<FFlo
         OK = Wrapper->SetRaw(Words.GetData(), Words.Num() * sizeof(uint16), W, H, ERGBFormat::RGBA, 16);
     }
     if (!OK) return false;
-    const TArray64<uint8>& Data = Wrapper->GetCompressed();
+    const TArray64<uint8>& Data = Wrapper->GetCompressed(bFastPng && !bEXR ? int32(EImageCompressionQuality::Uncompressed) : 0);
     return !Data.IsEmpty() && FFileHelper::SaveArrayToFile(Data, *Filename);
 }
 FString FileAt(const FString& Dir, const FString& Format, int32 Index)
@@ -285,6 +287,8 @@ bool FSCRpcRender::Start(UWorld* InWorld, const TSharedPtr<FJsonObject>& Body, F
         return false;
     Remaining = Warmup;
     Outputs.Reset();
+    bFastPng = false;
+    Body->TryGetBoolField(TEXT("fast_png"), bFastPng);
     const TArray<TSharedPtr<FJsonValue>>* Array;
     if (!Body->HasField(TEXT("outputs"))) Outputs.Add(TEXT("png16"));
     else if (Body->TryGetArrayField(TEXT("outputs"), Array))
@@ -345,6 +349,8 @@ bool FSCRpcRender::Start(UWorld* InWorld, const TSharedPtr<FJsonObject>& Body, F
     }
     if (Outputs.Contains(TEXT("exr"))) Linear.Reset(CreateCapture(InWorld, Width, Height, ExrSource));
     if (Outputs.Contains(TEXT("png8")) || Outputs.Contains(TEXT("png16"))) Sdr.Reset(CreateCapture(InWorld, Width, Height, PngSource));
+    if (String(Body, TEXT("quality")) == TEXT("picture"))
+        PictureQuality = MakeUnique<SCLook::FPictureQuality>(IsRayTracingEnabled());
     MainLook = FSceneViewExtensions::NewExtension<FSCRenderMainLook>(GEngine->GameViewport->Viewport);
     if (Sdr) MainLook->SdrTarget = Sdr->TextureTarget->GameThread_GetRenderTargetResource();
     if (Linear) MainLook->LinearTarget = Linear->TextureTarget->GameThread_GetRenderTargetResource();
@@ -492,7 +498,7 @@ bool FSCRpcRender::CaptureFrame(bool bWrite, FString& Error)
         {
             if ((Format == TEXT("exr")) != (Capture == Linear.Get())) continue;
             const FString File = FileAt(Dir, Format, Index);
-            if (!SaveFrame(File, Format, Pixels, Width, Height)) { Error = TEXT("write failed: ") + File; return false; }
+            if (!SaveFrame(File, Format, Pixels, Width, Height, bFastPng)) { Error = TEXT("write failed: ") + File; return false; }
         }
     }
     if (bWrite)
@@ -605,6 +611,7 @@ void FSCRpcRender::EndCapture()
 
     for (auto* Component : {Sdr.Get(), Linear.Get()}) if (Component) Component->DestroyComponent();
     Sdr.Reset(); Linear.Reset(); MainLook.Reset(); ApplyCamera = {};
+    PictureQuality.Reset();
 }
 void FSCRpcRender::BeginEncode()
 {

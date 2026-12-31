@@ -7,6 +7,7 @@
 
 #include "Components/SceneCaptureComponent2D.h"
 class FSCRenderMainLook;
+namespace SCLook { class FPictureQuality; }
 
 class FSCRpcRender
 {
@@ -30,6 +31,7 @@ private:
     FString Codec, Encoded;
     FProcHandle Encoder;
     bool bActive = false, bFixed = false, bOldFixed = false;
+    bool bFastPng = false;
     double OldDelta = 0, Started = 0, Finished = 0, Fps = 30, QuietSince = -1;
     int32 Width = 0, Height = 0, Total = 0, Warmup = 0, Remaining = 0, Index = 0, NextStep = 0, Holds = 0;
     FString Dir, Failure;
@@ -41,5 +43,6 @@ private:
     FCamera ApplyCamera;
     TOptional<FTransform> CapturePose;
     TSharedPtr<FSCRenderMainLook, ESPMode::ThreadSafe> MainLook;
+    TUniquePtr<SCLook::FPictureQuality> PictureQuality;
     TStrongObjectPtr<USceneCaptureComponent2D> Sdr, Linear;
 };

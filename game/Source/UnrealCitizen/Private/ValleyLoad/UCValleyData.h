@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 
 class AActor;
+class UInstancedSkinnedMeshComponent;
 class UInstancedStaticMeshComponent;
 class UStaticMeshComponent;
 class UWorld;
@@ -24,6 +25,7 @@ struct FUCValleyData
     struct FPart
     {
         const UInstancedStaticMeshComponent* Source = nullptr;
+        const UInstancedSkinnedMeshComponent* Skinned = nullptr;
         bool bPlant = false;
         FInstances Full, BlockersAndRocks;
     };
@@ -35,7 +37,8 @@ struct FUCValleyData
     FUCValleyCounts Counts;
     FVector ForestPoint = FVector::ZeroVector;
 
-    bool Read(UWorld& World, const FString& Folder, FString& Error);
+    UNREALCITIZEN_API bool Read(UWorld& World, const FString& Folder, FString& Error,
+        TMap<FIntVector, int32>* SkinnedTreesByTile = nullptr);
     double SpanCm() const { return (Posts - 1) * double(StepMm) / 10; }
     double HeightCm(double X, double Y) const;
     FSCTerrainTile FlightTile(int32 X, int32 Y) const;

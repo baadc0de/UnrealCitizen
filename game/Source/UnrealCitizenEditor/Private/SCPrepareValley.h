@@ -45,6 +45,8 @@ struct FKitMesh
 {
     FString Glb, Surface;
     bool bPlant = false;
+    bool bLiving = false;
+    bool bWindCover = false;
 };
 struct FGrid
 {
@@ -88,7 +90,8 @@ FSCTerrainTile GroundTile(const FValley& Valley, const FTile& Tile);
 
 /** The level's content in World: one actor that holds the ground's tiles, what stands on them as instanced components, and
  *  one hidden collider per tile. Its assets are in ASCVehicle::SourcePaths for the cook, named after Source. */
-ASCVehicle* Place(UWorld& World, const FValley& Valley, const FString& KitFolder, const FString& Source, double FloorZ, FString& Error);
+ASCVehicle* Place(UWorld& World, const FValley& Valley, const FString& KitFolder, const FString& Source, double FloorZ, FString& Error,
+    const FString& WindRoot = FString());
 /** The sun and the sky of the Viewer_Daylight map. */
 void AddSky(UWorld& World);
 /** Read, Place and AddSky in the editor's new, empty level, its assets cooked (materials under Root, the rest in Shared) and
