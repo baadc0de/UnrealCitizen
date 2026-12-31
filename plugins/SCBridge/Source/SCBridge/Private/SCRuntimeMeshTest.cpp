@@ -1,9 +1,265 @@
 // sc.RuntimeMesh.Test (WP-U7): builds meshes with Nanite, ray tracing and collision, on request cards and a distance
-// field, in a running game, puts them into the level and logs what each cost. Development games only; nothing runs until it is typed.
+// field, in a running game, puts them into the level and logs what each cost. WP-W9 pull request B adds what the cost
+// of a tile needs (docs/work-packages/WP-W9-planet-in-unreal.md section 4): `collision=0`, a planet tile (`tile=planet`),
+// `rings`, a camera path beside which the tiles install, and the logs that say what was measured alone and what beside
+// the camera. Development games only; nothing runs until it is typed. The options, the planet tile and the rings
+// layout (SCRuntimeMeshTest.h) need no world and no Nanite, so tests check them where no game runs
+// (SCRuntimeMeshTestTests.cpp); the command itself is the guarded half below.
+#include "SCRuntimeMeshTest.h"
 #include "CoreMinimal.h"
+#include "HAL/IConsoleManager.h"
+#include "StaticMeshAttributes.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogSCRuntimeMesh, Log, All);
+
+namespace SCRuntimeMeshTest
+{
+// Relief in cm over world position: hills with finer bumps on them. Any smooth function stands in for the planet's
+// heights (WP-W9 section 4); the real ones come from uc-planet, which is not linked here.
+float Relief(float X, float Y)
+{
+    const auto Noise = [X, Y](float Period) { return FMath::PerlinNoise2D(FVector2D(X + 1234.5f, Y - 987.6f) / Period); };
+    return 1500.0f * Noise(9000.0f) + 350.0f * Noise(1700.0f) + 60.0f * Noise(370.0f);
+}
+
+int32 PlanetHeightMm(int64 Xmm, int64 Ymm)
+{
+    return int32(10.0 * Relief(float(double(Xmm) / 10.0), float(double(Ymm) / 10.0)));
+}
+
+bool DescribePlanetTile(const FPlanetTile& Tile, FSCDerivedMesh& Out, FString& Error)
+{
+    // The posts, (64 + 3)² of them: the outermost only shape the normals (SCTerrainTile.h).
+    FSCTerrainTile Posts;
+    Posts.Quads = PlanetQuads;
+    Posts.StepMm = PlanetStepMm;
+    Posts.CentreMm = FIntVector(Tile.TileX * PlanetTileMm, Tile.TileY * PlanetTileMm, 0);
+    const int32 Stride = Posts.Stride();
+    Posts.Heights.SetNumUninitialized(Stride * Stride);
+    Posts.Weights.SetNumUninitialized(Stride * Stride);
+    Posts.Cover.SetNumUninitialized(Stride * Stride);
+    Posts.Climate.SetNumUninitialized(Stride * Stride);
+    const int64 BaseX = int64(Tile.TileX) * PlanetTileMm, BaseY = int64(Tile.TileY) * PlanetTileMm;
+    const auto Noise = [](int64 X, int64 Y, float PeriodMm) { return FMath::PerlinNoise2D(FVector2D(float(X), float(Y)) / PeriodMm); };
+    for (int32 J = -1; J <= PlanetQuads + 1; ++J)
+        for (int32 I = -1; I <= PlanetQuads + 1; ++I)
+        {
+            const int32 Post = (J + 1) * Stride + (I + 1);
+            const int64 X = BaseX + I * int64(PlanetStepMm), Y = BaseY + J * int64(PlanetStepMm);
+            Posts.Heights[Post] = PlanetHeightMm(X, Y);
+            // The layers' shares (soil, scree, rock, sand) and the cover, moisture and warmth of UV1 and UV2: any
+            // smooth functions (WP-W9 section 4), rock rising with the slope, the shares summing to 255.
+            const double Slope = (FMath::Abs(PlanetHeightMm(X + PlanetStepMm, Y) - PlanetHeightMm(X - PlanetStepMm, Y)) +
+                                 FMath::Abs(PlanetHeightMm(X, Y + PlanetStepMm) - PlanetHeightMm(X, Y - PlanetStepMm))) / double(2 * PlanetStepMm);
+            const double Rock = FMath::SmoothStep(0.1, 0.5, Slope);
+            const double Soil = (1.0 - Rock) * (0.55 + 0.2 * Noise(X, Y, 26000.f));
+            const double Scree = Rock * (0.3 + 0.3 * Noise(X, Y, 11000.f));
+            const double Sand = FMath::Max(0.0, 1.0 - Rock - Soil - Scree) * (0.5 + 0.5 * Noise(X, Y, 41000.f));
+            const double Sum = FMath::Max(1e-3, Rock + Soil + Scree + Sand);
+            Posts.Weights[Post] = FColor(uint8(255.5 * Rock / Sum), uint8(255.5 * Scree / Sum), uint8(255.5 * Soil / Sum), uint8(255.5 * Sand / Sum));
+            Posts.Cover[Post] = FVector2f(float((1.0 - Rock) * (0.5 + 0.5 * Noise(X, Y, 19000.f))), float(0.5 + 0.5 * Noise(X, Y, 23000.f)));
+            Posts.Climate[Post] = FVector2f(float(0.5 + 0.5 * Noise(X, Y, 31000.f)), float(0.9 - FMath::Abs(double(Y)) / 4.0e8));
+        }
+    Posts.SkirtMm = 2000; // a leaf's measured depth stands in (WP-W9 section 5.1 names the real one)
+    Posts.BodyCentreCm = FVector(0, 0, -double(PlanetRadiusMm) / 10.0); // a 1,000 km body: the skirt drops radially (section 5.3)
+    Posts.bUV0FromCentre = true; // UV0 in metres from the tile's centre, Nanite's 14-bit step below a pixel (section 5.3)
+    if (!SCTerrainTile::Describe(Posts, Out, Error)) return false;
+    if (!Tile.bSea) return true;
+
+    // The sea (section 5.6): the tile's own grid at its sea level — the centre post's height is the stand-in's level —
+    // as a second section, its depth in the vertex colour. The sea material is WP-W9 M's; this one is measured, not seen.
+    const int32 Centre = (PlanetQuads / 2 + 1) * Stride + PlanetQuads / 2 + 1;
+    const double SeaMm = Posts.Heights[Centre];
+    FMeshDescription& Mesh = Out.Description;
+    FStaticMeshAttributes Attributes(Mesh);
+    const FPolygonGroupID Group = Mesh.CreatePolygonGroup();
+    Attributes.GetPolygonGroupMaterialSlotNames()[Group] = TEXT("Slot_1");
+    Out.MaterialNames.Add(TEXT("Sea"));
+    const auto Positions = Attributes.GetVertexPositions();
+    const auto Normals = Attributes.GetVertexInstanceNormals();
+    const auto Tangents = Attributes.GetVertexInstanceTangents();
+    const auto Signs = Attributes.GetVertexInstanceBinormalSigns();
+    const auto Colors = Attributes.GetVertexInstanceColors();
+    const auto UVs = Attributes.GetVertexInstanceUVs();
+    TArray<FVertexInstanceID> Grid;
+    Grid.Reserve((PlanetQuads + 1) * (PlanetQuads + 1));
+    for (int32 J = 0; J <= PlanetQuads; ++J)
+        for (int32 I = 0; I <= PlanetQuads; ++I)
+        {
+            const double X = I * PlanetStepMm - PlanetTileMm / 2.0, Y = J * PlanetStepMm - PlanetTileMm / 2.0;
+            const FVertexID Id = Mesh.CreateVertex();
+            Positions[Id] = FVector3f(X / 10.0, Y / 10.0, SeaMm / 10.0);
+            const FVertexInstanceID Corner = Mesh.CreateVertexInstance(Id);
+            Normals[Corner] = FVector3f::UpVector;
+            Tangents[Corner] = FVector3f(1, 0, 0);
+            Signs[Corner] = 1.f; // V grows along +Y
+            UVs.Set(Corner, 0, FVector2f(X / 1000.0, Y / 1000.0));
+            UVs.Set(Corner, 1, FVector2f::ZeroVector);
+            UVs.Set(Corner, 2, FVector2f::ZeroVector);
+            const double Depth = FMath::Clamp((SeaMm - Posts.Heights[(J + 1) * Stride + (I + 1)]) / 100000.0, 0.0, 1.0); // metres over the sea
+            Colors[Corner] = FVector4f(float(Depth), 0.f, 0.f, 1.f);
+            Grid.Add(Corner);
+        }
+    for (int32 J = 0; J < PlanetQuads; ++J)
+        for (int32 I = 0; I < PlanetQuads; ++I)
+        {
+            const FVertexInstanceID A = Grid[J * (PlanetQuads + 1) + I], B = Grid[J * (PlanetQuads + 1) + I + 1],
+                                    C = Grid[(J + 1) * (PlanetQuads + 1) + I + 1], D = Grid[(J + 1) * (PlanetQuads + 1) + I];
+            Mesh.CreateTriangle(Group, {A, C, B});
+            Mesh.CreateTriangle(Group, {A, D, C});
+        }
+    return true;
+}
+
+void RingsTiles(TArray<FPlacedTile>& Out)
+{
+    Out.Reset();
+    const double EdgeCm = PlanetTileMm / 10.0;
+    for (int32 Level = 0; Level < RingLevels; ++Level)
+    {
+        const double Scale = double(uint64(1) << Level); // each level twice as wide as the one before
+        const double RadiusCm = RingTilesPerLevel * EdgeCm * Scale / (2.0 * UE_DOUBLE_PI); // the ring's tiles edge to edge
+        for (int32 K = 0; K < RingTilesPerLevel; ++K)
+        {
+            const double Angle = 2.0 * UE_DOUBLE_PI * K / RingTilesPerLevel;
+            FPlacedTile& Tile = Out.AddDefaulted_GetRef();
+            Tile.Level = Level;
+            Tile.TileX = K - RingTilesPerLevel / 2;
+            Tile.TileY = Level * RingTilesPerLevel + K;
+            Tile.Place = FTransform(FQuat::Identity, FVector(RadiusCm * FMath::Cos(Angle), RadiusCm * FMath::Sin(Angle), AboveTheLevel),
+                FVector(Scale, Scale, 1.0));
+        }
+    }
+}
+
+FString Usage()
+{
+    return TEXT("sc.RuntimeMesh.Test tile|tiles|ring|rings|sun|clear [count=] [sections=] [budget_ms=] [workers=] [before=] "
+                "[lux=] [fallback=0..1] [field=0..126] [cards=0|1] [material=] [collision=0|1] [tile=bare|planet] [camera=<m/s>]");
+}
+
+bool Parse(const TArray<FString>& Args, FOptions& Out, FString& Refusal)
+{
+    Out = FOptions();
+    Refusal.Reset();
+    const FString Kind = Args.IsEmpty() ? FString() : Args[0];
+    if (Kind == TEXT("tile")) Out.Kind = EKind::Tile;
+    else if (Kind == TEXT("tiles")) { Out.Kind = EKind::Tiles; Out.Count = 500; }
+    else if (Kind == TEXT("ring")) Out.Kind = EKind::Ring;
+    else if (Kind == TEXT("rings")) Out.Kind = EKind::Rings;
+    else if (Kind == TEXT("sun")) Out.Kind = EKind::Sun;
+    else if (Kind == TEXT("clear")) Out.Kind = EKind::Clear;
+    else Refusal = Usage();
+    if (!Refusal.IsEmpty()) return false;
+    Out.Sections = Out.Kind == EKind::Ring ? 6 : 1;
+
+    for (int32 I = 1; I < Args.Num(); ++I)
+    {
+        const FString& Token = Args[I];
+        const int32 Equal = Token.Find(TEXT("="));
+        if (Equal == INDEX_NONE) { Refusal = Usage(); return false; }
+        const FString Name = Token.Left(Equal), Value = Token.Mid(Equal + 1);
+        const auto NotANumber = [&Refusal, &Token] { Refusal = FString::Printf(TEXT("%ls needs a number"), *Token); };
+        if (Name == TEXT("count"))
+        {
+            if (!LexTryParseString(Out.Count, *Value)) { NotANumber(); return false; }
+            if (Out.Kind == EKind::Rings) { Refusal = TEXT("rings takes 45 tiles on each of eleven levels: no count="); return false; }
+        }
+        else if (Name == TEXT("sections")) { if (!LexTryParseString(Out.Sections, *Value)) { NotANumber(); return false; } }
+        else if (Name == TEXT("budget_ms")) { if (!LexTryParseString(Out.BudgetMs, *Value)) { NotANumber(); return false; } }
+        else if (Name == TEXT("workers")) { if (!LexTryParseString(Out.Workers, *Value)) { NotANumber(); return false; } }
+        else if (Name == TEXT("before")) { if (!LexTryParseString(Out.FramesBefore, *Value)) { NotANumber(); return false; } }
+        else if (Name == TEXT("lux")) { if (!LexTryParseString(Out.Lux, *Value)) { NotANumber(); return false; } }
+        else if (Name == TEXT("fallback")) { if (!LexTryParseString(Out.FallbackPercent, *Value)) { NotANumber(); return false; } }
+        else if (Name == TEXT("field")) { if (!LexTryParseString(Out.DistanceFieldVoxels, *Value)) { NotANumber(); return false; } }
+        else if (Name == TEXT("cards") || Name == TEXT("collision"))
+        {
+            bool& To = Name == TEXT("cards") ? Out.bCards : Out.bCollision;
+            if (Value == TEXT("0")) To = false;
+            else if (Value == TEXT("1")) To = true;
+            else { Refusal = FString::Printf(TEXT("%ls is 0 or 1"), *Token); return false; }
+        }
+        else if (Name == TEXT("material")) Out.MaterialPath = Value;
+        else if (Name == TEXT("tile"))
+        {
+            if (Out.Kind == EKind::Ring || Out.Kind == EKind::Sun || Out.Kind == EKind::Clear)
+            {
+                Refusal = TEXT("tile= is for tile, tiles and rings");
+                return false;
+            }
+            if (Value != TEXT("bare") && Value != TEXT("planet")) { Refusal = TEXT("tile= is bare or planet"); return false; }
+            Out.bPlanet = Value == TEXT("planet");
+            if (Out.Kind == EKind::Rings && !Out.bPlanet)
+            {
+                Refusal = TEXT("rings builds the planet tile: tile=bare is for tile and tiles");
+                return false;
+            }
+        }
+        else if (Name == TEXT("camera"))
+        {
+            if (Out.Kind == EKind::Sun || Out.Kind == EKind::Clear)
+            {
+                Refusal = TEXT("camera= is for tile, tiles, ring and rings");
+                return false;
+            }
+            if (!LexTryParseString(Out.CameraMps, *Value) || Out.CameraMps <= 0.0)
+            {
+                Refusal = TEXT("camera= needs a speed in metres a second");
+                return false;
+            }
+        }
+        else
+        {
+            Refusal = FString::Printf(TEXT("unknown option %ls: %ls"), *Token, *Usage());
+            return false;
+        }
+    }
+    // WP-U7's clamps keep their numbers; a planet tile takes one optional second section.
+    if (Out.Kind == EKind::Ring)
+    {
+        Out.Sections = FMath::Clamp(Out.Sections, 1, 64);
+        Out.Count = FMath::Clamp(Out.Count, 1, 1000);
+    }
+    else
+    {
+        Out.Count = FMath::Clamp(Out.Count, 1, 4096);
+        if (Out.bPlanet || Out.Kind == EKind::Rings) Out.Sections = FMath::Clamp(Out.Sections, 1, 2);
+    }
+    Out.Workers = FMath::Max(1, Out.Workers);
+    return true;
+}
+
+bool FScopedClipmapLastLevel::Hold(int32 Level, FString& Error)
+{
+    IConsoleVariable* const Var = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Shadow.Virtual.Clipmap.LastLevel"));
+    if (!Var)
+    {
+        Error = TEXT("the build has no console variable r.Shadow.Virtual.Clipmap.LastLevel");
+        return false;
+    }
+    Old = Var->GetInt();
+    bHeld = true;
+    Var->SetWithCurrentPriority(Level);
+    UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_CLIPMAP set=%d was=%d", Level, Old);
+    return true;
+}
+
+void FScopedClipmapLastLevel::Release()
+{
+    if (!bHeld) return;
+    bHeld = false;
+    if (IConsoleVariable* const Var = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Shadow.Virtual.Clipmap.LastLevel")))
+    {
+        Var->SetWithCurrentPriority(Old);
+        UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_CLIPMAP restored=%d", Old);
+    }
+}
+} // namespace SCRuntimeMeshTest
 
 #if SC_WITH_MESH_BUILDER
 #include "Algo/Count.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
@@ -13,7 +269,8 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
-#include "HAL/IConsoleManager.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "DynamicRHI.h"
 #include "PrimitiveSceneProxy.h"
@@ -21,24 +278,18 @@
 #include "RenderingThread.h"
 #include "SCRuntimeMesh.h"
 
-DEFINE_LOG_CATEGORY_STATIC(LogSCRuntimeMesh, Log, All);
-
 namespace
 {
 const FName TestTag(TEXT("SCRuntimeMeshTest"));
 constexpr int32 TileQuads = 64;
 constexpr float QuadCm = 100.0f;
 constexpr float TileCm = TileQuads * QuadCm;
-constexpr double AboveTheLevel = 100000.0; // cm: clear of whatever the level has at its origin
+constexpr float PlanetTileCm = float(SCRuntimeMeshTest::PlanetTileMm) / 10.0f;
+// The camera path (WP-W9 section 4): 215 m over the level — some 200 m over the ground — pitched 20 degrees down,
+// from the west edge of the tiles (the rings' centre), along +X at the speed the caller named. The same every time.
+constexpr double CameraEyeCm = 21500.0, CameraPitch = -20.0;
 // Has the usage flag "Nanite" (a cooked material without it is not drawn as Nanite) and a colour.
 const TCHAR* const TintedMaterial = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
-
-// Relief in cm over world position: hills with finer bumps on them.
-float Height(float X, float Y)
-{
-    const auto Noise = [X, Y](float Period) { return FMath::PerlinNoise2D(FVector2D(X + 1234.5f, Y - 987.6f) / Period); };
-    return 1500.0f * Noise(9000.0f) + 350.0f * Noise(1700.0f) + 60.0f * Noise(370.0f);
-}
 
 void AddVertex(FMeshBuildVertexData& Out, const FVector3f& Position, const FVector3f& Along, const FVector3f& Normal, const FVector2f& UV)
 {
@@ -64,9 +315,9 @@ FSCRuntimeMeshSource TerrainTile(int32 TileX, int32 TileY)
         {
             const float X = I * QuadCm, Y = J * QuadCm, WX = BaseX + X, WY = BaseY + Y;
             // From the height function, not from the triangles: neighbouring tiles agree along their edge.
-            const FVector3f AlongX(2 * QuadCm, 0, Height(WX + QuadCm, WY) - Height(WX - QuadCm, WY));
-            const FVector3f AlongY(0, 2 * QuadCm, Height(WX, WY + QuadCm) - Height(WX, WY - QuadCm));
-            AddVertex(Out.Vertices, {X, Y, Height(WX, WY)}, AlongX, (AlongX ^ AlongY).GetSafeNormal(), {WX / 400.0f, WY / 400.0f});
+            const FVector3f AlongX(2 * QuadCm, 0, SCRuntimeMeshTest::Relief(WX + QuadCm, WY) - SCRuntimeMeshTest::Relief(WX - QuadCm, WY));
+            const FVector3f AlongY(0, 2 * QuadCm, SCRuntimeMeshTest::Relief(WX, WY + QuadCm) - SCRuntimeMeshTest::Relief(WX, WY - QuadCm));
+            AddVertex(Out.Vertices, {X, Y, SCRuntimeMeshTest::Relief(WX, WY)}, AlongX, (AlongX ^ AlongY).GetSafeNormal(), {WX / 400.0f, WY / 400.0f});
         }
     constexpr uint32 Row = TileQuads + 1;
     for (uint32 J = 0; J < TileQuads; ++J)
@@ -138,26 +389,52 @@ class FTest : public TSharedFromThis<FTest>
 public:
     struct FJob
     {
-        TFunction<FSCRuntimeMeshSource()> Make;
+        FString Name;
         FTransform Place;
         int32 Materials = 1;
+        bool bPlanet = false; // SCTerrainTile::SetUpPlanet sets the component up, and the tile builds without collision
+        int32 TileX = 0, TileY = 0;
+        bool bSea = false;
+        int64 CentreXmm = 0, CentreYmm = 0, RadialMm = 0; // the tile's lattice place, for the ground master's offsets
     };
 
-    FTest(UWorld& InWorld, FString InTitle, UMaterialInterface* InMaterial, double InBudgetMs, int32 InWorkers, int32 InFramesBefore, const FSCRuntimeMeshOptions& InOptions)
-        : World(&InWorld), Title(MoveTemp(InTitle)), Material(InMaterial), BudgetMs(InBudgetMs), Workers(InWorkers), FramesBefore(InFramesBefore)
+    FTest(UWorld& InWorld, const SCRuntimeMeshTest::FOptions& InOptions, UMaterialInterface* InMaterial)
+        : World(&InWorld), Title(InOptions.KindWord()), Material(InMaterial), BudgetMs(InOptions.BudgetMs), Workers(InOptions.Workers),
+          FramesBefore(InOptions.FramesBefore), Sections(InOptions.Sections), CameraMps(InOptions.CameraMps),
+          bRings(InOptions.Kind == SCRuntimeMeshTest::EKind::Rings), bPlanet(bRings || InOptions.bPlanet)
     {
-        Work->Options = InOptions;
+        Work->Options.bCards = InOptions.bCards;
+        Work->Options.bCollision = InOptions.bCollision;
+        Work->Options.FallbackPercent = InOptions.FallbackPercent;
+        Work->Options.DistanceFieldVoxels = InOptions.DistanceFieldVoxels;
     }
     // Dropped by the ticker: at the end, after `clear`, when the world has gone and when the game exits.
     ~FTest() { Stop(); }
 
-    // The workers end at their next step, and what they have finished goes with the queue.
-    void Stop() { Work->Cancel.Cancel(); }
+    // The workers end at their next step, the clipmap goes back and the camera stops drawing.
+    void Stop()
+    {
+        Work->Cancel.Cancel();
+        Clipmap.Release();
+        if (Camera.IsValid())
+        {
+            if (Player.IsValid() && Player->GetViewTarget() == Camera.Get())
+            {
+                AActor* const Back = OldView.IsValid() ? OldView.Get() : Player->GetPawn().Get();
+                if (Back) Player->SetViewTarget(Back);
+            }
+            Camera->Destroy();
+        }
+    }
     bool IsIn(const UWorld* Other) const { return World == Other; }
 
     void Start(TArray<FJob>&& InJobs)
     {
         Work->Jobs = MoveTemp(InJobs);
+        // Beside which the tiles install (WP-W9 section 4): the camera starts one tile west of the first, the rings' centre.
+        double West = 0;
+        for (const FJob& Job : Work->Jobs) West = FMath::Min(West, Job.Place.GetTranslation().X - TileCm);
+        CameraStartX = bRings ? 0.0 : West;
         FTSTicker::GetCoreTicker().AddTicker(TEXT("SCRuntimeMeshTest"), 0.0f, [Self = AsShared()](float) { return Self->Tick(); });
     }
 
@@ -184,6 +461,26 @@ private:
         std::atomic<int64> Microseconds = 0;
     };
 
+    // One job's build, on a worker: the bare source through the runtime builder; the planet tile through SCTerrainTile's
+    // description and FSCMeshes::BuildRuntimeNanite, which is the path the planet's tiles take (WP-W9 section 5.3).
+    static TUniquePtr<FSCRuntimeMeshData> Build(const FJob& Job, const FSCRuntimeMeshOptions& Options, const FSCRuntimeMeshCancel& Cancel,
+        FString& Error)
+    {
+        if (!Job.bPlanet) return SCRuntimeMesh::Build(TerrainTile(Job.TileX, Job.TileY), Options, Error, &Cancel);
+        SCRuntimeMeshTest::FPlanetTile Tile;
+        Tile.TileX = Job.TileX;
+        Tile.TileY = Job.TileY;
+        Tile.bSea = Job.bSea;
+        FSCDerivedMesh Mesh;
+        FString DescribeError;
+        if (!SCRuntimeMeshTest::DescribePlanetTile(Tile, Mesh, DescribeError))
+        {
+            Error = DescribeError;
+            return nullptr;
+        }
+        return FSCMeshes::BuildRuntimeNanite(Mesh, Job.Name, Error, &Cancel);
+    }
+
     bool Tick()
     {
         if (!World.IsValid() || World->bIsTearingDown || (Work->Cancel.IsCancelled() && !bRefused)) return false;
@@ -196,6 +493,7 @@ private:
             return true;
         }
         During.Sample();
+        if (Camera.IsValid()) PoseCamera(FPlatformTime::Seconds() - Work->StartSeconds);
         const double FrameStart = FPlatformTime::Seconds();
         TUniquePtr<FBuilt> Built;
         while ((FPlatformTime::Seconds() - FrameStart) * 1000.0 < BudgetMs && !bRefused && Work->Queue.Dequeue(Built)) Place(*Built);
@@ -211,24 +509,64 @@ private:
     {
         bLaunched = true;
         Work->StartSeconds = FPlatformTime::Seconds();
+        if (bRings)
+        {
+            FString Error;
+            if (!Clipmap.Hold(SCRuntimeMeshTest::FScopedClipmapLastLevel::RingsLevel, Error))
+            {
+                UE_LOGF(LogSCRuntimeMesh, Warning, "RUNTIME_MESH_REFUSED %ls", *Error);
+                bRefused = true;
+                Stop();
+                return;
+            }
+        }
+        if (CameraMps > 0)
+        {
+            Player = World->GetFirstPlayerController();
+            Camera = World->SpawnActor<ACameraActor>();
+            if (!Camera.IsValid())
+            {
+                UE_LOGF(LogSCRuntimeMesh, Warning, "RUNTIME_MESH_REFUSED no camera actor for the path");
+                bRefused = true;
+                Stop();
+                return;
+            }
+            Camera->Tags.Add(TestTag);
+            Camera->GetCameraComponent()->bConstrainAspectRatio = false;
+            if (Player.IsValid())
+            {
+                OldView = Player->GetViewTarget();
+                Player->SetViewTarget(Camera.Get());
+            }
+            PoseCamera(0.0);
+        }
+        UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_START test=%ls tiles=%d workers=%d tile=%ls sections=%d collision=%d camera_mps=%.0f",
+            *Title, Work->Jobs.Num(), Workers, bPlanet ? TEXT("planet") : TEXT("bare"), Sections, Work->Options.bCollision, CameraMps);
         for (int32 Worker = 0; Worker < FMath::Min(Workers, Work->Jobs.Num()); ++Worker)
             SCRuntimeMesh::Launch([Work = Work] {
                 const int32 I = Work->NextJob++;
                 if (I >= Work->Jobs.Num() || Work->Cancel.IsCancelled()) return false;
-                auto Source = Work->Jobs[I].Make();
                 auto Built = MakeUnique<FBuilt>();
                 Built->Job = I;
-                Built->Name = Source.Name;
-                Built->Data = SCRuntimeMesh::Build(MoveTemp(Source), Work->Options, Built->Error, &Work->Cancel);
+                Built->Name = Work->Jobs[I].Name;
+                Built->Data = Build(Work->Jobs[I], Work->Options, Work->Cancel, Built->Error);
                 Work->WorkersDone = FPlatformTime::Seconds() - Work->StartSeconds;
                 Work->Queue.Enqueue(MoveTemp(Built));
                 return true;
             });
     }
 
+    void PoseCamera(double Elapsed)
+    {
+        // The path (WP-W9 section 4): a fixed speed along +X from a fixed place, the same every time.
+        const FVector At(CameraStartX + CameraMps * 100.0 * Elapsed, 0.0, SCRuntimeMeshTest::AboveTheLevel + CameraEyeCm);
+        Camera->SetActorLocationAndRotation(At, FRotator(CameraPitch, 0.0, 0.0).Quaternion());
+    }
+
     void Place(FBuilt& Built)
     {
         ++Finished;
+        LastPlaceSeconds = FPlatformTime::Seconds() - Work->StartSeconds;
         if (!Built.Data)
         {
             ++Failed;
@@ -248,8 +586,10 @@ private:
                 Times->Microseconds += Sign * int64(FPlatformTime::Seconds() * 1e6);
             });
         };
+        const FJob& Job = Work->Jobs[Built.Job];
         TArray<UMaterialInterface*> Materials;
-        for (int32 I = 0; I < Work->Jobs[Built.Job].Materials; ++I) Materials.Add(SectionMaterial(I));
+        for (int32 I = 0; I < Job.Materials; ++I)
+            Materials.Add(Job.bPlanet && I == 0 ? Material.Get() : SectionMaterial(I)); // the ground master, untinted
         Mark(-1);
         UStaticMesh* Mesh = SCRuntimeMesh::Install(*Built.Data, Actor.Get(), Materials, Built.Error);
         Mark(1);
@@ -263,10 +603,21 @@ private:
         }
         const double PlaceStart = FPlatformTime::Seconds();
         auto* Component = NewObject<UStaticMeshComponent>(Actor.Get());
-        Component->SetMobility(EComponentMobility::Movable);
-        Component->SetStaticMesh(Mesh);
-        Component->SetWorldTransform(Work->Jobs[Built.Job].Place);
-        Component->SetCollisionProfileName(TEXT("BlockAll"));
+        if (Job.bPlanet)
+        {
+            // The planet's set-up (WP-W9 section 5.3): the mesh before registering, static, no collision, no height
+            // field, and the tile's offsets as custom primitive data for the ground master's wrap.
+            Component->SetStaticMesh(Mesh);
+            Component->SetWorldTransform(Job.Place);
+            SCTerrainTile::SetUpPlanet(*Component, Material.Get(), Job.CentreXmm, Job.CentreYmm, Job.RadialMm);
+        }
+        else
+        {
+            Component->SetMobility(EComponentMobility::Movable);
+            Component->SetStaticMesh(Mesh);
+            Component->SetWorldTransform(Job.Place);
+            Component->SetCollisionProfileName(Work->Options.bCollision ? TEXT("BlockAll") : TEXT("NoCollision"));
+        }
         Component->RegisterComponent();
         const double PlaceMs = (FPlatformTime::Seconds() - PlaceStart) * 1000.0;
         Components.Add(Component);
@@ -281,6 +632,7 @@ private:
             *Built.Name, S.Triangles, S.FallbackTriangles, S.Clusters, S.Pages, S.Cards, S.NaniteMs, S.DistanceFieldMs, S.CardsMs, S.FallbackMs,
             S.CollisionMs, S.BuildThread, S.bBuiltOnGameThread, S.NaniteBytes, S.DistanceFieldBytes, S.FallbackBytes, S.InstallMs, PlaceMs);
         Sum.Triangles += S.Triangles;
+        Sum.Pages += S.Pages;
         Sum.NaniteMs += S.NaniteMs;
         Sum.DistanceFieldMs += S.DistanceFieldMs;
         Sum.CardsMs += S.CardsMs;
@@ -318,16 +670,19 @@ private:
             Hits += Component->LineTraceComponent(Hit, Center + FVector(0, 0, 1e5), Center - FVector(0, 0, 1e5), FCollisionQueryParams(NAME_None, true));
         }
         const int32 N = FMath::Max(1, Components.Num());
+        // What was measured alone and what beside the camera: camera_mps=0 stands still (WP-W9 section 4).
+        const double TilesPerSecond = LastPlaceSeconds > 0 ? Finished / LastPlaceSeconds : 0.0;
         UE_LOGF(LogSCRuntimeMesh, Display,
-            "RUNTIME_MESH_DONE test=%ls meshes=%d failed=%d refused=%d pages_in_use=%u triangles=%d workers=%d worker_wall_s=%.2f all_placed_s=%.2f | mean per mesh: nanite_ms=%.2f "
-            "distance_field_ms=%.2f cards_ms=%.2f fallback_ms=%.2f collision_ms=%.2f cards=%.1f bytes=%lld | game thread: mean_ms=%.3f worst_mesh_ms=%.3f "
-            "worst_tick_ms=%.2f render_thread_ms=%.3f",
-            *Title, Components.Num(), Failed, bRefused, SCRuntimeMesh::UsedPages(), Sum.Triangles, Threads.Num(), Work->WorkersDone.load(), DoneSeconds, Sum.NaniteMs / N, Sum.DistanceFieldMs / N,
-            Sum.CardsMs / N, Sum.FallbackMs / N, Sum.CollisionMs / N, double(Sum.Cards) / N, TotalBytes / N, Sum.InstallMs / N, WorstInstallMs, WorstTickMs,
-            RenderTimes->Microseconds.load() / 1000.0 / N);
+            "RUNTIME_MESH_DONE test=%ls meshes=%d failed=%d refused=%d pages_in_use=%u triangles=%d workers=%d worker_wall_s=%.2f all_placed_s=%.2f | "
+            "mean per mesh: nanite_ms=%.2f distance_field_ms=%.2f cards_ms=%.2f fallback_ms=%.2f collision_ms=%.2f cards=%.1f pages=%.1f bytes=%lld | "
+            "game thread: mean_ms=%.3f worst_mesh_ms=%.3f worst_tick_ms=%.2f render_thread_ms=%.3f | rate: tiles_per_second=%.1f camera_mps=%.0f",
+            *Title, Components.Num(), Failed, bRefused, SCRuntimeMesh::UsedPages(), Sum.Triangles, Threads.Num(), Work->WorkersDone.load(), DoneSeconds,
+            Sum.NaniteMs / N, Sum.DistanceFieldMs / N, Sum.CardsMs / N, Sum.FallbackMs / N, Sum.CollisionMs / N, double(Sum.Cards) / N,
+            double(Sum.Pages) / N, TotalBytes / N, Sum.InstallMs / N, WorstInstallMs, WorstTickMs, RenderTimes->Microseconds.load() / 1000.0 / N,
+            TilesPerSecond, CameraMps);
         UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_FRAMES test=%ls before: %ls | during: %ls", *Title, *Before.Describe(), *During.Describe());
-        UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_DRAWN test=%ls scene_proxies=%d nanite_proxies=%d complex_trace_hits=%d/%d", *Title, Proxies, NaniteProxies,
-            Hits, Components.Num());
+        UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_DRAWN test=%ls scene_proxies=%d nanite_proxies=%d complex_trace_hits=%d/%d", *Title, Proxies,
+            NaniteProxies, Hits, Components.Num());
     }
 
     TWeakObjectPtr<UWorld> World;
@@ -335,15 +690,21 @@ private:
     TStrongObjectPtr<UMaterialInterface> Material;
     TArray<TStrongObjectPtr<UMaterialInterface>> Tinted;
     double BudgetMs;
-    int32 Workers, FramesBefore;
+    int32 Workers, FramesBefore, Sections;
+    double CameraMps, CameraStartX = 0;
+    bool bRings, bPlanet;
     TSharedRef<FWork> Work = MakeShared<FWork>();
     TWeakObjectPtr<AActor> Actor;
+    TWeakObjectPtr<ACameraActor> Camera;
+    TWeakObjectPtr<APlayerController> Player;
+    TWeakObjectPtr<AActor> OldView;
     TArray<TWeakObjectPtr<UStaticMeshComponent>> Components;
+    SCRuntimeMeshTest::FScopedClipmapLastLevel Clipmap;
     TSharedRef<FRenderTimes> RenderTimes = MakeShared<FRenderTimes>();
     TSet<uint32> Threads;
     FFrameTimes Before, During;
     FSCRuntimeMeshStats Sum;
-    double DoneSeconds = 0, WorstTickMs = 0, WorstInstallMs = 0;
+    double DoneSeconds = 0, LastPlaceSeconds = 0, WorstTickMs = 0, WorstInstallMs = 0;
     int64 TotalBytes = 0;
     int32 Finished = 0, Failed = 0, FramesAfter = 0;
     bool bLaunched = false, bRefused = false;
@@ -373,28 +734,16 @@ void AddSun(UWorld& World, float Lux)
 
 void RunTest(const TArray<FString>& Args, UWorld* World)
 {
-    const FString Line = FString::Join(Args, TEXT(" "));
-    const FString Kind = Args.IsEmpty() ? FString() : Args[0];
-    int32 Count = Kind == TEXT("tiles") ? 500 : 1, Sections = 6, Workers = 1000, FramesBefore = 120;
-    float BudgetMs = 2.0f, Lux = 2500.0f;
-    FString MaterialPath = TintedMaterial;
-    FSCRuntimeMeshOptions Options;
-    FParse::Value(*Line, TEXT("count="), Count);
-    FParse::Value(*Line, TEXT("sections="), Sections);
-    FParse::Value(*Line, TEXT("budget_ms="), BudgetMs);
-    FParse::Value(*Line, TEXT("workers="), Workers);
-    FParse::Value(*Line, TEXT("before="), FramesBefore);
-    FParse::Value(*Line, TEXT("lux="), Lux);
-    FParse::Value(*Line, TEXT("fallback="), Options.FallbackPercent);
-    FParse::Value(*Line, TEXT("field="), Options.DistanceFieldVoxels);
-    FParse::Bool(*Line, TEXT("cards="), Options.bCards);
-    FParse::Value(*Line, TEXT("material="), MaterialPath);
-    if (!World || (Kind != TEXT("tile") && Kind != TEXT("tiles") && Kind != TEXT("ring") && Kind != TEXT("sun") && Kind != TEXT("clear")))
+    SCRuntimeMeshTest::FOptions Options;
+    FString Refusal;
+    if (World) SCRuntimeMeshTest::Parse(Args, Options, Refusal);
+    else Refusal = SCRuntimeMeshTest::Usage();
+    if (!Refusal.IsEmpty())
     {
-        UE_LOGF(LogSCRuntimeMesh, Display, "sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [workers=] [before=] [lux=] [fallback=0..1] [field=0..126] [cards=0|1] [material=]");
+        UE_LOGF(LogSCRuntimeMesh, Warning, "RUNTIME_MESH_REFUSED %ls", *Refusal);
         return;
     }
-    if (Kind == TEXT("clear"))
+    if (Options.Kind == SCRuntimeMeshTest::EKind::Clear)
     {
         // First the ones that still run: they would place more.
         int32 Stopped = 0, Removed = 0;
@@ -410,37 +759,96 @@ void RunTest(const TArray<FString>& Args, UWorld* World)
         UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_CLEARED tests=%d stopped=%d pages_in_use=%u", Removed, Stopped, SCRuntimeMesh::UsedPages());
         return;
     }
-    if (Kind == TEXT("sun"))
+    if (Options.Kind == SCRuntimeMeshTest::EKind::Sun)
     {
-        AddSun(*World, Lux);
+        AddSun(*World, Options.Lux);
         return;
     }
-    UMaterialInterface* Material = MaterialPath.IsEmpty() ? nullptr : LoadObject<UMaterialInterface>(nullptr, *MaterialPath);
+    UMaterialInterface* Material = nullptr;
+    if (Options.MaterialPath.IsEmpty())
+    {
+        Material = LoadObject<UMaterialInterface>(nullptr, TintedMaterial);
+        if (Options.bPlanet || Options.Kind == SCRuntimeMeshTest::EKind::Rings)
+        {
+            // The ground master is a game asset (WP-W9 section 3): cooked builds contain it. When one does not, the
+            // log says which material the tiles drew with instead, and the run goes on.
+            if (auto* Master = LoadObject<UMaterialInterface>(nullptr, SCRuntimeMeshTest::GroundMaster)) Material = Master;
+            else UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_MATERIAL missing=%ls used=%ls", SCRuntimeMeshTest::GroundMaster, TintedMaterial);
+        }
+    }
+    else Material = LoadObject<UMaterialInterface>(nullptr, *Options.MaterialPath);
 
-    Workers = FMath::Max(1, Workers);
+    const bool bPlanet = Options.bPlanet || Options.Kind == SCRuntimeMeshTest::EKind::Rings;
+    const bool bSea = bPlanet && Options.Sections > 1;
     TArray<FTest::FJob> Jobs;
-    if (Kind == TEXT("ring"))
-        for (int32 I = 0; I < FMath::Clamp(Count, 1, 1000); ++I)
-            Jobs.Add({[Sections] { return Ring(FMath::Clamp(Sections, 1, 64)); }, FTransform(FVector(0, I * 1200.0, AboveTheLevel + 2500.0)), FMath::Clamp(Sections, 1, 64)});
+    if (Options.Kind == SCRuntimeMeshTest::EKind::Ring)
+        for (int32 I = 0; I < FMath::Clamp(Options.Count, 1, 1000); ++I)
+        {
+            FTest::FJob Job;
+            Job.Name = TEXT("Ring");
+            Job.Place = FTransform(FVector(0, I * 1200.0, SCRuntimeMeshTest::AboveTheLevel + 2500.0));
+            Job.Materials = FMath::Clamp(Options.Sections, 1, 64);
+            Jobs.Add(MoveTemp(Job));
+        }
+    else if (Options.Kind == SCRuntimeMeshTest::EKind::Rings)
+    {
+        TArray<SCRuntimeMeshTest::FPlacedTile> Placed;
+        SCRuntimeMeshTest::RingsTiles(Placed);
+        for (const SCRuntimeMeshTest::FPlacedTile& PlacedTile : Placed)
+        {
+            FTest::FJob Job;
+            Job.Name = FString::Printf(TEXT("PlanetRing_%d_%d"), PlacedTile.Level, PlacedTile.TileX + SCRuntimeMeshTest::RingTilesPerLevel / 2);
+            Job.Place = PlacedTile.Place;
+            Job.Materials = bSea ? 2 : 1;
+            Job.bPlanet = true;
+            Job.TileX = PlacedTile.TileX;
+            Job.TileY = PlacedTile.TileY;
+            Job.bSea = bSea;
+            Job.CentreXmm = int64(PlacedTile.TileX) * SCRuntimeMeshTest::PlanetTileMm;
+            Job.CentreYmm = int64(PlacedTile.TileY) * SCRuntimeMeshTest::PlanetTileMm;
+            Job.RadialMm = SCRuntimeMeshTest::PlanetRadiusMm + SCRuntimeMeshTest::PlanetHeightMm(Job.CentreXmm, Job.CentreYmm);
+            Jobs.Add(MoveTemp(Job));
+        }
+    }
     else
     {
         // A square patch around the origin.
-        Count = FMath::Clamp(Count, 1, 4096);
-        const int32 Side = FMath::CeilToInt(FMath::Sqrt(float(Count)));
-        for (int32 I = 0; I < Count; ++I)
+        const int32 Side = FMath::CeilToInt(FMath::Sqrt(float(Options.Count)));
+        for (int32 I = 0; I < Options.Count; ++I)
         {
             const int32 X = I % Side - Side / 2, Y = I / Side - Side / 2;
-            Jobs.Add({[X, Y] { return TerrainTile(X, Y); }, FTransform(FVector(X * TileCm, Y * TileCm, AboveTheLevel)), 1});
+            FTest::FJob Job;
+            if (bPlanet)
+            {
+                Job.Name = FString::Printf(TEXT("Planet_%d_%d"), X, Y);
+                Job.Place = FTransform(FVector((X + 0.5) * PlanetTileCm, (Y + 0.5) * PlanetTileCm, SCRuntimeMeshTest::AboveTheLevel));
+                Job.Materials = bSea ? 2 : 1;
+                Job.bPlanet = true;
+                Job.TileX = X;
+                Job.TileY = Y;
+                Job.bSea = bSea;
+                Job.CentreXmm = int64(X) * SCRuntimeMeshTest::PlanetTileMm;
+                Job.CentreYmm = int64(Y) * SCRuntimeMeshTest::PlanetTileMm;
+                Job.RadialMm = SCRuntimeMeshTest::PlanetRadiusMm + SCRuntimeMeshTest::PlanetHeightMm(Job.CentreXmm, Job.CentreYmm);
+            }
+            else
+            {
+                Job.Name = FString::Printf(TEXT("Tile_%d_%d"), X, Y);
+                Job.Place = FTransform(FVector(X * TileCm, Y * TileCm, SCRuntimeMeshTest::AboveTheLevel));
+            }
+            Jobs.Add(MoveTemp(Job));
         }
     }
-    const auto Test = MakeShared<FTest>(*World, Kind, Material, BudgetMs, Workers, FramesBefore, Options);
+    const auto Test = MakeShared<FTest>(*World, Options, Material);
     GTests.RemoveAll([](const TWeakPtr<FTest>& Weak) { return !Weak.IsValid(); });
     GTests.Add(Test);
     Test->Start(MoveTemp(Jobs));
 }
 
 FAutoConsoleCommandWithWorldAndArgs GRuntimeMeshTest(TEXT("sc.RuntimeMesh.Test"),
-    TEXT("sc.RuntimeMesh.Test tile|tiles|ring|sun|clear [count=] [sections=] [budget_ms=] [workers=] [before=] [lux=] [fallback=0..1] [field=0..126] [cards=0|1] [material=]: builds Nanite meshes in the running game and logs their cost (WP-U7)."),
+    TEXT("sc.RuntimeMesh.Test tile|tiles|ring|rings|sun|clear [count=] [sections=] [budget_ms=] [workers=] [before=] [lux=] [fallback=0..1] "
+         "[field=0..126] [cards=0|1] [material=] [collision=0|1] [tile=bare|planet] [camera=<m/s>]: builds Nanite meshes in the running "
+         "game and logs their cost (WP-U7); tile=planet, rings and camera= measure a tile's cost (WP-W9 section 4)."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&RunTest));
 } // namespace
 #endif
