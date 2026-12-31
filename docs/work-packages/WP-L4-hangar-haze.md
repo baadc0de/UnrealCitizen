@@ -28,7 +28,7 @@ From the data, prior shader checks (`WP-L3`, `StarEngineRender.notes.md`), and C
 2. Lights with `affectsFog` inject single-scattered radiance into the froxel grid, scaled by `fogMultiplier`, sampled through the projector's square-frustum gobo when present, shadowed by the light's shadow map, clamped to a fog attenuation bulb of at least `0.4 m` (`WP-L3` part 4, avoiding near-fixture hot spots), and faded over the final `20 %` of `lightRadius` (`volumetricfog.cfxb` passes `1 / 0.2f`).
 3. Froxels are temporally reprojected and ray-marched front-to-back into an integrated scattering + transmittance volume, which opaque deferred shading, translucency and glass sample at view depth.
 
-**Unclear (do not guess; calibrate visually in PR 4):** the exact conversion from `globalDensity`, `densityOffset` and `hdrDynamic` to physical extinction (`m^-1`); the exact formulas for `fallOffShift`/`fallOffScale`/`softEdges`/`rampStart`/`rampEnd`/`rampInfluence` and `densityNoise*`; the game's scattering phase anisotropy `g`; whether `affectsThisAreaOnly` clips a `FogVolume` to its room; and whether `b >= 0.4 m` replaces `bulb` before or after `focusedBeam` length `L`.
+PR 4's shader findings and UE calibration are below the format step. Remaining questions are the game's noise profile and scattering phase, how `affectsThisAreaOnly` clips a volume, and how the fog bulb floor interacts with focused beam length.
 
 ## 3. How we draw it
 
@@ -70,9 +70,13 @@ Uncommitted console trial (`sc.Fog.Trial`) in `hangar_lrgtop_001` with `DRAK_Cut
 3. **PR 3 — Shared fog host, volumes and fog lights (`SCBridge`, `SCBridgeImport`, `UnrealCitizenEditor`).** `USCVolumetricFog` serves both the sky and saved `M_SC_FogVolume` box and ellipsoid components from `SCPackageReader`. The light importer applies `affects_fog`, `fog_multiplier`, the fog-only bulb floor and the Basic lighting shadow policy. `sc.Look.Haze` controls local haze. The format step is shared by the package cache and the level stamp. Tests cover fog lights, volume import, viewer geometry and the outdoor rays.
 4. **PR 4 — Calibration and idle-machine GPU gate.** Calibrate `globalDensity`/`fogMultiplier`/falloff/noise on hangars, rest stop and C2; verify Basic lighting VSM cost and `bComputeFogPerPixel` on canopies; record clean 1080p/4K numbers on RTX 4090 (and RTX 3080 when available).
 
-**Format step.** PR 1 moved `CACHE_FORMAT_VERSION` and `FUCPrepared::StampFormat` from 85 to 86 for `fog_multiplier`. PR 3 moves both to 87 so prepared hangars and ships save fog volumes and fog-only lights.
+**Format step.** PR 1 moved `CACHE_FORMAT_VERSION` and `FUCPrepared::StampFormat` from 85 to 86 for `fog_multiplier`. PR 3 moved both to 87 for saved fog volumes and fog-only lights. PR 4 moves both from 88 to 89 because the volume component now saves its authored inputs.
 
-`sc.Look.Haze 0` disables the authored volume meshes and local light scattering. Low cloud quality also disables them. The sky's god rays keep their own switch and share the same world fog actor while active. Extinction uses a single scale of 0.25 per metre per authored density unit. The edge and height falloff are approximations for PR 4 to calibrate.
+`sc.Look.Haze 0` disables the authored volume meshes and local light scattering. Low cloud quality also disables them. The sky's god rays keep their own switch and share the same world fog actor while active. `sc.Look.HazeStrength` defaults to 1 and changes the volume extinction immediately in both imported and prepared scenes.
+
+The Vulkan `VolumetricFog` compute passes `InjectFogDensityCS` and `RaymarchCS` use a smoothstep in camera-forward metres, blended with full density by `rampInfluence`. At the near end, 10% remains in the hangar bays and 0% in the main hold volume. The shader combines soft edges and exponential height falloff before adding the density offset relative to its neutral value of 1. `hdrDynamic` scales the colour by powers of two in `StarCitizen.exe 5.0.205.51942 sub_147455180`. The client supplies a default extinction factor of 0.3 in `sub_140ba3530` and `sub_140828620`.
+
+UE keeps the previous 0.25 calibration and caps the unshaped optical depth across the longest dimension at 2 before applying the live strength, depth ramp and shape profile. The height term uses the volume's normalized bounds because a metre-based falloff hid the upper projectors in the picture check. The material clamps scattering colour to the UE albedo range. Density noise is outside this calibration.
 
 **Proposed 1080p incremental fog budgets and fallback order:**
 - **RTX 4090 (60 fps):** **0.45 ms** target / **0.60 ms** cap (measured `+0.27 ms` uniform + headroom for `MD_Volume` voxelization and station light counts).

@@ -233,7 +233,7 @@ struct UNREALCITIZEN_API FUCPrepared
      *  85: WP-U2 the pictures and parameters of force fields, and blended surfaces that move.
      *  86: WP-L4 PR 1 moves in step with the package cache's light fog multiplier.
      *  87: WP-L4 PR 3 saves authored fog volume meshes and fog lights. */
-    static constexpr int32 StampFormat = 88;
+    static constexpr int32 StampFormat = 89;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
      *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance); it also gained, at 35,
