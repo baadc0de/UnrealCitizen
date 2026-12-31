@@ -84,13 +84,9 @@ shader rebuild. No C++ change.
   `M_SC_MeshDecal` (DBuffer colour decal via Substrate *Convert To Decal*),
   `M_SC_MeshDecal_Relief` (DBuffer normal + roughness only), `M_SC_Translucent` (lit forward/faded
   surfaces), `M_SC_Emissive_Unlit` (additive screens), plus 4×4 neutral default textures.
-  `M_SC_Ping` (2026-11-26): the game's `Ping` shader, which the exporter gives no family (`Unknown`), so the describer
-  maps it by shader name. Hangar atmosphere force fields (`hangar_shield_a` `shield_interference`) use it; before this
-  they fell back to the opaque `M_SC_Fallback` and showed as a flat sheet across the hangar mouth. Additive, unlit,
-  two-sided. Emissive colour × Glow (the Illum rule) × the `TexSlot1` noise, tiled by `NoiseOctave0` and panned by
-  `NoiseSpeed0`, raised by a rim term (`RimWeight` × (1 − |N·V|)^`OuterRimPower`) and an intersection glow
-  (`IntersectionWeight` × (1 − depth fade over `IntersectionRimSoftening` m)). The shader text is not in the archive,
-  so the curves are an approximation named after its public parameters.
+  `M_SC_Ping`: the game's `Ping` shader, which the exporter gives no family (`Unknown`), so the describer maps it by
+  shader name. Force fields of hangar doors use it (`hangar_shield_a` `shield_interference`). Additive, unlit, two-sided:
+  see "Force fields" below.
 - **`FSCMaterialBuilder`** (`Public/SCMaterialBuilder.h`, `Private/SCMaterialDescribe.cpp` pure mapping,
   `Private/SCMaterialBuilder.cpp` MID creation): family → master, roles → texture params, authored
   attributes / public params / palette routing → scalars and colours, blend/two-sided/D6 decision.
@@ -603,7 +599,7 @@ in git), DataCore or the P4k. Nothing is tuned from the reference images.
 | Separate wear layer | `%WEAR_LAYER`: `BlendLayers_SeparatePrimaryAndWear`, second layer with its own maps, tint, F0, gloss | `layer_manifest[]` layer `Wear` | `Wear*` parameters (same set as `Layer0*`) |
 | Tinted wear | no `%WEAR_LAYER`: `BlendLayers_TintedPrimaryWear` + `LayerAttribs_ApplyWearTints`: the primary maps with wear tints | `WearDiffuseColor`, `WearSpecularColor`, `WearGlossiness`, palette `wear_tint` / `wear_gloss` | `Wear*` filled from the Layer0 maps × the wear tints |
 | Vertex AO | `attribs.Albedo.rgb *= attribs.AO; attribs.Reflectance.rgb *= attribs.AO` | `COLOR_0` B | graph |
-| Emission | `GetMaterialAttribs`: `glowColour = attribs.Albedo` (wear-blended, after AO) `× saturate((alpha − AlphaGlowCutoff) / (1 − AlphaGlowCutoff)) × vertData.glow` | `COLOR_0` G | `Graph.glow(..., ramp=True)` × vertex glow (other masters keep their step gate) |
+| Emission | `GetMaterialAttribs`: `glowColour = attribs.Albedo` (wear-blended, after AO) `× saturate((alpha − AlphaGlowCutoff) / (1 − AlphaGlowCutoff)) × vertData.glow` | `COLOR_0` G | `Graph.glow(..., ramp=True)` × vertex glow (opaque masters without a blend layer keep their step gate) |
 
 The constants are the game's `#define`s in `layerLibConstants.cfi`: `PaintComplementStart 0.9`,
 `PaintPrimerStart 0.5`, `ClothComplementStart 0.75` (the cross-review could not see this file; it was missing
@@ -898,3 +894,49 @@ decoded all requested textures, and no longer issued the paint/cloth hue warning
 GPU timing used the same settled orbit pose at full resolution, with dynamic resolution off, under the exclusive
 lock. On the RTX 4090, the median GPU frame was 5.44 ms in both six-second samples. The 95th percentile was
 5.49 ms before and 5.48 ms after. Both captures precede the frame cap added by REND-6.
+
+## Force fields (2026-12-30)
+
+A hangar's door field has two materials: strips of blended Illum (`shield_edge`) and a Ping sheet (`shield_interference`).
+Each was switched off in turn in Levski's medium hangar, seen straight on. The strips made the bright flat sheet: without them the
+field's luminance in the picture fell from 0.58 to 0.014, without the sheet it stayed at 0.58.
+
+**The glow of blended Illum.** `Illum.cfxb` `GetMaterialAttribs` masks the glow by the finished opacity, `saturate((opacity − AlphaGlowCutoff) /
+(1 − AlphaGlowCutoff))`, where the opacity is the picture's alpha × `Opacity` × vertex alpha. The pass then blends by the same opacity.
+The glow thus falls with the square of the opacity: `Glow` 2 at `Opacity` 0.01 is a faint veil. Our masters masked it by the picture's
+alpha alone and drew it a hundred times too bright. `M_SC_Translucent` and `M_SC_Illum_Blend_Translucent` now use the finished
+opacity, for every blended Illum surface. The light of the room is blended by the opacity once, as in the game
+(`Reflectance_SingleColourBlend` puts out the lit colour and the opacity apart).
+
+**The move.** A blended Illum surface moves by the constant TexMod mode (type 2) of its diffuse slot: rate × amplitude turns per second,
+then the slot's tiling, which scales the picture (`UVTiling`) and the move (`UVSpeed`) alike. It moves all maps of the surface, the normal, the
+second layer and the blend mask too: `_TCModify` (`modificatortc.cfib`) puts the diffuse slot's matrix on the base coordinate, and `Illum.cfxb`
+reads every map there. A separate matrix for the normal map exists, and only the decal shaders use it. Of the game's 208,234 materials 263 are
+such surfaces, and 77 of them have a tiling other than 1. The door's field has none. Other families on `M_SC_Translucent` (50 materials
+with such a move, 40 of them `VFX_Transparent`) stand still as before, because their shaders are not read yet. The slot's offset (7 of the 263)
+and rotation (25) are not applied.
+
+**Our exposure.** By the game's numbers alone the field is all but gone in our picture. The light of a surface that its material classes as a
+shield (`SurfaceType` `shield_…`, both materials of the door have it) is therefore multiplied by one constant, `FSCMaterialBuilder::ShieldGlow`
+= 5. It is ours, chosen by eye. No other surface has it.
+
+**Ping.** `M_SC_Ping` follows `Ping.cfxb` `PingPS`, `ComputeDepthIntersection`, `ComputeRim` and `GenNoise`. It adds two layers of light. The ring
+follows the distance to what lies behind. The rim follows the angle of view and fades out where the field touches the hangar.
+A gradient turns each amount into lines, and a moving noise lets only its brightest threads through. `NoiseOctave0` / `1` are the noise's tiling
+along U and V, `NoiseSpeed0` / `1` its speed. The strength is the material's glow, but at least one scene unit. `DepthOffset` is left out.
+Where a gradient is black, as over most of a field seen straight on, the shader reads no noise. The game's
+64 Ping materials share three gradient pictures, and none of them has a single channel. Ping instances kept as assets before 2026-12-31 have
+no gradients: keep the ship again. The default gradient stays white: the two materials that leave the
+ring's gradient out (one is `Glow_Walkway_Pulse`) have no light but the ring's.
+
+Cost (2026-12-31), the whole door straight on (1920 × 1080, RTX 4090, medians of two 8 s samples each, the same build with the old and the
+new masters): the translucent pass 0.379 ms before and 0.396 ms after. The GPU frame went from 6.30 to 6.51 ms, 0.11 ms of it in MegaLights:
+the exposure no longer closes on a bright sheet, so the hangar's lamps count for more.
+
+Two surfaces that are no field, with the old and the new masters: the MOLE's lamps, and the glowing strips on the painted lift door of the
+Hercules C2 (`Glows_Unlinked`, `Opacity` 0.96). Strips, lamps and paint stay. Only the soft edge of a round lamp, where the picture's alpha is
+between 0 and 1, is a little darker.
+
+`SCBridge.Materials.FamilyMapping` checks the values. `SCBridge.Materials.BlendedGlow` works the graphs of both masters out by numbers: at
+opacity 0.01 a hundredth of the glow, blended by 0.01 once more, and the lit colour only blended. `SCBridge.Materials.MovingPicture` does the
+same for the move: a tiling of 2 at one turn a second gives scale 2 and two turns.
