@@ -74,6 +74,7 @@ float variance = UnresolvedSlope * smoothstep(0.04, 0.8, Depth);
 float2 tangentSlope = 0.0;
 float crestElevM = 0.0;
 float crestFoam = 0.0;
+FoamTone = 1.0;
 float distanceFade = 1.0 - smoothstep(600.0, 2800.0, Metres);
 float foamFade = 1.0 - smoothstep(400.0, 1800.0, Metres);
 float crestFade = 1.0 - smoothstep(140.0, 320.0, Metres);
@@ -139,16 +140,34 @@ float visible[3] = {
                 [branch] if (foam.x > 0.02 && foamFade > 0.0)
                 {
                     float fresh = smoothstep(0.30, 0.80, foam.y / max(foam.x, 0.001));
-                    float net = smoothstep(0.18, 0.48, foam.x);
-                    float streak = smoothstep(0.02, 0.24, foam.x);
                     float2 offset = SCSeaOffset(blend.Cell[corner], WaveSeed, 0);
-                    float3 pattern = BubbleTex.SampleGrad(BubbleTexSampler, localM * 0.83 + offset,
-                        0.83 * float2(dot(dpdx, along), dot(dpdx, across)),
-                        0.83 * float2(dot(dpdy, along), dot(dpdy, across))).rgb;
-                    float dense = smoothstep(0.28, 0.80, foam.y) * lerp(0.83, 1.0, pattern.r);
-                    float lace = net * smoothstep(0.11, 0.69, pattern.g);
-                    float wake = 0.62 * streak * smoothstep(0.10, 0.65, pattern.b);
-                    crestFoam = max(crestFoam, sqrt(w) * lerp(max(lace, wake), max(dense, lace), fresh));
+                    float2 dx = float2(dot(dpdx, along), dot(dpdx, across));
+                    float2 dy = float2(dot(dpdy, along), dot(dpdy, across));
+                    // Coarser, wind-stretched bubbles keep the foam envelope irregular at distance.
+                    float2 streakScale = float2(0.095, 0.36);
+                    float3 streakPattern = BubbleTex.SampleGrad(BubbleTexSampler, localM * streakScale + offset,
+                        dx * streakScale, dy * streakScale).rgb;
+                    float detail = 1.0 - smoothstep(0.035, 0.20, pixelM);
+                    float2 froth = float2(0.32, 0.46);
+                    [branch] if (detail > 0.0)
+                    {
+                        float2 bubbleScale = float2(2.57, 3.83);
+                        float2 foamUV = localM * bubbleScale + offset.yx + 0.30 * streakPattern.gr;
+                        float2 grain = BubbleTex.SampleGrad(BubbleTexSampler, foamUV, dx * bubbleScale, dy * bubbleScale).rg;
+                        froth = lerp(froth, grain, detail);
+                    }
+                    float edge = 0.23 * (streakPattern.g - 0.40) + 0.10 * (froth.x - 0.32);
+                    float dense = smoothstep(0.20, 0.70, foam.y + edge) * lerp(0.86, 1.0, froth.x);
+                    float net = smoothstep(0.13, 0.46, foam.x + edge);
+                    float lace = net * lerp(0.48, 0.98, smoothstep(0.15, 0.75, froth.y));
+                    float wake = 0.40 * smoothstep(0.035, 0.22, foam.x) * smoothstep(0.14, 0.72, streakPattern.b);
+                    float patchFoam = sqrt(w) * lerp(max(lace, wake), max(dense, lace), fresh);
+                    if (patchFoam > crestFoam)
+                    {
+                        crestFoam = patchFoam;
+                        float grainLight = 0.33 + 0.53 * smoothstep(0.13, 0.67, streakPattern.g) + 0.22 * froth.x;
+                        FoamTone = lerp(0.75, 1.0, saturate(grainLight));
+                    }
                 }
             }
         }
