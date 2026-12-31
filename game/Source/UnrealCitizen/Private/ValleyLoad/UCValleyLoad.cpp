@@ -43,7 +43,10 @@ constexpr double WalkCmS = 500, FlightCmS = 30000;
 constexpr double SunDegreesPerSecond = 0.25;
 constexpr double SunStepDegrees = 0.1;
 constexpr int32 BasePlants = 300000, MillionPlants = 1000000;
-const TMap<FString, double> LegSeconds{{TEXT("forest"), 20}, {TEXT("edge"), 20}, {TEXT("walk"), 30}, {TEXT("flight"), 43}, {TEXT("far"), 20}};
+const TMap<FString, double> LegSeconds{{TEXT("forest"), 20}, {TEXT("edge"), 20}, {TEXT("walk"), 30}, {TEXT("flight"), 43},
+    {TEXT("far"), 20}, {TEXT("repose"), 20}};
+constexpr double ReposeInterval = 5, ReposeDegrees = 2;
+const FVector ReposePivot(0, 0, -100000000); // centre of a 1,000 km body under the valley
 
 const TCHAR* Foliage = TEXT("r.Nanite.Foliage");
 const TCHAR* MaterialMode = TEXT("r.MegaLights.HardwareRayTracing.EvaluateMaterialMode");
@@ -301,16 +304,27 @@ bool AUCValleyLoad::ApplyVariant(const FString& Name, FString& Error)
     return true;
 }
 
-bool AUCValleyLoad::Run(const FString& Name, const FString& Setting, double Seconds, const FString& Out, bool bDiscard, FString& Error)
+double UCValleyLoad::LegDuration(const FString& Leg)
+{
+    return LegSeconds.FindRef(Leg);
+}
+
+bool AUCValleyLoad::Run(const FString& Name, const FString& Setting, double Seconds, const FString& Out, bool bDiscard, bool bPictures, FString& Error)
 {
     static const TSet<FString> Variants{TEXT("base"), TEXT("plants-100k"), TEXT("plants-1m"), TEXT("sun-rest"), TEXT("foliage-off"),
         TEXT("plants-no-rt"), TEXT("masked"), TEXT("wpo-50"), TEXT("wpo-200"), TEXT("no-wind"), TEXT("rt-mode-2"),
         TEXT("rt-radius-600"), TEXT("pool-512"), TEXT("pool-2048"), TEXT("shadows-high"), TEXT("tsr"),
         TEXT("plants-2km"), TEXT("plants-1km"), TEXT("plants-500m"), TEXT("sun-steps")};
-    const double* DefaultSeconds = LegSeconds.Find(Name);
-    if (bRunning || !DefaultSeconds || !Variants.Contains(Setting) || !FMath::IsFinite(Seconds) || Seconds < 0 || Seconds > *DefaultSeconds)
+    const double DefaultSeconds = UCValleyLoad::LegDuration(Name);
+    if (bRunning || DefaultSeconds == 0 || !Variants.Contains(Setting) || !FMath::IsFinite(Seconds) || Seconds < 0 || Seconds > DefaultSeconds)
     {
         Error = TEXT("Use an idle valley, a known leg and variant, and seconds between zero and the leg's full duration.");
+        return false;
+    }
+    const bool bRepose = Name == TEXT("repose");
+    if ((bRepose && Setting != TEXT("plants-1m")) || (bPictures && (!bRepose || bDiscard)))
+    {
+        Error = TEXT("Re-pose needs plants-1m. Pictures need a dedicated re-pose pass.");
         return false;
     }
     if (!Source.IsValid() || !Sun.IsValid() || !GEngine || !GEngine->GameViewport || !GEngine->GameViewport->Viewport || !GDynamicRHI)
@@ -343,10 +357,20 @@ bool AUCValleyLoad::Run(const FString& Name, const FString& Setting, double Seco
     Leg = Name;
     Variant = Setting;
     bWarmup = bDiscard;
-    Duration = Seconds > 0 ? Seconds : *DefaultSeconds;
+    Duration = Seconds > 0 ? Seconds : DefaultSeconds;
     OutDir = Out.IsEmpty() ? FPaths::ProjectSavedDir() / TEXT("ValleyLoad") / Variant / Leg : Out;
     End.Reset();
     Frames = FUCFrameTimes::CsvHeader;
+    ReposeFrames = TEXT("tick,step,offset,wall_ms,game_ms,render_ms,gpu_ms\n");
+    ReposeOrigin = GetActorTransform();
+    ReposeStep = 0;
+    ReposeOffset = INDEX_NONE;
+    bReposePictures = bPictures;
+    if (bReposePictures && !IFileManager::Get().MakeDirectory(*OutDir, true))
+    {
+        Error = TEXT("Cannot create the re-pose picture directory.");
+        return false;
+    }
     WallSamples.Reset();
     VideoMemory = 0;
     bVideoMemoryValid = false;
@@ -523,9 +547,17 @@ void AUCValleyLoad::Tick(float DeltaSeconds)
     }
 
     const double WallMs = FUCFrameTimes::WallInterval(Now, LastWall);
+    const bool bRepose = Leg == TEXT("repose");
     if (WallMs > 0)
     {
-        FUCFrameTimes::Read(WallMs).Append(Frames, WallSamples.Num(), 0, PreviousStreamUs, false, Elapsed);
+        const FUCFrameTimes Times = FUCFrameTimes::Read(WallMs);
+        Times.Append(Frames, WallSamples.Num(), 0, PreviousStreamUs, false, Elapsed);
+        if (bRepose)
+        {
+            ReposeFrames += FString::Printf(TEXT("%d,%d,%d,%.3f,%.3f,%.3f,%.3f\n"), WallSamples.Num(), ReposeStep,
+                ReposeOffset, Times.WallMs, Times.GameMs, Times.RenderMs, Times.GpuMs);
+            if (ReposeOffset >= 0 && ++ReposeOffset > 10) ReposeOffset = INDEX_NONE;
+        }
         WallSamples.Add(WallMs);
     }
     if (Elapsed >= NextWarningSample)
@@ -537,14 +569,28 @@ void AUCValleyLoad::Tick(float DeltaSeconds)
         VideoMemory = FMath::Max(VideoMemory, Memory.UsedLocal);
         NextWarningSample = Elapsed + 0.5;
     }
+    if (bRepose && Elapsed < Duration && ReposeOffset == INDEX_NONE && Elapsed >= (ReposeStep + 1) * ReposeInterval)
+    {
+        ++ReposeStep;
+        ReposeOffset = 0;
+        const FQuat Turn(FVector::YAxisVector, FMath::DegreesToRadians(ReposeStep * ReposeDegrees));
+        SetActorLocationAndRotation(ReposePivot + Turn.RotateVector(ReposeOrigin.GetLocation() - ReposePivot),
+            Turn * ReposeOrigin.GetRotation(), false, nullptr, ETeleportType::TeleportPhysics);
+    }
     if (bMovingSun)
     {
         FRotator Direction = OriginalSun;
         const double Turned = Elapsed * SunDegreesPerSecond;
         Direction.Yaw += Variant == TEXT("sun-steps") ? FMath::FloorToDouble(Turned / SunStepDegrees) * SunStepDegrees : Turned;
-        Sun->SetActorRotation(Direction);
+        const FQuat Light = bRepose ? GetActorQuat() * ReposeOrigin.GetRotation().Inverse() * Direction.Quaternion() : Direction.Quaternion();
+        Sun->SetActorRotation(Light);
     }
     PoseCamera(Elapsed);
+    if (bReposePictures && (WallSamples.Num() == 1 || ReposeOffset >= 0))
+    {
+        const FString Name = ReposeOffset < 0 ? TEXT("baseline.png") : FString::Printf(TEXT("repose-%d-%02d.png"), ReposeStep, ReposeOffset);
+        FScreenshotRequest::RequestScreenshot(FPaths::ConvertRelativePathToFull(OutDir / Name), false, false);
+    }
     PreviousStreamUs = Leg == TEXT("flight") ? Stream(FPlatformTime::Seconds(), Elapsed) : 0;
     if (Elapsed >= Duration) EndWall = Now;
 }
@@ -579,6 +625,11 @@ bool AUCValleyLoad::Finish(const TCHAR* Reason)
     bRunning = false;
     End = Reason;
     if (End == TEXT("done") && DrawnRect() != Resolution) End = TEXT("drawn viewport changed during the leg");
+    if (Leg == TEXT("repose"))
+    {
+        SetActorTransform(ReposeOrigin, false, nullptr, ETeleportType::TeleportPhysics);
+        if (Sun.IsValid()) Sun->SetActorRotation(OriginalSun);
+    }
     if (bWarmup)
     {
         ClearFlight();
@@ -609,6 +660,13 @@ bool AUCValleyLoad::Finish(const TCHAR* Reason)
         if (const auto* CVar = IConsoleManager::Get().FindConsoleVariable(Name)) Settings->SetNumberField(Name, CVar->GetInt());
     Settings->SetNumberField(TEXT("wpo_cm"), WindDistance);
     Settings->SetBoolField(TEXT("plants_ray_traced"), bPlantsInRayTracing);
+    if (Leg == TEXT("repose"))
+    {
+        Settings->SetNumberField(TEXT("reposes"), ReposeStep);
+        Settings->SetBoolField(TEXT("sun_shadows"), Sun.IsValid() && Sun->GetLightComponent()->CastShadows);
+        for (const TCHAR* Name : {TEXT("r.HDR.EnableHDROutput"), TEXT("r.DynamicGlobalIlluminationMethod"), TEXT("r.Lumen.DiffuseIndirect.Allow"), TEXT("r.ShadowQuality")})
+            if (const auto* CVar = IConsoleManager::Get().FindConsoleVariable(Name)) Settings->SetNumberField(Name, CVar->GetInt());
+    }
     // As the components have it, -1 when they differ.
     TOptional<int32> CullEnd;
     for (const auto& Plant : Plants)
@@ -640,6 +698,7 @@ bool AUCValleyLoad::Finish(const TCHAR* Reason)
     O->SetField(TEXT("warnings"), SCRpcJson::Strings(Messages));
     const bool bSaved = IFileManager::Get().MakeDirectory(*OutDir, true) &&
         FFileHelper::SaveStringToFile(Frames, *(OutDir / TEXT("frames.csv"))) &&
+        (Leg != TEXT("repose") || FFileHelper::SaveStringToFile(ReposeFrames, *(OutDir / TEXT("repose.csv")))) &&
         FFileHelper::SaveStringToFile(SCRpcJson::Print(O), *(OutDir / TEXT("result.json")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
     if (!bSaved) End = TEXT("cannot write results");
     ClearFlight();
@@ -721,7 +780,8 @@ public:
                 {
                     if (!Scene) return Reply(ReplyError(TEXT("Load the valley first.")));
                     if (!Scene->Run(SCRpcArgs::Str(Body, TEXT("leg")), SCRpcArgs::Str(Body, TEXT("variant"), TEXT("base")),
-                        SCRpcArgs::Num(Body, TEXT("seconds"), 0), SCRpcArgs::Str(Body, TEXT("out")), SCRpcArgs::Flag(Body, TEXT("warmup"), false), Error))
+                        SCRpcArgs::Num(Body, TEXT("seconds"), 0), SCRpcArgs::Str(Body, TEXT("out")), SCRpcArgs::Flag(Body, TEXT("warmup"), false),
+                        SCRpcArgs::Flag(Body, TEXT("pictures"), false), Error))
                         return Reply(ReplyError(Error));
                 }
                 if (Action == EAction::Stop && Scene)

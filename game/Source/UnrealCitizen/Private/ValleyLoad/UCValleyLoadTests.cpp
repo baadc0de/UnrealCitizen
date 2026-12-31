@@ -1,11 +1,21 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "UCValleyData.h"
+#include "UCValleyLoad.h"
 
 #include "Misc/AutomationTest.h"
 #include "Misc/SecureHash.h"
 #include "SCMeshes.h"
 #include "SCTerrainTile.h"
 #include "StaticMeshOperations.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCValleyReposeLegTest, "UnrealCitizen.ValleyLoad.ReposeLeg",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FUCValleyReposeLegTest::RunTest(const FString& Parameters)
+{
+    TestEqual(TEXT("three re-poses at five-second intervals"), UCValleyLoad::LegDuration(TEXT("repose")), 20.0);
+    TestEqual(TEXT("unknown leg is refused"), UCValleyLoad::LegDuration(TEXT("reposed")), 0.0);
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCValleyFlightContentTest, "UnrealCitizen.ValleyLoad.FlightContent",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
