@@ -3,8 +3,26 @@
 #include "SSCViewerPicker.h"
 #include "SCOutdoors.h"
 #include "Misc/AutomationTest.h"
+#include "Widgets/Input/SButton.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+
+#if !UE_BUILD_SHIPPING
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSunWeatherTest, "SCBridge.Viewer.SunWeather",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSunWeatherTest::RunTest(const FString&)
+{
+    ESCSkyWeather Selected = ESCSkyWeather::Clear;
+    auto Row = SSCViewerPicker::MakeWeatherRow([&](ESCSkyWeather Weather) { Selected = Weather; });
+    auto* Buttons = Row->GetChildren();
+    if (!TestEqual(TEXT("the Sun panel has four weathers"), Buttons->Num(), 4)) return false;
+    StaticCastSharedRef<SButton>(Buttons->GetChildAt(3))->SimulateClick();
+    TestTrue(TEXT("the Storm button selects storm"), Selected == ESCSkyWeather::Storm);
+    StaticCastSharedRef<SButton>(Buttons->GetChildAt(0))->SimulateClick();
+    TestTrue(TEXT("the Clear button selects clear"), Selected == ESCSkyWeather::Clear);
+    return true;
+}
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCViewerPickerQueueTest, "SCBridge.Viewer.PickerQueue",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

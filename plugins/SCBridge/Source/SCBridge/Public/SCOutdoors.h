@@ -9,7 +9,7 @@ class SCBRIDGE_API FSCOutdoors
 public:
     /** Its name where a hangar has its archive path (settings, -SCEnvironment, sc.Environment, /environment). */
     static constexpr const TCHAR* Id = TEXT("outdoors");
-    /** The place waits for its clouds: until then the menu lists it only with -SCOutdoors. This is the one switch. */
+    /** The menu lists Outdoors with -SCOutdoors while the films await acceptance. */
     static constexpr bool bReleased = false;
     static bool IsListed();
     /** Whether the command line, the console and RPC may go there: in a Shipping build only while the menu lists it. */
@@ -22,15 +22,20 @@ public:
     static constexpr float NoonHeight = 55.f;
     /** The direction to the sun. Heading: degrees clockwise from the ship's nose. */
     static FVector ToSun(float Height, float Heading);
+    static const TCHAR* WeatherId(ESCSkyWeather Weather);
+    static TOptional<ESCSkyWeather> ParseWeather(const FString& Name);
 
     ~FSCOutdoors() { Leave(); }
     void Enter(UWorld& World, double FloorZ);
     void SetSun(float Height, float Heading);
+    void SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double> CloudTime = {});
+    void UpdateView(const FVector& Position);
     void Leave();
     AActor* GetGround() const { return Ground.Get(); }
     const FSCSky& GetSky() const { return Sky; }
 
 private:
     FSCSky Sky;
+    FSCSkyState SkyState;
     TWeakObjectPtr<AActor> Ground;
 };

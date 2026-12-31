@@ -86,12 +86,13 @@ From the project: servers have no Unreal; canonical results are bit-equal on Win
 
 ## 7. Cloud density: one function
 
-`density(p, t) = profile(deck, h) × cover(dir(p), t) − detail(p, t)`.
+`coverAtHeight = profile(deck, h) × cover(warp(dir(p), h, t), t)`.
+Remap the broad 3D noise from `1 − coverAtHeight` to full density, then erode it with finer noise.
 
 - `cover` and all that varies with the place come from the **node textures**, two keyframes blended. Three RGBA8 texels a node: cover of both decks, base, top; rain, visibility, temperature, wetness; wind aloft, storminess. A whole-body set of 6 × 128² (2.4 MB), and a window of 256² fine nodes, 794 km across, that follows the camera (1.6 MB) [C]. The body's centre is the world origin, so `dir(p) = normalize(p)` and our cube mapping reads the face.
 - **Wetness** is summed at 12 km nodes, in steps of 10 minutes over the last 6 h: 0.8 s of one thread for the whole window, once [C]. So a late joiner sees the same wet ground. Lasting snow follows from climate and temperature in closed form, never from a sum over the episode.
-- `profile` is a small table by deck type and height in the deck. `detail` is tiling 3D noise, carried along by the node's wind in two phases that fade into each other, and scaled so that the mean cover of a node stays what the node says. Each finer layer only removes cloud from the coarser one.
-- **Empty space.** The material's conservative density is the engine's only way to skip [P `VolumetricCloud.usf:813-828`]. A node's cover is above 0 everywhere in broken cloud, so it skips nothing there. The conservative density is therefore the cover times a cheap 2D noise of 200 to 500 m; the step over empty samples, 1 by default, is tried at 2 and 4.
+- `profile` is a small table by deck type and height. It tapers coverage at both ends of a deck and keeps the base flat. A height-dependent 3D offset bends the cover contour through the deck. Tiling noise follows the node's wind in two phases that fade into each other. Preserve the node's mean cover and fade the finest erosion by viewing distance.
+- **Empty space.** The material's conservative density is the engine's only way to skip [P `VolumetricCloud.usf:813-828`]. Bound the warped coverage and the height profile before sampling the finer noise. Try the step over empty samples at 2 and 4, with 1 as the default.
 
 ## 8. Drawing
 
@@ -159,12 +160,12 @@ pub trait Sky: Send + Sync {
 | `uc-planet` | built: `sky::v1` with this trait, a rectangle of nodes in one call, the spot under a place, the sample, the climate of a node (from latitude alone). The example `sky`: a node, the storms, a storm's passport, means by latitude, the cost, a picture and a film of the whole body, and keyframes of all nodes as files for a picture made elsewhere |
 | `ucsim` | built (`UC_CAP_SKY`): a session's start label (`uc_create_at`), and calls without a session that take the body with them: `uc_sun` (from the rules' own spin) and `uc_local_sun` (hour, next sunrise and sunset at a place). To come, on a planet handle: nodes of a rectangle, storms, sample. No command, no event, no encoding; numbers in `docs/pu/allocations.md` |
 | `uc-rules` | nothing before step 8, so no digest moves; then `Sky` beside `Ground`, wind in `World::atmosphere`, shelter |
-| Shared plugin, Runtime: `SCSky` | `Install(World)` makes or takes over the one sun, moon, sky light, air, cloud and fog of a world; `Apply(State)` with sun and moon directions, the body's place and rotation (for stars, shell and ball), up, altitude, air density, node textures, the sample at the camera, the room the camera is in. Knows no archive and no rules. Built: sun, sky light and air (`SCSky.h`); the other fields come with what they move |
+| Shared plugin, Runtime: `SCSky` | `Install(World)` takes over or makes the sun, sky light and air. `Apply(State)` sets their orientation and, for cloudy weather, owns one cloud layer. The cloud state carries weather, seed and wind offset. The material reads one coverage, base and top texture, which node textures can supply in step 6. Moon, fog and the remaining state arrive with the systems they drive. |
 | Game module `Planet/Sky` | fills the state from `ucsim` each frame, the textures each keyframe; a **stand-in body** for the valley, which has no body of its own [P `uc-valley/src/lib.rs:293-298`]: radius 1,000 km, 7 h, the vertical and the heading of the valley's origin at 35° north (at a pole the sun never climbs). Built: the stand-in and the questions to `ucsim` (`Planet/UCSky.h`) |
 | mobiGlas; the viewer | local hour, next sunrise and sunset, a short forecast, because with a day that is not 24 h nobody can guess dusk; the viewer fills the state from a preset of hour, heading and one of a few weathers |
 | Importer | air colours, cloud profile table, noise volumes, rain textures from the game's data |
 
-A prepared level holds the sun, sky light and air as actors, and a test demands exactly one of each [P `SCPrepareValleyTests.cpp:387-392`]: `Install` takes those over. Cloud, fog and moon are made at run time; step 2 lists them with their measured cost under "Rebuilt at load" in `WP-C1-cooked-hangars.md`. Nothing here lives only behind `WITH_EDITOR`.
+A prepared level holds the sun, sky light and air as actors, and a test demands exactly one of each [P `SCPrepareValleyTests.cpp:387-392`]. `Install` takes those over. Cloud state defaults to clear, and prepared hangars have no cloud layer. Outdoors sets weather in the Sun panel or through `/sky` with `weather` set to `clear`, `broken`, `deck` or `storm`. The Sun panel and `low_cloud_quality` select the lower cloud budget. The fixed weathers load baked coverage maps and a shared noise volume. On first entry, generating these used to block the game thread for 15.1 ms for coverage and 26.8 ms for noise [M].
 
 **Tests that stay** (those of the crate: `crates/uc-planet/tests/sky.rs`): one witness of nodes, storm lists and strikes on both systems, pinned there and a line of `uc-bot`; the sun directions in `ucsim/tests/sky.rs`; a node alone equals the same node of a batch and from both faces of an edge; late join; a storm's passport equal in Rust, in the window and in the whole-body set within a texel; cover per hour over 48 h stays level; the clouds are bands, in every direction, with thin flanks, and travel with the wind; the mean wind is the maps' (`climate::winds`), storms go with it and lows turn with the body; mean rain over 2,000 h follows the climate (`mean_rain_follows_the_climate`, one to two minutes, so it is `#[ignore]`d); wind changes by at most a stated amount a tick and a metre.
 
@@ -175,12 +176,29 @@ docs/06 §10 has one row "sky and water": 1.2 ms on the RTX 4090, 2 ms on the RT
 | GPU ms | RTX 4090, 60 fps | RTX 3080, 30 fps | Basis |
 |---|---|---|---|
 | Air: tables, aerial perspective | 0.2 | 0.4 | 0.05 ms in the valley on the 4090 [M]; 0.31 ms on a GTX 1080 at 720p (EGSR 2020 sky paper) |
-| Cloud layer | 1.5 | 2.5 | [A]; holds only with samples, step and an accepted still beside it |
-| Cloud shadow map, 1024 and 512 texels | 0.4 | 0.3 | [A]: 17 and 4 million samples, against 12 million of the layer at 1080p before its light rays [C] |
+| Cloud layer | 1.5 target. 1.27–1.37 in Outdoors | 2.5 [A] | RTX 4090 [M], 1080p native TSR, mode 0. Includes reconstruction and compositing. The table below includes the shadow map. [WP-Y1](work-packages/WP-Y1-sky-trial.md) has the 40 km trial. |
+| Cloud shadow map, 1024 and 512 texels | 0.18–0.28 at 512 [M] | 0.3 [A] | The 1024-texel budget is 0.4 [A]. Outdoors Low costs 0.10–0.14 at 256 on this RTX 4090 [M]. |
 | Sky capture with clouds; mist | 0.2; 0.3 | 0.3; 0.5 | [A] |
 | **Sky, clear or cloudy** | **2.6** | **4.0** | [C] |
 | Rain or snow, wet surfaces | 0.4 | 1.0 | [A]; 2.8 ms on a PS3 for a full rain |
 | **Sky in rain** | **3.0** | **5.0** | [C] |
+
+Outdoors marches up to 26 km with 192 samples at Default and about 62 at Low. The ray-length ramp reaches the cap at 5 km, with a minimum of 12 samples. Mode 0 starts history at 4 km. Shadow density fades to zero across the sun's projection by the configured 12 km extent less one full snap (9 km by default). The deck and storm use exposure biases of −0.65 and −1.65 stops under cover. The weather grid blends each bias out as the overhead cover thins on the climb.
+
+**Outdoors [M].** RTX 4090, one Gladius, native TSR, 40° sun. Each cell gives the median cloud and whole-frame GPU times in ms. Cloud time sums tracing, reconstruction, compositing and the shadow map per frame. Sky-light capture is part of the whole frame. Clear and 2160p are the Run 8 reference. The updated 1080p weather CSVs are in `out/outdoors-clouds/run9-cost`.
+
+| Viewport and lighting | Clear | Broken | Deck | Storm |
+|---|---:|---:|---:|---:|
+| 1080p ray tracing | 0.00 / 5.56 | 1.55 / 7.06 | 1.54 / 7.03 | 1.56 / 7.05 |
+| 1080p Basic | 0.00 / 5.18 | 1.53 / 6.80 | 1.54 / 6.80 | 1.56 / 6.82 |
+| 1080p ray tracing, Low | — | 0.64 / 6.15 | 0.62 / 6.11 | 0.63 / 6.12 |
+| 1080p Basic, Low | — | 0.64 / 5.88 | 0.62 / 5.85 | 0.63 / 5.87 |
+| 2160p ray tracing (Run 8) | 0.00 / 12.28 | 2.80 / 14.90 | 2.28 / 14.33 | 2.55 / 14.58 |
+| 2160p Basic (Run 8) | 0.00 / 10.23 | 2.73 / 13.02 | 2.28 / 12.50 | 2.56 / 12.78 |
+
+Default fits the 2 ms limit at 1080p. Low fits 1 ms in every preset. The ray march drops from 1.24–1.34 ms to 0.46–0.50 ms. Reconstruction and compositing together cost about 0.03 ms on both levels. The RTX 3080 remains to be measured.
+
+One 2160p ray-traced Broken Cloud warm-up hit `DXGI_ERROR_DEVICE_HUNG` with Substrate classification and stochastic lighting active. The log shows 7.9 GB used against a 23.4 GB VRAM budget. Three identical launches and captures completed. A Run 9 ray-traced 1080p launch also hung in the same stages before the first timed preset. The retry completed.
 
 At night the same rows hold: one light for the clouds, the moon's shadow in place of the sun's [A, step 4]. Water keeps 0.4 and 0.6 ms [A].
 
@@ -245,8 +263,8 @@ Each is a task with a review before it is built (WP-E1). None is needed for step
 | Step | Shows | The number that changes the plan | Waits for |
 |---|---|---|---|
 | 0 Turning sun | the valley's load run as it is on `main`, sun turning against at rest; then with trees ended at 2 km, 1 km and 500 m; again with boned plants when they are merged | measured without bones (section 10): 0.9 to 2.2 ms when it turns every frame, up to 0.15 ms in steps of 0.1°. The sun turns in steps | the boned plants, for the second half |
-| 1 Trial | the engine's clouds and air on a 1,000 km sphere in a flat trial world: on foot, 1,200 m/s under, through and over a deck, from a cockpit, from 300 to 3,000 km; videos | the step length that still reads as cloud in flight, and its ms; the smear. No verdict on S5 before a card of the RTX 3080's class has run it | nothing |
-| 2 Outdoors (WP-Y3; clouds to come) | Built: `SCSky` with a movable sun, noon (55°) to sunset; "Outdoors" as a place in the viewer, listed only with `-SCOutdoors`, and a Shipping build refuses it without that; the exposure keeps the range of the game's own meter (EV 2.4 to 26.5), which holds ground in the sun (about EV 15) and a closed room, so the hangars look as before. To come: the cloud layer in a few fixed weathers, a ship in a cloud's shadow | whole frame of a ship outdoors, clear (measured, section 10: less than in its hangar) and cloudy, sun turning against at rest, with ray tracing and in Basic lighting, with TSR | its clouds: step 1. **No release has "Outdoors" before its clouds are ready** and accepted by the owner (decision 8) |
+| 1 Trial | the engine's clouds and air on a 1,000 km sphere in a flat trial world: on foot, 1,200 m/s under, through and over a deck, from a cockpit, from 300 to 3,000 km; videos | RTX 4090 [M]. The rounded material costs 1.81 ms through at 288 samples, 1.98 ms on foot at 192 and 1.70 ms above at 160. The march is 40 km. Starting mode 0 history at 4 km cut mean moving cloud error from 5.12% to 2.61% on seven approach poses with DLAA at 60 fps on the earlier material. S5 stays open until a card of the RTX 3080's class runs the trial. | nothing |
+| 2 Outdoors (WP-Y3) | Shared `SCSky` with a movable sun from noon (55°) to sunset, clear, broken cloud, closed deck and storm. Clouds cast sun shadows on the ground and the ship and contribute to the sky-light capture. The viewer lists Outdoors with `-SCOutdoors`. | The layer with shadows peaks at 1.56 ms at Default and 0.64 ms at Low at 1080p [M] (section 10). `out/outdoors-clouds/video/ship.mp4` shows the moving shadow and four presets. `climb.mp4` shows the brighter crests and shaded valleys. | Owner acceptance of the Outdoors films (decision 8) and the device hang investigation. |
 | 3 Clock (built, WP-Y2) | Rust: the start label, sun and local hour as read calls, the capability bit; the stand-in body; the same sun on two machines | the sun is the same to the bit on Windows and Linux (`ucsim/tests/sky.rs`) | nothing |
 | 4 A day in the valley | the sun by the clock over the forest, dusk, lifted night, moon handover, stars | whole frame at noon, dusk and night against step 0; the grey card at night that the owner accepts | steps 2 and 3; E1 and E3 for the night |
 | 5 Weather in Rust (built, WP-Y5) | `sky::v1`: nodes, storms, witness on both systems; films of the whole body over three of its days at half, once and twice the storm rates; its cloud bands from orbit over one day | 1.3 to 1.4 µs a node in a batch, 7.4 to 7.9 µs cold, 0.11 µs a sample (section 6): all under the gates, so keyframes and storms stay as they are | step 3; uses latitude climate, with body-map climate available for a follow-up |
@@ -259,7 +277,7 @@ Each is a task with a review before it is built (WP-E1). None is needed for step
 
 1. The cloud layer's even steps are too coarse in flight, or it smears at 1,200 m/s. Nobody has published one system for orbit, fast flight and foot with its cost.
 2. The frame has no room: 1.75 ms are left on the RTX 4090 before the planet's tiles, a ship and 4K, and the frames after a step of the sun already take more than that; nothing at all is known of the RTX 3080.
-3. The budgets of the picture are assumed; only the cost of a node is measured (section 6).
+3. Section 10 measures the cloud layer and shadows in Outdoors on the RTX 4090. The RTX 3080 budget and the combined planet, cloud and mist budget are still estimates.
 4. Shell, layer and mist disagree in brightness or cover, and the handover shows.
 5. Sight between 160 m and about 3 km has no proven form.
 6. Bright sky, dark ship: a sun of 8,000 lux already clipped white from inside a hold; in Basic lighting a bright sky may leak into closed ships [A].
