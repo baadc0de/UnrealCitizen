@@ -555,6 +555,31 @@ fn environment_search_matches_every_term_case_insensitively() {
 }
 
 #[test]
+#[ignore = "exports a hangar from the installed archive"]
+fn live_hangar_package_preserves_a_non_unit_fog_multiplier() {
+    let path = "Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_lrgtop_001.socpak";
+    let session = Session::open(None, None).unwrap();
+    let mut options = DecomposedOptions::default();
+    options.geometry.materials = Materials::None;
+    let bytes = session
+        .export_environment_decomposed_mem_cached(path, &options, None)
+        .unwrap()
+        .value;
+    let mut archive = tar::Archive::new(bytes.as_slice());
+    let manifest = archive.entries().unwrap().next().unwrap().unwrap();
+    assert_eq!(manifest.path().unwrap().file_name().unwrap(), "scene.json");
+    let scene: serde_json::Value = serde_json::from_reader(manifest).unwrap();
+    let has_non_unit_multiplier = scene["interiors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|interior| interior["lights"].as_array().into_iter().flatten())
+        .filter_map(|light| light["fog_multiplier"].as_f64())
+        .any(|value| value != 1.0);
+    assert!(has_non_unit_multiplier, "{path} has no non-unit fog multiplier");
+}
+
+#[test]
 fn environment_cache_key_is_separate_from_entities_and_stable() {
     let options = DecomposedOptions::default();
     let path = "Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_lrgtop_001.socpak";
