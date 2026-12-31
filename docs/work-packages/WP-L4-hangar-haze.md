@@ -2,7 +2,7 @@
 
 Brief for adding volumetric haze and projector beams to hangars, stations and ships, building on the outdoor god-rays base (`out/l3/rays.patch`, `SCSkyRays.cpp`). Numbers are from LIVE 5.0 unless marked otherwise.
 
-`scene.json` carries `fog_volumes[]`, `interiors[].fog_volumes[]`, `affects_fog` and `fog_multiplier`. `FSCLights::LightsSurfaces` still drops lights with `affects_objects == false`, including fog-only lights.
+`scene.json` carries fog volumes and each light's `affects_fog` and `fog_multiplier`. The Unreal importer uses these records for saved volume meshes and fog lights.
 
 ## 1. What the data holds (LIVE 5.0)
 
@@ -70,7 +70,9 @@ Uncommitted console trial (`sc.Fog.Trial`) in `hangar_lrgtop_001` with `DRAK_Cut
 3. **PR 3 — Shared fog host, volumes and fog lights (`SCBridge`, `SCBridgeImport`, `UnrealCitizenEditor`).** Promote `SCSkyRays` fog actor + `FSCFogRayCVars` into shared `FSCVolumetricFog`; parse `fog_volumes[]` in `SCPackageReader`; spawn saved `MD_Volume` box/ellipsoid components (`M_SC_FogVolume`); wire `affects_fog`, `fog_multiplier`, fog-only lights (`>= 0.4 m` bulb, `bCastVolumetricShadow` gated in Basic lighting); bump `FUCPrepared::StampFormat` `86 -> 87` and update `WP-C1-cooked-hangars.md`; add `sc.Look.Haze`. *Done:* runtime and prepared hangars/ships render authored haze and beams with clean teardown; *Test:* `SCBridge.Lights.Fog` + `SCBridge.Fog.Volumes` + `SCBridge.Sky.Rays` unchanged.
 4. **PR 4 — Calibration and idle-machine GPU gate.** Calibrate `globalDensity`/`fogMultiplier`/falloff/noise on hangars, rest stop and C2; verify Basic lighting VSM cost and `bComputeFogPerPixel` on canopies; record clean 1080p/4K numbers on RTX 4090 (and RTX 3080 when available).
 
-**Format step.** PR 1 moves `CACHE_FORMAT_VERSION` and `FUCPrepared::StampFormat` from 85 to 86 for `fog_multiplier`. PR 3 moves the stamp to 87 so prepared hangars and ships save fog volumes and fog-only lights.
+**Format step.** PR 1 moved `CACHE_FORMAT_VERSION` and `FUCPrepared::StampFormat` from 85 to 86 for `fog_multiplier`. PR 3 moves both to 87 so prepared hangars and ships save fog volumes and fog-only lights.
+
+`sc.Look.Haze 0` disables the authored volume meshes and local light scattering. Low cloud quality also disables them. The sky's god rays keep their own switch and share the same world fog actor while active. Extinction uses a single scale of 0.25 per metre per authored density unit. The edge and height falloff are approximations for PR 4 to calibrate.
 
 **Proposed 1080p incremental fog budgets and fallback order:**
 - **RTX 4090 (60 fps):** **0.45 ms** target / **0.60 ms** cap (measured `+0.27 ms` uniform + headroom for `MD_Volume` voxelization and station light counts).

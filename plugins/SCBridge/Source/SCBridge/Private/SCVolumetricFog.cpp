@@ -1,14 +1,21 @@
 #include "SCVolumetricFog.h"
 
 #include "Components/ExponentialHeightFogComponent.h"
+#include "Components/LightComponent.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
+#include "SCLights.h"
+#include "SCVehicle.h"
+#include "SCViewerSettings.h"
 
 namespace
 {
 // Small positive density keeps the voxelization pass active for the authored primitives.
 const FSCVolumetricFogSky IndoorFog{FVector::ZeroVector, 1e-6f, 0.f, 0.65f, 18000.f};
+TAutoConsoleVariable<int32> CVarHaze(TEXT("sc.Look.Haze"), 1,
+    TEXT("Enable authored local haze and light scattering (0 = off)."));
 }
 
 // Froxel grid and history for crisp near-ship volumetric shafts while a world uses volumetric fog.
@@ -79,6 +86,7 @@ void USCFogVolumeComponent::OnUnregister()
 void USCVolumetricFog::RegisterVolume(USCFogVolumeComponent& Volume)
 {
     Volumes.Add(&Volume);
+    Volume.SetVisibility(IsHazeEnabled());
     Refresh();
 }
 
@@ -88,10 +96,42 @@ void USCVolumetricFog::UnregisterVolume(USCFogVolumeComponent& Volume)
     Refresh();
 }
 
+void USCVolumetricFog::Initialize(FSubsystemCollectionBase& Collection)
+{
+    Super::Initialize(Collection);
+    bLowQuality = USCViewerSettings::Get()->bLowCloudQuality;
+    HazeToggle = CVarHaze.AsVariable()->OnChangedDelegate().AddUObject(this, &USCVolumetricFog::RefreshHaze);
+}
+
+bool USCVolumetricFog::IsHazeEnabled() const
+{
+    return !bLowQuality && CVarHaze.GetValueOnGameThread() != 0;
+}
+
+void USCVolumetricFog::SetLowQuality(bool bLow)
+{
+    if (bLowQuality == bLow) return;
+    bLowQuality = bLow;
+    RefreshHaze();
+}
+
+void USCVolumetricFog::RefreshHaze(IConsoleVariable*)
+{
+    UWorld* World = GetWorld();
+    if (!World || !World->IsGameWorld() || World->bIsTearingDown) return;
+    const bool bEnabled = IsHazeEnabled();
+    for (const auto& Entry : Volumes)
+        if (auto* Volume = Entry.Get()) Volume->SetVisibility(bEnabled);
+    for (TActorIterator<ASCVehicle> Vehicle(World); Vehicle; ++Vehicle)
+        for (const auto& State : Vehicle->LightStates)
+            if (ULightComponent* Light = State.Component) FSCLights::ApplyFog(*Light, State, Vehicle->bMegaLightsActive);
+    Refresh();
+}
+
 void USCVolumetricFog::Refresh()
 {
     UWorld* World = GetWorld();
-    if ((!Sky && Volumes.IsEmpty()) || !World || World->bIsTearingDown)
+    if ((!Sky && (Volumes.IsEmpty() || !IsHazeEnabled())) || !World || World->bIsTearingDown)
     {
         Release();
         return;
@@ -138,7 +178,7 @@ void USCVolumetricFog::Release()
 
 void USCVolumetricFog::Deinitialize()
 {
+    CVarHaze.AsVariable()->OnChangedDelegate().Remove(HazeToggle);
     Release();
     Super::Deinitialize();
 }
-

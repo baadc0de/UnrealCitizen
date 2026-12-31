@@ -6,6 +6,7 @@
 #include "SCVolumetricFog.generated.h"
 
 class AExponentialHeightFog;
+class IConsoleVariable;
 class UExponentialHeightFogComponent;
 
 /** A saved volume primitive that requests the host when registered in a game world. */
@@ -35,18 +36,24 @@ class SCBRIDGE_API USCVolumetricFog : public UWorldSubsystem
     GENERATED_BODY()
 
 public:
+    void Initialize(FSubsystemCollectionBase& Collection) override;
     void SetSky(TOptional<FSCVolumetricFogSky> Settings);
     UExponentialHeightFogComponent* GetSkyFog() const;
     void RegisterVolume(USCFogVolumeComponent& Volume);
     void UnregisterVolume(USCFogVolumeComponent& Volume);
+    bool IsHazeEnabled() const;
+    void SetLowQuality(bool bLow);
     void Deinitialize() override;
 
 private:
     void Refresh();
     void Release();
+    void RefreshHaze(IConsoleVariable* = nullptr);
 
     TOptional<FSCVolumetricFogSky> Sky;
     TSet<TWeakObjectPtr<USCFogVolumeComponent>> Volumes;
     TWeakObjectPtr<AExponentialHeightFog> Actor;
     TSharedPtr<class FSCVolumetricFogCVars> CVars;
+    FDelegateHandle HazeToggle;
+    bool bLowQuality = false;
 };

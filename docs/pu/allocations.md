@@ -292,8 +292,8 @@ total, and are not asserted one by one.
 | Item | Value | Defined in | Owner, PR | Status |
 |---|---|---|---|---|
 | `FUCPrepared::RecordFormat` | 36 | `game/Source/UnrealCitizen/Public/UCScenario.h` | WP-F10 PR 1, #98; 36: WP-K4 | Merged |
-| `FUCPrepared::StampFormat` | 86 | `UCScenario.h` | WP-L4 PR 1, in step with the package cache | Merged |
-| `CACHE_FORMAT_VERSION` | 86 | `crates/scviewer-core/src/cache.rs` | WP-L4 PR 1, light fog multiplier | Merged |
+| `FUCPrepared::StampFormat` | 87 | `UCScenario.h` | WP-L4 PR 3, saved fog volumes and fog lights | Merged |
+| `CACHE_FORMAT_VERSION` | 87 | `crates/scviewer-core/src/cache.rs` | WP-L4 PR 3, in step with the level stamp | Merged |
 | `CATALOGUE_VERSION` | 2 | `crates/scviewer-core/src/catalogue.rs` | viewer | Merged |
 | Contact gate script | `contact-gate-v1` | `crates/uc-conformance/src/gate.rs` | WP-N6b, #85 | Merged |
 

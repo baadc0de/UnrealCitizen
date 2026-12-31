@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "SCLightImporter.h"
+#include "SCVolumetricFog.h"
 #include "SCViewerSettings.h"
 #include "SCVehicle.h"
 #include "Engine/World.h"
@@ -371,6 +372,8 @@ bool FSCLightFogTest::RunTest(const FString&)
     TArray<FString> Warnings;
     FSCSceneInstance Instance;
     const TCHAR* Common = TEXT(R"("transform_basis":"cryengine_z_up","radius_m":3,"intensity_raw":2,"bulb_radius_m":0.1)");
+    auto* Host = World->GetSubsystem<USCVolumetricFog>();
+    Host->SetLowQuality(false);
     for (const TCHAR* Record : {
         TEXT(R"("name":"FogOnly","semantic_light_kind":"point","light_type":"Omni","affects_objects":false,"affects_fog":true,"fog_multiplier":2.5,"shadow_casting":false)"),
         TEXT(R"("name":"FogAndSurface","semantic_light_kind":"point","light_type":"Omni","affects_fog":true,"shadow_casting":true)"),
@@ -394,6 +397,10 @@ bool FSCLightFogTest::RunTest(const FString&)
     TestTrue(TEXT("Basic keeps authored fog shadow"), bool(Surface->bCastVolumetricShadow));
     FSCLights::RefreshShadows(Vehicle, true);
     TestTrue(TEXT("MegaLights enables volume shadow"), bool(Fog->bCastVolumetricShadow));
+    Host->SetLowQuality(true);
+    TestEqual(TEXT("low quality removes the contribution"), Fog->VolumetricScatteringIntensity, 0.f);
+    Host->SetLowQuality(false);
+    TestEqual(TEXT("quality restores the authored contribution"), Fog->VolumetricScatteringIntensity, 2.5f);
     return true;
 }
 

@@ -1,6 +1,7 @@
 // USCViewerSubsystem: archive open, async search, the load pipeline with phase progress and cancel, unload with
 // GC accounting, reuse by entity + options hash, camera mode/focus/isolate and the editor Keep hook.
 #include "SCViewerSubsystem.h"
+#include "SCVolumetricFog.h"
 #include "SCImport.h"
 #include "SCPlacement.h"
 #include "SCLook.h"
@@ -874,6 +875,8 @@ void USCViewerSubsystem::SetWeather(ESCSkyWeather Weather, bool bLow, bool bSave
     USCViewerSettings* Settings = USCViewerSettings::Get();
     Settings->OutdoorsWeather = FSCOutdoors::WeatherId(Weather);
     Settings->bLowCloudQuality = bLow;
+    if (UWorld* World = GetWorld())
+        if (USCVolumetricFog* Fog = World->GetSubsystem<USCVolumetricFog>()) Fog->SetLowQuality(bLow);
     if (Outdoors) Outdoors->SetWeather(Weather, bLow, CloudTime);
     if (bSave) Settings->Save();
 }

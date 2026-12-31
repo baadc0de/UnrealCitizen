@@ -10,8 +10,8 @@
 
 namespace
 {
-// Convert authored density to renderer extinction per centimetre. One calibration for every volume.
-constexpr float FogExtinctionScale = 0.0025f;
+// The volume material takes extinction per metre. Voxelization converts it to centimetres.
+constexpr float FogExtinctionScale = 0.25f;
 }
 
 void SCFogVolumeImporter::Build(const TArray<FString>& Records, ASCVehicle& Vehicle, USceneComponent& Parent,
@@ -30,7 +30,7 @@ void SCFogVolumeImporter::Build(const TArray<FString>& Records, ASCVehicle& Vehi
     {
         FLightJson Record;
         if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Record) || !Record) continue;
-        const FLightJson* Params;
+        const FLightJson* Params = nullptr;
         if (!Record->TryGetObjectField(TEXT("params"), Params)) continue;
         bool bActive = true;
         if ((*Params)->TryGetBoolField(TEXT("active"), bActive) && !bActive) continue;
@@ -38,7 +38,7 @@ void SCFogVolumeImporter::Build(const TArray<FString>& Records, ASCVehicle& Vehi
         if (Density <= 0.f) continue;
         const FString Name = LightString(Record, TEXT("name"));
         const double Shape = LightNumber(*Params, TEXT("volumeType"), -1);
-        const FLightJson* Size;
+        const FLightJson* Size = nullptr;
         if ((Shape != 0 && Shape != 1) || !(*Params)->TryGetObjectField(TEXT("size"), Size) ||
             LightString(Record, TEXT("transform_basis")) != TEXT("cryengine_z_up"))
         {
@@ -57,7 +57,7 @@ void SCFogVolumeImporter::Build(const TArray<FString>& Records, ASCVehicle& Vehi
         const FQuat Orientation = FRotationMatrix::MakeFromXZ(Basis(Rotation.GetForwardVector()), Basis(Rotation.GetUpVector())).ToQuat();
         const FVector PositionCm = 100. * Basis(LightVector(Record, TEXT("position"), FVector::ZeroVector));
         const double Lng = FMath::DegreesToRadians(LightNumber(*Params, TEXT("fallOffDirLong")));
-        const double Lat = FMath::DegreesToRadians(LightNumber(*Params, TEXT("fallOffDirLati"), 90));
+        const double Lat = FMath::DegreesToRadians(LightNumber(*Params, TEXT("fallOffDirLati")));
         const FVector Falloff(FMath::Cos(Lat) * FMath::Cos(Lng), FMath::Cos(Lat) * FMath::Sin(Lng), FMath::Sin(Lat));
         const FVector LocalFalloff = Orientation.UnrotateVector(Basis(Rotation.RotateVector(Falloff)));
 
@@ -68,6 +68,9 @@ void SCFogVolumeImporter::Build(const TArray<FString>& Records, ASCVehicle& Vehi
         Volume->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Volume->SetGenerateOverlapEvents(false);
         Volume->SetCastShadow(false);
+        Volume->bVisibleInRayTracing = false;
+        // The engine's basic shapes have Nanite data, but volume materials use the mesh voxelization path.
+        Volume->bDisallowNanite = true;
         Volume->bAffectDistanceFieldLighting = false;
         Volume->bAffectDynamicIndirectLighting = false;
         Volume->SetStaticMesh(Mesh);

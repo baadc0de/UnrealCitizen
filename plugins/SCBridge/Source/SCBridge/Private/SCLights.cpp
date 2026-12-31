@@ -2,6 +2,7 @@
 #include "SCLights.h"
 #include "UObject/UObjectIterator.h"
 #include "SCLightJson.h"
+#include "SCVolumetricFog.h"
 #include "SCLightAreas.h"
 #include "SCMaterialBuilder.h"
 #include "Dom/JsonObject.h"
@@ -129,7 +130,9 @@ bool FSCLights::LightsFog(const TSharedPtr<FJsonObject>& Light)
 
 void FSCLights::ApplyFog(ULightComponent& Light, const FSCImportedLightState& State, bool bMegaLightsActive)
 {
-    const float Scattering = State.FogScattering;
+    const UWorld* World = Light.GetWorld();
+    const USCVolumetricFog* Host = World ? World->GetSubsystem<USCVolumetricFog>() : nullptr;
+    const float Scattering = !Host || Host->IsHazeEnabled() ? State.FogScattering : 0.f;
     Light.SetVolumetricScatteringIntensity(Scattering);
     Light.SetCastVolumetricShadow(Scattering > 0 && (bMegaLightsActive || State.bFogShadowInBasic));
 }

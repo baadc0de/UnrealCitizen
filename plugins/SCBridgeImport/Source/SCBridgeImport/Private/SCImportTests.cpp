@@ -733,6 +733,8 @@ bool FSCFogVolumesTest::RunTest(const FString&)
     auto* Vehicle = World->SpawnActor<ASCVehicle>();
     ON_SCOPE_EXIT { Vehicle->Destroy(); World->DestroyWorld(false); };
     TArray<FString> Warnings;
+    auto* Host = World->GetSubsystem<USCVolumetricFog>();
+    Host->SetLowQuality(false);
     SCFogVolumeImporter::Build(Scene.Root.FogVolumeJson, *Vehicle, *Vehicle->GetRootComponent(), false, Warnings);
     SCFogVolumeImporter::Build(Scene.Interiors[0].Container.FogVolumeJson, *Vehicle, *Vehicle->GetRootComponent(), false, Warnings);
     TestTrue(TEXT("records build without warnings"), Warnings.IsEmpty());
@@ -746,17 +748,32 @@ bool FSCFogVolumesTest::RunTest(const FString&)
     TestTrue(TEXT("rotation follows authored X axis"), Box->GetRelativeRotation().Vector().Equals(FVector::ForwardVector, 1e-4));
     TestTrue(TEXT("dimensions include entity scale"),
         (Box->GetStaticMesh()->GetBounds().BoxExtent * Box->GetRelativeScale3D()).Equals(FVector(200, 300, 100)));
+    float Extinction = 0.f;
+    TestTrue(TEXT("material consumes extinction per metre"),
+        Box->GetMaterial(0)->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Extinction")), Extinction));
+    TestEqual(TEXT("one scale applies to authored density"), Extinction, 0.03125f);
     for (const auto* Volume : Volumes)
+    {
         TestEqual(TEXT("noncolliding volume"), Volume->GetCollisionEnabled(), ECollisionEnabled::NoCollision);
+        TestTrue(TEXT("voxelization uses the non-Nanite mesh"), Volume->IsDisallowNanite());
+    }
 
-    auto* Host = World->GetSubsystem<USCVolumetricFog>();
-    const TActorIterator<AExponentialHeightFog> Fog(World);
+    TActorIterator<AExponentialHeightFog> Fog(World);
     if (!TestTrue(TEXT("volumes hold a fog actor"), bool(Fog))) return false;
     auto* FogActor = *Fog;
     Host->SetSky(FSCVolumetricFogSky{FVector::ZeroVector, 0.01f, 0.3f, 0.7f, 10000.f});
     const auto* SkyFog = Host->GetSkyFog();
     TestTrue(TEXT("sky shares the volume host"), SkyFog && SkyFog->GetOwner() == FogActor);
+    Host->SetLowQuality(true);
+    TestFalse(TEXT("low quality hides the volume"), Volumes[0]->IsVisible());
+    TestTrue(TEXT("an independent sky request keeps the host"), IsValid(FogActor));
     Host->SetSky({});
+    TestFalse(TEXT("disabled haze does not need a host"), bool(TActorIterator<AExponentialHeightFog>(World)));
+    Host->SetLowQuality(false);
+    TestTrue(TEXT("restoring quality shows the volume"), Volumes[0]->IsVisible());
+    const TActorIterator<AExponentialHeightFog> RestoredFog(World);
+    if (!TestTrue(TEXT("restoring quality recreates the host"), bool(RestoredFog))) return false;
+    FogActor = *RestoredFog;
     Volumes[0]->UnregisterComponent();
     TestTrue(TEXT("remaining volume holds the host"), IsValid(FogActor));
     Volumes[1]->UnregisterComponent();
