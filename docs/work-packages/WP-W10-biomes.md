@@ -68,7 +68,7 @@ Four fixed texture slots cannot cover soil, sand, scree, bedrock, snow, and bipl
 
 | Option | Draw calls / setup | VRAM (21 layers, 3080) | Reads / pixel | Tile borders |
 |---|---|---|---|---|
-| **Texture2DArrays + top-3 layers per vertex** (winner) | 1 shared material instance for the planet; vertex holds `layer_id[3]` (UV3) + `weight[3]` (RGB), `A` = snow/wetness overlay | **70 MiB** @1024² (mip-1) / 280 MiB @2048² + ~10 MiB medium normals | **~7–10 typical**, 19 max (branched on `w > 1e-3`) | **Zero seam:** shared edge posts carry identical `(id[3], w[3])` |
+| **Texture2DArrays + top-3 layers per vertex** (first choice, with the condition below) | 1 shared material instance for the planet; vertex holds `layer_id[3]` (UV3) + `weight[3]` (RGB), `A` = snow/wetness overlay | **70 MiB** @1024² (mip-1) / 280 MiB @2048² + ~10 MiB medium normals | **~7–10 typical**, 19 max (branched on `w > 1e-3`) | None between tiles: shared edge posts carry identical `(id[3], w[3])`; inside a tile see below |
 | **Index map** (per-tile or per-face ID texture) | 1 material, but extra splat texture per tile (~100+ MB for 500 tiles) | 70 MiB + ~100 MiB splat pool | 4-corner manual gather = **24–48+** | Needs 1-texel border padding on every tile |
 | **Per-tile fixed 4-layer set** (Custom Primitive Data or 4× `Texture2D`) | Splits batching with `Texture2D`; per-tile palette pick | 70–280 MiB | ~8–16 | **Seams** where neighbours pick different 4-layer sets |
 
@@ -77,7 +77,15 @@ in `viewer/scripts/create_materials.py` via `ground_array`): `GroundColor` (BC1 
 `GroundNormal` (BC5, 8 bpp), and `GroundSmoothHeight` (BC5, 8 bpp: R=smoothness, G=height — merges two BC4 maps at the same 20 bpp while
 cutting reads 25%), plus a small `GroundMediumNormal` array (8 macro normals, BC5, ~10 MiB). On the 10 GB RTX 3080, mip-1 (1024²) takes
 **~80 MiB** VRAM (leaving >600 MiB of the 0.7 GB kit budget for plants/rocks); the RTX 4090 keeps 2048² (**~290 MiB**). Keeping snow in
-vertex `A` (fixed snow slice) prevents snow from evicting underlying layers; skirts inherit their parent edge's `(id[3], w[3])`.
+vertex `A` (fixed snow slice) prevents snow from evicting underlying layers and leaves `GroundOffset` CPD slots 0–2 untouched for
+`WP-Y6`'s `MF_SC_WeatherSurface`; skirts inherit their parent edge's `(id[3], w[3])`.
+
+**The condition: layer numbers do not blend.** The rasterizer interpolates vertex values, so a triangle whose corners name different layers would read layers that none of them
+means. Every triangle needs one set of three numbers at all its corners. Two ways, and pull request 1 begins with a short trial of both on one tile over a place where five layers meet:
+(a) the tile builder picks the three layers per block of the lattice (for example 4×4 cells) and splits the vertices where blocks with different sets meet; the painter lets a
+layer fade to nothing before a block drops it, else the block's edge shows as a step; to be counted: extra vertices, and what Nanite's reduction does along the split edges; (b) a small
+picture per tile with the numbers and weights at the posts (67² texels, two of 4 bytes: about 36 KB, 22 MB for 600 tiles, not the 100 MB of the table), read at the four corners
+of the lattice cell and blended by hand; no split vertices, one more texture array that the tile factory has to fill. The one with fewer reads and no visible step wins.
 
 **Repairing the three known `M_SC_Ground` faults (`viewer/scripts/create_materials.py`):**
 1. **13 m squares (`GROUND_TURN` line 1615):** `floor(UV / 13)` hard-switches discrete `scale` (`1`, `12`, `48`), `detail`, and `grain`
@@ -114,13 +122,14 @@ floating aquatic plants, litter, small rock groups (`bGroundCover`), thin saplin
 ~120 blocking shapes) is **<1.5 MB**; client planet VRAM (all biomes resident) is **456–666 MiB** textures + ~60 MiB Nanite meshes +
 **24 MB** (4090) / **5 MB** (3080) instance buffers.
 
-**What WP-W11 (GPU drawing study) needs from here:** (1) frozen 32-byte `uc-planet` instance record (mesh ID, flags:
-blocks/cover/rock/water-surface, quantized local position, yaw/tilt, scale, season/health, wind phase) shared between CPU workers and
-GPU compute; (2) three draw-distance bands — large blockers/trees (4 km / 1.6 km, shadowed), mid shrubs/boulders (600–1,200 m),
-cover/grass/aquatic (80 m / 30 m, unshadowed) — plus far-cover tile tint from `shading_classes` (layers 26–31); (3) merged/indirect
-per-mesh GPU instancing across tiles (233 meshes total, 15–60 active per tile — avoids ~30k `UInstancedStaticMeshComponent`s over 500
-tiles), smooth wind-heading updates (`docs/07` §8), and `bSpawnOceanSurface` snapping to `Ground::water()`; (4) gate: ≤3.5 ms (4090) /
-≤3.0 ms (3080) for plants + shadows, ≤1.14 GB planet VRAM on 3080.
+**What WP-W11 (`WP-W11-gpu-terrain.md`) needs from here:** WP-W11 keeps canonical ground and blockers on CPU and moves decorative
+plants/rocks to GPU placement first. From WP-W10 it needs: (1) stable per-cell IDs plus a frozen 32-byte `uc-planet` instance record
+(mesh ID, flags: blocks/cover/rock/water-surface, quantized local position, yaw/tilt, scale, season/health, wind phase) so CPU blockers
+and GPU decorative placement stay bit-compatible; (2) three draw-distance bands — large blockers/trees (4 km / 1.6 km, shadowed), mid
+shrubs/boulders (600–1,200 m), cover/grass/aquatic (80 m / 30 m, unshadowed) — plus far-cover tile tint from `shading_classes` (layers
+26–31); (3) merged/indirect per-mesh GPU instancing across tiles (233 meshes total, 15–60 active per tile — avoids ~30k
+`UInstancedStaticMeshComponent`s over 500 tiles), smooth wind-heading updates (`docs/07` §8), and `bSpawnOceanSurface` snapping to
+`Ground::water()`; (4) gate: ≤3.5 ms (4090) / ≤3.0 ms (3080) for plants + shadows, ≤1.14 GB planet VRAM on 3080.
 
 ## 6. Outdoors as many places
 
@@ -133,9 +142,9 @@ ships), runs `uc-valley`'s ~2 km patch generator (flat 72 m ship pad + biome hil
 **First three biomes:** (1) **Forest (temperate, soil 3)** — proven in `valley_meadow`, showcases dense canopy, wind, god rays and rain;
 (2) **Desert (arid sand, soil 1)** — exercises the sand texture set, dune micro-relief, yucca/scrub and harsh sun; (3) **Arctic (snow)**
 — exercises the newly exported snow layers, bright-albedo exposure and snow weather before the planet needs them.
-**Weather fit:** `clear`, `broken`, `deck` and `storm` clouds work everywhere; biome presets add **rain** (forest, grassland, swamp,
-coast), **snow** (arctic, alpine, high mountain; `T < 1 °C`), **dust/sand haze** (warm Mie lift + low visibility, no rain — desert, arid
-prairie), and **low mist** (swamp, coast; `docs/07` §8).
+**Weather fit:** `clear`, `broken`, `deck` and `storm` clouds work everywhere; biome presets pair `WP-Y6`'s `storm` (rain + wet surfaces:
+forest, grassland, swamp, coast), `snow` / `blizzard` (arctic, alpine, high mountain; `T < 1 °C`), a new **dust/sand haze** preset (warm
+Mie lift + low visibility, no rain — desert, arid prairie), and **low mist** (swamp, coast; `docs/07` §8).
 **Time to first picture & disk:** first pick takes **~15–25 s** (kit export 4–8 s + 2 km bake <0.5 s + parallel `SCRuntimeMesh` build of
 35–85 meshes 10–15 s, progress shown over plain ground); cached reloads take **<1.5 s**. Standalone kit disk is **~300–350 MB**,
 deduplicated in cache to **~550–650 MB** for the first 3 biomes and **~0.9–1.1 GB** (incl. processed Nanite meshes) for all 9.
@@ -144,7 +153,7 @@ deduplicated in cache to **~550–650 MB** for the first 3 biomes and **~0.9–1
 
 | PR | Scope (first shows most for least) | Done criteria | Test (fails without change) |
 |---|---|---|---|
-| **1. `M_SC_Ground` array rework** | Replace `GROUND_TURN` with 3 packed `Texture2DArray`s + top-3 vertex layers, 2-tap stochastic hex tiling, macro normal fade, slope-gated biplanar rock | Compiles; fixes 13 m squares, 30 m grid repeat, and 50 reads/px (≤10 typical, ≤19 max) on `valley_meadow` and WP-W9 planet | Material stats check (samplers/reads) + editor tile-border seam test + 30 m / 300 m shots |
+| **1. `M_SC_Ground` array rework** | The trial of section 3 (how a triangle gets one set of layers); then replace `GROUND_TURN` with 3 packed `Texture2DArray`s + top-3 vertex layers, 2-tap stochastic hex tiling, macro normal fade, slope-gated biplanar rock | Compiles; fixes 13 m squares, 30 m grid repeat, and 50 reads/px (≤10 typical, ≤19 max) on `valley_meadow` and WP-W9 planet | Material stats check (samplers/reads) + editor tile-border seam test + 30 m / 300 m shots |
 | **2. Exporter fixes & `sc_export_kit` FFI** | Key `mesh_sources` by `(mesh, mat)`, keep 9–16 m boulders, add whole-body/multi-biome kit export (no `rock=0/slope=0` drop), read snow/biplanar/medium/shading layers, soil flags & `bSpawnOceanSurface`; add `sc_export_kit` to `scbridge-ffi`/`ISCArchive` | Exports all 29 `nyx1` species (settling the 2 unmatched GUIDs), 15 rocks, 21 ground + 8 medium layers cleanly | Rust unit tests in `scviewer-core` for `(mesh, mat)` conflict, large boulders, snow & water-surface flags; archive test on `nyx1` |
 | **3. Outdoors multi-biome places** | Biome + weather + hour in `FSCOutdoors` / `FSCSky` / Picker / `/outdoors` RPC; on-demand 2 km patch import & cache for Forest, Desert, Arctic; snow & dust weather presets | Plain ground works without install; Forest/Desert/Arctic import once (~20 s), cache, reload <1.5 s | Editor tests for preset parsing, no-archive fallback, cache hit, and `/outdoors` RPC round-trip |
 | **4. Continuous biome fields in `uc-planet`** | Add 4×4 `rock_kind`, `coast_dist`, `sediment` maps (+4.7 MB) + post-time `soil_depth`, `waterlogging`, `permanent_ice`, dry warming, and continuous top-3 layer paint (`PAINT_VERSION`/`FORMAT_VERSION` bump) | All 9 biomes appear continuously on a 1,000 km seed; `rock_kind` & `soil_kind` queryable per post; bake +<2 s | Rust determinism tests (10⁵ face-edge/corner points bit-equal, Windows/Linux digest match, 9-biome coverage, weights sum to 255) |
