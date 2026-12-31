@@ -922,5 +922,10 @@ or a lamp, stays as it is.
 follows the distance to what lies behind. The rim follows the angle of view and fades out where the field touches the hangar.
 A gradient turns each amount into lines, and a moving noise lets only its brightest threads through. `NoiseOctave0` / `1` are the noise's tiling
 along U and V, `NoiseSpeed0` / `1` its speed. The strength is the material's glow, but at least one scene unit. `DepthOffset` is left out.
+Where a gradient is black, as over most of a field seen straight on, the shader reads no noise.
+
+Cost, the whole door straight on (1920 × 1080, RTX 4090, medians of two 8 s samples each): the translucent pass 0.383 ms before and 0.390 ms
+after. The GPU frame went from 6.34 to 6.49 ms, 0.12 ms of it in MegaLights: the exposure no longer closes on a bright sheet, so the
+hangar's lamps count for more.
 
 `SCBridge.Materials.FamilyMapping` checks the values, `SCBridge.Materials.BlendedGlow` what the masters' glow reads.
