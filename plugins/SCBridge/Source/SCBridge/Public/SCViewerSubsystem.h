@@ -223,7 +223,6 @@ public:
     void SetSun(float Height, float Heading, bool bSave);
     void SetWeather(ESCSkyWeather Weather, bool bLow, bool bSave, TOptional<double> CloudTime = {});
     bool IsOutdoors() const { return Outdoors.IsValid(); }
-    bool IsOutdoorsOrPending() const;
     bool IsSpace() const { return bSpace; }
     /** The space sun's illuminance (lux; viewer choice, `sc.Space.Sun`, a scenario's `sun_lux`). */
     void SetSpaceSunLux(float Lux);

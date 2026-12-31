@@ -692,6 +692,7 @@ void USCViewerSubsystem::RequestEnvironment(const FString& Folder)
     EnvParse = {};
     EnvJob.Reset();
     EnvSource.Reset();
+    EnvPlaceInTicks = 0;
     if (Environment.IsValid() && !EnvLevel)
     {
         ForgetGeometry(Environment.Get());
@@ -704,11 +705,6 @@ void USCViewerSubsystem::RequestEnvironment(const FString& Folder)
     bEnvironmentPending = !EnvironmentFolder.IsEmpty() && EnvironmentFolder != TEXT("none");
     if (!bEnvironmentPending) ShowMapHangar(true);
     UE_LOGF(LogSCViewer, Display, "ENVIRONMENT request folder=\"%ls\"", *EnvironmentFolder);
-}
-
-bool USCViewerSubsystem::IsOutdoorsOrPending() const
-{
-    return IsOutdoors() || (bEnvironmentPending && FSCOutdoors::Is(EnvironmentFolder));
 }
 
 void USCViewerSubsystem::UnloadEnvironmentLevel()

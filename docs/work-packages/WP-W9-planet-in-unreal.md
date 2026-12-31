@@ -198,7 +198,7 @@ One level per body. Airless bodies are dry, and `/planet/load` accepts `draw_sea
 
 - The body's centre is the world origin for the whole stay. Offset 0, no rebase. WP-F9 section 16.3 rebases at 10 km: docs/06 counts, and a rebase during M1 would falsify it.
 - Poses and tile origins are binary64; vertices are `f32` from the tile's centre. `UCPlanet::Up(p) = normalize(p)`; `UCPresent` is a name in two documents and no code. **The hundred-odd `UpVector` uses are not converted here:** nearly all wait for a walker, cargo or a ship (steps 3 and later).
-- The viewer's hangar, floor, lights and primary ship stand at the origin, which is now the planet's centre. The run hides them and puts them back; it starts with `-SCShowcase -SCEnvironment=none -SCNoArchive`. The world bounds check is off while a body is loaded (the kill plane is at Z = −10.5 km [P]).
+- Loading a planet clears the viewer's place through `SetEnvironment("none")`, including any load in progress. A new environment request unloads the planet first. While the planet is loaded, the host hides the map's hangar, floor, lights and primary ship at the body's centre and turns off world bounds checks (the kill plane is at Z = −10.5 km [P]). It restores them on unload.
 
 ### 5.9 Routes and camera
 

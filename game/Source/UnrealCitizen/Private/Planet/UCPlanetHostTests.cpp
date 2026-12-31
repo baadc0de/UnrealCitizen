@@ -1,8 +1,10 @@
 // WP-W9 J2 (rounds 1 & 2): planet host lifecycle, ground material & orbit-map identity guard, pose-wait identity,
 // failed-tile back-off & give-up, and obsolete completed tile discard before InstallPlain.
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Components/DirectionalLightComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/Texture2D.h"
@@ -280,17 +282,42 @@ bool FUCPlanetEnvironmentTest::RunTest(const FString&)
     ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
     UWorld* World = Viewer->GetGameInstance()->GetWorld();
     ON_SCOPE_EXIT { UCPlanetRpc::Dispatch(World, TEXT("/planet/unload"), MakeShared<FJsonObject>()); };
-    Viewer->SetEnvironment(TEXT("none"));
-    if (!TestTrue(TEXT("load a planet in the viewer world"),
-                  UCPlanetRpc::Dispatch(World, TEXT("/planet/load"), MakeCorpusLoadJson())->GetBoolField(TEXT("ok"))))
-        return false;
-    Viewer->SetEnvironment(TEXT("none"));
-    TestNull(TEXT("the environment request ends the planet immediately"), AUCPlanetHost::Find(World));
-    Viewer->SetEnvironment(TEXT("outdoors"));
-    TestFalse(TEXT("Outdoors has not entered yet"), Viewer->IsOutdoors());
-    TestFalse(TEXT("a planet load refuses pending Outdoors"),
-              UCPlanetRpc::Dispatch(World, TEXT("/planet/load"), MakeCorpusLoadJson())->GetBoolField(TEXT("ok")));
-    TestEqual(TEXT("neither request leaves a planet handle"), AUCPlanetHost::OpenHandleCount(), 0);
+    for (const TCHAR* Request : { TEXT("missing_planet_test_hangar.socpak"), TEXT("outdoors") })
+    {
+        Viewer->SetEnvironment(Request);
+        if (!TestTrue(TEXT("environment request is still pending"), Viewer->IsEnvironmentLoading())) return false;
+        if (!TestTrue(FString::Printf(TEXT("planet loads over pending %ls"), Request),
+                      UCPlanetRpc::Dispatch(World, TEXT("/planet/load"), MakeCorpusLoadJson())->GetBoolField(TEXT("ok"))))
+            return false;
+        if (!TestFalse(TEXT("planet load clears the pending environment"), Viewer->IsEnvironmentLoading())) return false;
+        TestEqual(TEXT("viewer switched to none"), Viewer->GetEnvironmentRequest(), FString(TEXT("none")));
+        AUCPlanetHost* Host = AUCPlanetHost::Find(World);
+        if (!TestNotNull(TEXT("planet survives its own environment request"), Host)) return false;
+
+        ADirectionalLight* Sun = nullptr;
+        for (TActorIterator<ADirectionalLight> It(World); It; ++It)
+        {
+            if (It->GetComponent()->bPerPixelAtmosphereTransmittance)
+            {
+                Sun = *It;
+                break;
+            }
+        }
+        if (!TestNotNull(TEXT("planet sun exists"), Sun)) return false;
+        TestTrue(TEXT("planet sun is visible on load"), !Sun->IsHidden() && Sun->GetComponent()->IsVisible());
+
+        // Waiting with a zero timeout pumps the viewer without waiting for the archive.
+        for (int32 Step = 0; Step < 3; ++Step) Viewer->WaitForArchive(0.f);
+        TestFalse(TEXT("environment stays settled"), Viewer->IsEnvironmentLoading());
+        TestNull(TEXT("no hangar was installed"), Viewer->GetEnvironment());
+        TestFalse(TEXT("Outdoors did not enter"), Viewer->IsOutdoors());
+        TestTrue(TEXT("planet stays loaded"), AUCPlanetHost::Find(World) == Host);
+        TestTrue(TEXT("planet sun stays visible"), IsValid(Sun) && !Sun->IsHidden() && Sun->GetComponent()->IsVisible());
+
+        Viewer->SetEnvironment(TEXT("none"));
+        TestNull(TEXT("the environment request ends the planet immediately"), AUCPlanetHost::Find(World));
+        TestEqual(TEXT("neither request leaves a planet handle"), AUCPlanetHost::OpenHandleCount(), 0);
+    }
     return !HasAnyErrors();
 }
 

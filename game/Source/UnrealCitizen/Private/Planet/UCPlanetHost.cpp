@@ -191,12 +191,6 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
         return false;
     }
 
-    USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(this);
-    if (Viewer && Viewer->IsOutdoorsOrPending())
-    {
-        OutError = TEXT("Leave Outdoors before loading a round body.");
-        return false;
-    }
     FString PiecesFull;
     if (Params.bCorpus)
     {
@@ -260,6 +254,10 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     Config.pieces_len = uint32(PiecesUtf8.Length());
     Config.cache = CacheUtf8.Length() > 0 ? reinterpret_cast<const uint8_t*>(CacheUtf8.Get()) : nullptr;
     Config.cache_len = uint32(CacheUtf8.Length());
+
+    // Drop the current place and any pending load before subscribing to environment changes.
+    USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(this);
+    if (Viewer) Viewer->SetEnvironment(TEXT("none"));
 
     uint32 OpenCode = 0;
     TUniquePtr<FUCPlanet> Opened = FUCPlanet::Open(Config, OpenCode);
