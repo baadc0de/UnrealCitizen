@@ -29,6 +29,7 @@ public:
     void Enter(UWorld& World, double FloorZ);
     void SetSun(float Height, float Heading);
     void SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double> CloudTime = {});
+    void UpdateView(const FVector& Position);
     void Leave();
     AActor* GetGround() const { return Ground.Get(); }
     const FSCSky& GetSky() const { return Sky; }

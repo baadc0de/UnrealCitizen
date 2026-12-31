@@ -230,7 +230,13 @@ bool FSCOutdoorsTest::RunTest(const FString&)
         auto* Exposure = Ground->FindComponentByClass<UPostProcessComponent>();
         if (!TestNotNull(TEXT("Outdoors owns the weather exposure"), Exposure)) return false;
         Place.SetWeather(ESCSkyWeather::Storm, false);
+        Place.UpdateView(FVector::ZeroVector);
         TestTrue(TEXT("storm preserves darker tones"), Exposure->bEnabled && Exposure->Settings.AutoExposureBias < USCViewerSettings::Get()->ExposureBias);
+        const float GroundWeight = Exposure->BlendWeight;
+        Place.UpdateView(FVector(0, 0, 320000));
+        TestTrue(TEXT("the bias fades through the cover"), Exposure->BlendWeight > 0 && Exposure->BlendWeight < GroundWeight);
+        Place.UpdateView(FVector(0, 0, 700000));
+        TestEqual(TEXT("above the layer the bias is gone"), Exposure->BlendWeight, 0.f);
         Place.SetWeather(ESCSkyWeather::Clear, false);
         TestFalse(TEXT("clear uses the viewer's exposure"), Exposure->bEnabled);
     }

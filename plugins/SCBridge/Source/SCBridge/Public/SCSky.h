@@ -59,6 +59,7 @@ public:
     ASkyLight* GetSkyLight() const { return SkyLight.Get(); }
     ASkyAtmosphere* GetAir() const { return Air.Get(); }
     UVolumetricCloudComponent* GetCloud() const;
+    float CoverAbove(const FVector& Position) const;
     /** The direction to the sun that is drawn after Shown when Wanted is asked for: Shown until the two are a step apart. */
     static FVector Step(const FVector& Shown, const FVector& Wanted);
 
@@ -67,6 +68,8 @@ private:
     void RemoveClouds();
     TWeakObjectPtr<AActor> Cloud;
     FSCSkyCloudState ShownClouds;
+    TArray<FColor> WeatherCells;
+    FVector CloudUp = FVector::UpVector;
     TFunction<void()> RestoreCloudSun;
     TSharedPtr<class FSCCloudSampling> CloudSampling;
     TWeakObjectPtr<UWorld> Installed;

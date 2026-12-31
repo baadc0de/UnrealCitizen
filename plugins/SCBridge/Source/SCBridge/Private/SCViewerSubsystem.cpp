@@ -1949,6 +1949,14 @@ void USCViewerSubsystem::PollClientPanic()
 
 bool USCViewerSubsystem::Tick(float)
 {
+    if (Outdoors && GetViewerWorld())
+        if (APlayerController* Player = GetViewerWorld()->GetFirstPlayerController())
+        {
+            FVector Eye;
+            FRotator Rotation;
+            Player->GetPlayerViewPoint(Eye, Rotation);
+            Outdoors->UpdateView(Eye);
+        }
     if (OpenTask.IsValid() && OpenTask.IsCompleted())
     {
         const FSCOpenResult Result = OpenTask.GetResult();

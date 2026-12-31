@@ -119,11 +119,18 @@ void FSCOutdoors::SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double>
     Sky.Apply(SkyState);
     if (AActor* Actor = Ground.Get())
         if (auto* Exposure = Actor->FindComponentByClass<UPostProcessComponent>())
+            Exposure->bEnabled = WeatherExposureBias[uint8(Weather)] != 0;
+}
+
+void FSCOutdoors::UpdateView(const FVector& Position)
+{
+    const float Bias = WeatherExposureBias[uint8(SkyState.Clouds.Weather)];
+    if (Bias == 0) return;
+    if (AActor* Actor = Ground.Get())
+        if (auto* Exposure = Actor->FindComponentByClass<UPostProcessComponent>())
         {
-            // Keep the meter and its adaptation. Reserve darker tones for overcast weather.
-            const float Bias = WeatherExposureBias[uint8(Weather)];
             Exposure->Settings.AutoExposureBias = USCViewerSettings::Get()->ExposureBias + Bias;
-            Exposure->bEnabled = Bias != 0;
+            Exposure->BlendWeight = Sky.CoverAbove(Position);
         }
 }
 

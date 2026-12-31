@@ -111,8 +111,18 @@ extinction = custom(240, """
             density = saturate(density - wear * (1 - smoothstep(0.17, 0.78, density)));
         }
     }
+    #if SHADER_SHADOW_PS
+    // Fade optical depth inside the camera-centered shadow map before its edge is clamped.
+    float3 eyeKm = DFDemote(PrimaryView.WorldCameraOrigin) * 0.00001;
+    float3 groundKm = eyeKm - dot(eyeKm, ShadowUp.xyz) * ShadowUp.xyz;
+    float3 fromGround = DFDemote(Parameters.AbsoluteWorldPosition) * 0.00001 - groundKm;
+    float alongSun = dot(fromGround, ShadowSun.xyz);
+    float acrossSun2 = dot(fromGround, fromGround) - alongSun * alongSun;
+    density *= 1 - smoothstep(100, 400, acrossSun2);
+    #endif
     return 0.022 * density;
-""", unreal.CustomMaterialOutputType.CMOT_FLOAT1, Shape=shape, Noise=noise)
+""", unreal.CustomMaterialOutputType.CMOT_FLOAT1, Shape=shape, Noise=noise,
+    ShadowSun=vector(1170, "ShadowSun", (0, 0, 1)), ShadowUp=vector(1300, "ShadowUp", (0, 0, 1)))
 albedo = node(unreal.MaterialExpressionConstant, -540, 460, r=0.985)
 fill = node(unreal.MaterialExpressionScalarParameter, -900, 910, parameter_name="DiffuseBounce", default_value=350)
 sky = node(unreal.MaterialExpressionScalarParameter, -900, 1040, parameter_name="SkyBounce", default_value=1)
