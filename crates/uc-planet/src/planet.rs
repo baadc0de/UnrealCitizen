@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use crate::{Node, PatchFrame, Pieces, PostAddr, climate, r#gen::v1::Ground, hash::mix, lattice};
 
+#[path = "paint.rs"]
+pub mod paint;
 #[path = "tile.rs"]
 mod tile;
 pub use tile::{SurfaceFields, TILE_SIDE, Tile};

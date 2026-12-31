@@ -168,6 +168,9 @@
         @{ Match = '^UCPLANET skipped: canonical piece library is absent$'; Kind = 'gate'; Test = 'uc-planet::cost planet_cost'
            Gate = 'the canonical planet piece library and an idle machine'
            Run = '& scripts/cost.ps1 -Filter planet_cost' }
+        @{ Match = '^UCPLANET_PAINT skipped: canonical piece library is absent$'; Kind = 'gate'; Test = 'uc-planet::cost planet_paint_cost'
+           Gate = 'the canonical planet piece library and an idle machine'
+           Run = '& scripts/cost.ps1 -Filter planet_paint_cost' }
         # Ordinary log lines, not test exits.
         # SCBridge.Look.QualityCapAtEpic calls ApplyMaxQuality() without ray tracing on purpose and then checks both
         # quality levels (SCQualityCapTests.cpp): this line is that call's expected output, an exercised assertion.

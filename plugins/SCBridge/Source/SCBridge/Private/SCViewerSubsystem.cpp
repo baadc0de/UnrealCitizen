@@ -1686,7 +1686,12 @@ void USCViewerSubsystem::FinishLoad(ESCLoadPhase Result, const FString& Error)
         Settings->AddRecent(Report.Entity);
         Settings->Save();
         LoadOptions->SaveConfig(); // last used options become the next session's defaults
-        if (!Report.bReused) FocusComponent(nullptr);
+        if (!Report.bReused)
+        {
+            if (Vehicle.IsValid())
+                UE_LOGF(LogSCViewer, Display, "VEHICLE_SPAWN idx=0 entity=%ls ok=1 total_s=%.2f", *Report.Entity, Report.TotalSeconds);
+            FocusComponent(nullptr);
+        }
     }
     LogLoadPicture();
     LoadPicture = MakeShared<FLoadPicture>();
