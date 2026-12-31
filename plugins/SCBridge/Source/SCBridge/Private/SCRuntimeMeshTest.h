@@ -27,6 +27,7 @@ struct FOptions
     bool bCollision = true;        ///< `collision=`
     bool bPlanet = false;          ///< `tile=planet`
     double CameraMps = 0.0;        ///< `camera=`: metres a second; 0 stands still, and the run measures alone
+    FString OutPath;               ///< `out=`: where `rings` writes its pictures and the frames of its views (rings.csv)
     FString MaterialPath;          ///< `material=`
 
     /** The kind as it was given, for the log's title. */
@@ -66,10 +67,13 @@ const TCHAR* const GroundMaster = TEXT("/SCBridge/Materials/M_SC_Ground.M_SC_Gro
  *  over the body's reference sphere at a lattice place. */
 int32 PlanetHeightMm(int64 Xmm, int64 Ymm);
 
-/** One planet tile for the command: its lattice cell, and whether the sea section is wanted. */
+/** One planet tile for the command: its lattice cell, and whether the sea section is wanted. With a `Level` it is a tile
+ *  of `rings`: 48 m x 2^Level wide, its cell counted in tiles of that level, its heights RingHeightM; the description is
+ *  the tile's own at 48 m, and the component's scale makes the rest. */
 struct FPlanetTile
 {
     int32 TileX = 0, TileY = 0;
+    int32 Level = INDEX_NONE;
     bool bSea = false;
 };
 
@@ -79,17 +83,26 @@ struct FPlanetTile
  *  with `Error`, when SCTerrainTile::Describe refuses. */
 bool DescribePlanetTile(const FPlanetTile& Tile, FSCDerivedMesh& Out, FString& Error);
 
-/** `rings` (WP-W9 section 4): 45 tiles on each of eleven levels, each level twice as wide as the one before, by the
- *  component's scale, in rings around the origin. */
+/** `rings` (WP-W9 section 4): eleven levels of tiles, each twice as wide as the one before by the component's scale,
+ *  laid as the planet's selection lays them round a camera at the origin: whole parents split into four, no hole, no two
+ *  tiles over the same ground, neighbours at most one level apart. A level is a block of 10 x 6 tiles whose middle 5 x 3
+ *  belong to the finer ones: 60 tiles in the middle, 45 on a ring. The widest ring leaves out the 15 furthest behind the
+ *  camera, so that there are 495. It reaches 197 km forward. */
 constexpr int32 RingLevels = 11;
-constexpr int32 RingTilesPerLevel = 45;
+constexpr int32 RingTiles = 495;
 
-/** One tile of `rings`: its level (the scale is 2^Level), its lattice cell for the heights, and where it stands. */
+/** One tile of `rings`: its level (the scale is 2^Level), its cell in tiles of that level, and where it stands. */
 struct FPlacedTile
 {
     int32 Level = 0, TileX = 0, TileY = 0;
     FTransform Place;
 };
+
+/** The ground of `rings`: metres over the ground at the origin, X and Y in metres. Hills on hills with wavelengths from
+ *  3 m to 98 km, those that a level's posts cannot carry left out, so neighbours agree along their edge and levels meet
+ *  within the skirt. The origin is a crest, and the ground rises by 6 km towards the last ring (a round body's would
+ *  fall): from 2 m and from 200 m the view along +X holds all rings that begin beyond the camera's height. */
+double RingHeightM(double Xm, double Ym, int32 Level);
 
 void RingsTiles(TArray<FPlacedTile>& Out);
 

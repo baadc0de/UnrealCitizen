@@ -2,6 +2,7 @@
 // or a GPU, in the editor and in the staged Development game both. The Nanite build itself is SCRuntimeMeshTests.cpp
 // of module SCMeshBuilder, which only a game loads; the nightly gate `runtime-mesh` runs the two files' tests together.
 #include "CoreMinimal.h"
+#include "Algo/Count.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/AutomationTest.h"
 #include "SCRuntimeMeshTest.h"
@@ -48,6 +49,9 @@ bool FSCRuntimeMeshOptionsTest::RunTest(const FString&)
     TestFalse(TEXT("in one line"), Refusal.Contains(TEXT("\n")));
     TestFalse(TEXT("a bad speed refuses"), Parse({TEXT("tiles"), TEXT("camera=still")}, Refused, Refusal));
     TestFalse(TEXT("a bad tile refuses"), Parse({TEXT("tiles"), TEXT("tile=moon")}, Refused, Refusal));
+    TestTrue(TEXT("rings takes a folder"), Parse({TEXT("rings"), TEXT("out=C:/x")}, Options, Refusal));
+    TestEqual(TEXT("the folder"), Options.OutPath, FString(TEXT("C:/x")));
+    TestFalse(TEXT("only rings writes"), Parse({TEXT("tiles"), TEXT("out=C:/x")}, Refused, Refusal));
     TestFalse(TEXT("a bare word refuses"), Parse({TEXT("tiles"), TEXT("planet")}, Refused, Refusal));
     return !HasAnyErrors();
 }
@@ -103,27 +107,61 @@ bool FSCRuntimeMeshPlanetTileTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
-// `rings` (WP-W9 section 4): 45 tiles on each of eleven levels, each level twice as wide as the one before.
+// `rings` (WP-W9 section 4): eleven levels of tiles, each twice as wide as the one before, that cover the ground once and
+// meet along their edges, so that its views show ground and not gaps, steps or two surfaces in one place.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRuntimeMeshRingsTest, "SCBridge.RuntimeMesh.Rings", TestFlags)
 bool FSCRuntimeMeshRingsTest::RunTest(const FString&)
 {
     using namespace SCRuntimeMeshTest;
     TArray<FPlacedTile> Tiles;
     RingsTiles(Tiles);
-    TestEqual(TEXT("495 tiles"), Tiles.Num(), RingLevels * RingTilesPerLevel);
-    for (int32 Level = 0; Level < RingLevels; ++Level)
+    TestEqual(TEXT("495 tiles"), Tiles.Num(), RingTiles);
+    TArray<int32> Counts;
+    Counts.SetNumZeroed(RingLevels);
+    for (const FPlacedTile& Tile : Tiles)
     {
-        int32 Count = 0;
-        double Width = 0;
-        for (const FPlacedTile& Tile : Tiles)
-            if (Tile.Level == Level)
-            {
-                ++Count;
-                Width = Tile.Place.GetScale3D().X;
-            }
-        TestEqual(FString::Printf(TEXT("level %d has 45 tiles"), Level), Count, RingTilesPerLevel);
-        TestNearlyEqual(FString::Printf(TEXT("level %d is twice level %d"), Level, Level - 1), float(Width), float(uint64(1) << Level), 0.01f);
+        ++Counts[Tile.Level];
+        TestTrue(TEXT("as wide as its level, and as tall"), Tile.Place.GetScale3D().Equals(FVector(double(1 << Tile.Level))));
     }
+    TestEqual(TEXT("the middle"), Counts[0], 60);
+    for (int32 Level = 1; Level < RingLevels - 1; ++Level) TestEqual(FString::Printf(TEXT("level %d"), Level), Counts[Level], 45);
+    TestEqual(TEXT("the widest ring, without what lies far behind the camera"), Counts[RingLevels - 1], 30);
+
+    // Every place from the middle to 196 km ahead has one tile, whatever the ring. Places on a spiral, none on an edge.
+    int32 Wrong = 0;
+    const double EdgeCm = PlanetTileMm / 10.0;
+    for (int32 I = 0; I < 4000; ++I)
+    {
+        const double Reach = 1000.0 * FMath::Exp(I * 0.0025), Angle = UE_DOUBLE_HALF_PI * FMath::Sin(2.4 * I + 1.0);
+        const FVector2D At(FMath::Min(Reach * FMath::Cos(Angle), 4095.9 * EdgeCm), FMath::Clamp(Reach * FMath::Sin(Angle), -2047.9 * EdgeCm, 4095.9 * EdgeCm));
+        const int32 Over = Algo::CountIf(Tiles, [&](const FPlacedTile& Tile) {
+            const FVector Off = Tile.Place.GetTranslation(), Half = Tile.Place.GetScale3D() * EdgeCm / 2.0;
+            return FMath::Abs(At.X - Off.X) < Half.X && FMath::Abs(At.Y - Off.Y) < Half.Y;
+        });
+        Wrong += Over != 1;
+    }
+    TestEqual(TEXT("places without a tile or with two"), Wrong, 0);
+
+    // Two tiles of one level share the heights of their common edge, and the ground has relief.
+    FPlanetTile Left, Right;
+    Left.Level = Right.Level = 7;
+    Left.TileX = 2;
+    Right.TileX = 3;
+    FSCDerivedMesh A, B;
+    FString Error;
+    if (!TestTrue(*Error, DescribePlanetTile(Left, A, Error) && DescribePlanetTile(Right, B, Error))) return false;
+    const auto PA = FStaticMeshConstAttributes(A.Description).GetVertexPositions(), PB = FStaticMeshConstAttributes(B.Description).GetVertexPositions();
+    float Apart = 0, Low = MAX_flt, High = -MAX_flt;
+    for (int32 Row = 0; Row <= PlanetQuads; ++Row) // the first vertices are the posts, X first
+    {
+        const float Mine = PA[FVertexID(Row * (PlanetQuads + 1) + PlanetQuads)].Z, Theirs = PB[FVertexID(Row * (PlanetQuads + 1))].Z;
+        Apart = FMath::Max(Apart, FMath::Abs(Mine - Theirs));
+        Low = FMath::Min(Low, Mine);
+        High = FMath::Max(High, Mine);
+    }
+    TestNearlyEqual(TEXT("neighbours meet"), Apart, 0.f, 0.001f);
+    TestTrue(TEXT("a hundred metres of relief along one edge of 6 km"), (High - Low) * 128.f > 10000.f);
+    TestNearlyEqual(TEXT("the camera stands over height zero"), float(RingHeightM(0, 0, 0)), 0.f, 0.001f);
     return !HasAnyErrors();
 }
 
