@@ -90,9 +90,12 @@ public:
     void InitLayerAtlas(int32 MaxResidentTiles, int32 ExchangeHeadroom) override;
     int32 AcquireLayerSlot() override;
     bool UploadLayerSlot(int32 Slot, TConstArrayView<uint16> PackedPosts, double* OutMs = nullptr) override;
-    bool IsLayerSlotFenceComplete(uint64 RetiredComponentHandle) const override;
+    bool IsLayerSlotFenceComplete(uint64 RetiredComponentHandle, double* OutMs = nullptr) const override;
     bool ReleaseLayerSlot(int32 Slot, uint64 RetiredComponentHandle, double* OutMs = nullptr) override;
     bool ReleaseUnboundLayerSlot(int32 Slot) override;
+    bool BindLayerSlotToComponent(uint64 ComponentHandle, int32 LayerSlot,
+                                  float TileStepM, int32 TileQuads, double* OutMs = nullptr) override;
+    void SetTileCoarseEdges(uint64 ComponentHandle, uint8 CoarseEdgeMask) override;
     void FlushLayerAtlasForShutdown() override;
     int32 GetLayerAtlasCapacity() const override { return LayerAtlas.GetCapacity(); }
     int32 GetLayerAtlasAllocatedCount() const override { return LayerAtlas.GetAllocatedCount(); }

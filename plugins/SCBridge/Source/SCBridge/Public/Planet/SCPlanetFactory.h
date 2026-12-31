@@ -125,8 +125,13 @@ public:
         return false;
     }
 
-    /** Game thread. True once no render-thread / GPU frame in flight can still read RetiredComponentHandle's slot. */
-    virtual bool IsLayerSlotFenceComplete(uint64 /*RetiredComponentHandle*/) const { return true; }
+    /** Game thread. True once no render-thread / GPU frame in flight can still read RetiredComponentHandle's slot.
+     *  Reports the fence-check duration in *OutMs so it is charged against the frame GT budget. */
+    virtual bool IsLayerSlotFenceComplete(uint64 /*RetiredComponentHandle*/, double* OutMs = nullptr) const
+    {
+        if (OutMs) *OutMs = 0.0;
+        return true;
+    }
 
     /** Game thread. Free Slot after RetiredComponentHandle is gone and its GPU fence has completed. */
     virtual bool ReleaseLayerSlot(int32 /*Slot*/, uint64 /*RetiredComponentHandle*/, double* OutMs = nullptr)
@@ -137,6 +142,17 @@ public:
 
     /** Game thread. Free an acquired slot that was never bound to any component (e.g. failed upload or register). */
     virtual bool ReleaseUnboundLayerSlot(int32 /*Slot*/) { return true; }
+
+    /** Game thread. Bind a newly acquired layer slot onto an already-registered component (no new component). */
+    virtual bool BindLayerSlotToComponent(uint64 /*ComponentHandle*/, int32 /*LayerSlot*/,
+                                          float /*TileStepM*/, int32 /*TileQuads*/, double* OutMs = nullptr)
+    {
+        if (OutMs) *OutMs = 0.0;
+        return false;
+    }
+
+    /** Game thread. Update the 4-bit coarser-neighbour edge mask (CPD 6) on an already-registered component. */
+    virtual void SetTileCoarseEdges(uint64 /*ComponentHandle*/, uint8 /*CoarseEdgeMask*/) {}
 
     /** Game thread. Flush GPU reads before freeing remaining slots on Shutdown. */
     virtual void FlushLayerAtlasForShutdown() {}
@@ -318,6 +334,8 @@ private:
         int32 TileQuads = 0;
         /** Active layer-atlas slot shared by Plain and Nanite forms of this tile (INDEX_NONE = unregistered/sea/fallback). */
         int32 LayerSlot = INDEX_NONE;
+        /** Cached 4-bit coarser-neighbour edge mask written to CPD 6 (1=-X, 2=+X, 4=-Y, 8=+Y). */
+        uint8 CoarseEdgeMask = 0;
     };
 
     struct FPendingSlotRelease
@@ -468,9 +486,12 @@ private:
     void CheckPartitionAndTelemetry(const TSet<uint64>& VisibleRoots, double NowWallS);
     void LaunchPlainWorkers(double NowWallS);
     void UpdateNaniteQueue(const FVector& CameraPositionM, const FVector& CameraVelocityMps, double NowWallS);
-    void AcquireAndUploadLayerSlot(FBuiltTile& Entry, FFrameGtBudget& Budget);
+    void AcquireAndUploadLayerSlot(const FSCPlanetNode& Node, FBuiltTile& Entry, FFrameGtBudget& Budget);
     void QueueLayerSlotRelease(int32& Slot, uint64 RetiredComponentHandle);
-    void ProcessPendingSlotReleases(FFrameGtBudget& Budget, bool& bOutDidWork);
+    void ProcessPendingSlotReleases(FFrameGtBudget& Budget, bool& bOutDidWork, bool& bOutDeferred);
+    void ProcessLayerSlotBackfill(const FVector& CameraPositionM, FFrameGtBudget& Budget,
+                                  bool& bOutDidWork, bool& bOutDeferred);
+    void RefreshCoarseEdgeMasks();
     void RecordFirstDrawn(const FSCPlanetNode& Node, double NowWallS);
     void ReleaseMeshTracked(uint64& Handle, ESCPlanetTileForm Form, FFrameGtBudget* Budget);
     void DestroyComponentTracked(uint64& Handle, FFrameGtBudget* Budget);
@@ -494,6 +515,7 @@ private:
     TMap<FSCPlanetNode, FTileFailure> FailedTiles;
     TArray<FActiveSwap> ActiveSwaps;
     TArray<FPendingSlotRelease> PendingSlotReleases;
+    TSet<FSCPlanetNode> PendingLayerBackfill;
     TMap<FSCPlanetNode, double> FirstRequestedWallS;
 
     FRateWindow PlainRate;
@@ -515,6 +537,7 @@ private:
     FRollingMs EstPlainInstallMs;
     FRollingMs EstNaniteInstallMs;
     FRollingMs EstLayerUploadMs;
+    FRollingMs EstSlotReleaseMs;
     FRollingMs EstRegisterMs;
     FRollingMs EstDestroyMs;
     FRollingMs EstReleaseMs;

@@ -69,6 +69,7 @@ public:
         int32 LayerSlot = INDEX_NONE;
         float TileStepM = 0.0f;
         int32 TileQuads = 0;
+        uint8 CoarseEdgeMask = 0;
     };
 
     struct FMeshState
@@ -85,6 +86,8 @@ public:
     bool bUseLayerAtlas = false;
     int32 AtlasCapacityOverride = 0;
     double LayerUploadMs = 0.05;
+    double LayerFenceCheckMs = 0.0;
+    double LayerSlotReleaseMs = 0.0;
     double NowS = 0.0;
     int32 FrameIndex = 0;
 
@@ -139,6 +142,10 @@ public:
     int32 SlotAliasViolations = 0;
     int32 ReleaseWhileRegisteredViolations = 0;
     int32 MinObservedReleaseDelayFrames = MAX_int32;
+    int32 LayerSlotReleasesThisFrame = 0;
+    int32 TotalLayerSlotReleases = 0;
+    int32 BackfillBinds = 0;
+    TArray<FSCPlanetNode> BackfillOrder;
 
     static TArray<uint16> MakeNodeLayerSignature(const FSCPlanetNode& Node)
     {
@@ -274,11 +281,15 @@ public:
         return true;
     }
 
-    bool IsLayerSlotFenceComplete(uint64 /*RetiredComponentHandle*/) const override { return true; }
+    bool IsLayerSlotFenceComplete(uint64 /*RetiredComponentHandle*/, double* OutMs = nullptr) const override
+    {
+        if (OutMs) *OutMs = LayerFenceCheckMs;
+        return true;
+    }
 
     bool ReleaseLayerSlot(int32 Slot, uint64 RetiredComponentHandle, double* OutMs = nullptr) override
     {
-        if (OutMs) *OutMs = 0.0;
+        if (OutMs) *OutMs = LayerSlotReleaseMs;
         if (!bUseLayerAtlas || Slot < 0 || Slot >= AtlasCapacity || !AtlasOccupied[Slot]) return false;
         for (const TPair<uint64, FCompState>& Pair : Components)
             if (Pair.Value.LayerSlot == Slot) { ++ReleaseWhileRegisteredViolations; return false; }
@@ -290,6 +301,8 @@ public:
         AtlasOccupied[Slot] = false;
         AtlasUploadedNodeKey[Slot] = MAX_uint64;
         AtlasFreeSlots.Add(Slot);
+        ++LayerSlotReleasesThisFrame;
+        ++TotalLayerSlotReleases;
         return true;
     }
 
@@ -302,6 +315,48 @@ public:
         AtlasUploadedNodeKey[Slot] = MAX_uint64;
         AtlasFreeSlots.Add(Slot);
         return true;
+    }
+
+    bool BindLayerSlotToComponent(uint64 ComponentHandle, int32 LayerSlot,
+                                  float TileStepM, int32 TileQuads, double* OutMs = nullptr) override
+    {
+        if (OutMs) *OutMs = 0.0;
+        FCompState* CS = Components.Find(ComponentHandle);
+        if (!CS || !bUseLayerAtlas || LayerSlot < 0 || LayerSlot >= AtlasCapacity || !AtlasOccupied[LayerSlot])
+            return false;
+        if (AtlasUploadedNodeKey[LayerSlot] != CS->Node.Key()) ++UploadBeforeRegisterViolations;
+        for (const TPair<uint64, FCompState>& Pair : Components)
+            if (Pair.Key != ComponentHandle && Pair.Value.LayerSlot == LayerSlot && Pair.Value.Node != CS->Node)
+                ++SlotAliasViolations;
+        CS->LayerSlot = LayerSlot;
+        CS->TileStepM = TileStepM;
+        CS->TileQuads = TileQuads;
+        ++BackfillBinds;
+        BackfillOrder.Add(CS->Node);
+        return true;
+    }
+
+    void SetTileCoarseEdges(uint64 ComponentHandle, uint8 CoarseEdgeMask) override
+    {
+        if (FCompState* CS = Components.Find(ComponentHandle)) CS->CoarseEdgeMask = CoarseEdgeMask;
+    }
+
+    /** Test helper: reserve N slots externally (simulating pressure) and release them later. */
+    TArray<int32> ReserveExternalSlotsForTest(int32 Count)
+    {
+        TArray<int32> Out;
+        for (int32 K = 0; K < Count; ++K)
+        {
+            const int32 S = AcquireLayerSlot();
+            if (S == INDEX_NONE) break;
+            Out.Add(S);
+        }
+        return Out;
+    }
+
+    void FreeExternalSlotsForTest(const TArray<int32>& Slots)
+    {
+        for (const int32 S : Slots) ReleaseUnboundLayerSlot(S);
     }
 
     int32 GetLayerAtlasCapacity() const override { return AtlasCapacity; }
@@ -408,6 +463,7 @@ public:
     {
         NowS += DtS;
         ++FrameIndex;
+        LayerSlotReleasesThisFrame = 0;
 
         for (TPair<uint64, FCompState>& Pair : Components)
         {
@@ -1516,14 +1572,14 @@ bool FSCPlanetFactoryLayerAtlasFlightTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlanetFactoryLayerAtlasFullTest, "SCBridge.Planet.Factory.LayerAtlasFull", FactoryTestFlags)
 bool FSCPlanetFactoryLayerAtlasFullTest::RunTest(const FString&)
 {
-    // Cap atlas to 4 slots while the camera wants >12 tiles: must never alias, never hole, fall back cleanly to vertex colours.
+    // Fill the atlas (hold capacity - 4 slots externally while >12 tiles draw), then release the held slots and tick:
+    // every registered tile must receive its own slot in-place (no new component, nearest first, none shared).
     FStandInPlanetBuilder Builder;
     Builder.bUseLayerAtlas = true;
-    Builder.AtlasCapacityOverride = 4;
     Builder.bSupportsNanite = false;
     Builder.PlainBuildDurationS = 0.01;
     Builder.PlainInstallMs = 0.10;
-    Builder.LayerUploadMs = 0.05;
+    Builder.LayerUploadMs = 0.40; // ~4 backfills per 2 ms frame
     Builder.ProxyDelayFrames = 1;
 
     FSCPlanetFactoryConfig Cfg;
@@ -1534,14 +1590,16 @@ bool FSCPlanetFactoryLayerAtlasFullTest::RunTest(const FString&)
 
     const FSCPlanetBody Body = SmallFactoryBody(/*LeafLevel*/ 2, 10000.0);
     FSCPlanetFactory Factory(Body, Builder, Cfg);
-    const FVector LowPos(Body.RadiusM + 2000.0, 0.0, 0.0);
+    const TArray<int32> HeldExternal = Builder.ReserveExternalSlotsForTest(Builder.AtlasCapacity - 4);
+    TestEqual(TEXT("only 4 slots free initially"), Builder.AtlasFreeSlots.Num(), 4);
 
+    const FVector LowPos(Body.RadiusM + 2000.0, 0.0, 0.0);
     for (int32 K = 0; K < 120; ++K)
     {
         Builder.AdvanceFrame(0.016);
         Factory.Step(LowPos, FVector::ZeroVector, Builder.NowS, 0.016);
         const FSCPlanetFactoryStats St = Factory.Stats();
-        TestTrue(TEXT("allocated never exceeds small capacity 4"), St.LayerAtlasAllocated <= 4);
+        TestTrue(TEXT("allocated never exceeds capacity"), St.LayerAtlasAllocated <= St.LayerAtlasCapacity);
 
         TArray<FSCPlanetDrawnTile> DrawnTiles;
         Factory.GetDrawnTiles(DrawnTiles);
@@ -1558,16 +1616,124 @@ bool FSCPlanetFactoryLayerAtlasFullTest::RunTest(const FString&)
         if (Factory.IsSettled() && St.LayerAtlasPendingRelease == 0) break;
     }
 
-    const FSCPlanetFactoryStats St = Factory.Stats();
+    const FSCPlanetFactoryStats FullSt = Factory.Stats();
     TestTrue(TEXT("full-atlas view settled with vertex-color fallbacks"), Factory.IsSettled());
-    TestTrue(TEXT("wanted more tiles than capacity 4"), St.TilesDrawn > 4);
-    TestTrue(TEXT("vertex-color fallback engaged when full"), St.LayerAtlasFallbacks > 0);
-    TestEqual(TEXT("zero holes under full atlas"), St.HolesSeen, int64(0));
-    TestEqual(TEXT("zero slot alias violations under full atlas"), Builder.SlotAliasViolations, 0);
-    TestEqual(TEXT("zero release-while-registered violations under full atlas"), Builder.ReleaseWhileRegisteredViolations, 0);
+    TestTrue(TEXT("wanted more tiles than 4 free slots"), FullSt.TilesDrawn > 4);
+    TestTrue(TEXT("vertex-color fallback engaged when full"), FullSt.LayerAtlasFallbacks > 0);
+    TestEqual(TEXT("zero holes under full atlas"), FullSt.HolesSeen, int64(0));
+
+    // Now release the externally held slots and tick: every registered tile must acquire a unique slot in-place
+    // (zero new components registered!) within the per-frame budget, nearest first.
+    const int32 RegistersBeforeBackfill = Builder.RegisterCalls;
+    Builder.FreeExternalSlotsForTest(HeldExternal);
+    int32 BackfillTicks = 0;
+    for (int32 K = 0; K < 60; ++K)
+    {
+        Builder.AdvanceFrame(0.016);
+        Factory.Step(LowPos, FVector::ZeroVector, Builder.NowS, 0.016);
+        ++BackfillTicks;
+        TArray<FSCPlanetDrawnTile> DrawnTiles;
+        Factory.GetDrawnTiles(DrawnTiles);
+        bool bAllHaveSlots = true;
+        for (const FSCPlanetDrawnTile& DT : DrawnTiles)
+            if (DT.LayerSlot == INDEX_NONE) { bAllHaveSlots = false; break; }
+        if (bAllHaveSlots) break;
+    }
+
+    TestEqual(TEXT("backfill created ZERO new components (updated CPD in place)"), Builder.RegisterCalls, RegistersBeforeBackfill);
+    TestTrue(TEXT("backfill bound fallback tiles"), Builder.BackfillBinds > 0);
+    TestTrue(TEXT("backfill respected per-frame budget across multiple ticks"), BackfillTicks >= 2);
+
+    TArray<FSCPlanetDrawnTile> FinalDrawn;
+    Factory.GetDrawnTiles(FinalDrawn);
+    TSet<int32> FinalSlots;
+    for (const FSCPlanetDrawnTile& DT : FinalDrawn)
+    {
+        TestTrue(TEXT("every registered tile now has a valid slot"), DT.LayerSlot >= 0 && DT.LayerSlot < Builder.AtlasCapacity);
+        TestFalse(TEXT("no slot shared after backfill"), FinalSlots.Contains(DT.LayerSlot));
+        FinalSlots.Add(DT.LayerSlot);
+        if (DT.LayerSlot >= 0 && DT.LayerSlot < Builder.AtlasCapacity)
+            TestEqual(TEXT("backfilled slot holds this tile's own layers"), Builder.AtlasUploadedNodeKey[DT.LayerSlot], DT.Node.Key());
+    }
+    TestEqual(TEXT("zero upload-before-register violations"), Builder.UploadBeforeRegisterViolations, 0);
+    TestEqual(TEXT("zero slot alias violations"), Builder.SlotAliasViolations, 0);
+    TestEqual(TEXT("zero release-while-registered violations"), Builder.ReleaseWhileRegisteredViolations, 0);
 
     Factory.Shutdown();
     TestEqual(TEXT("zero slots leaked after full-atlas unload"), Builder.GetLayerAtlasAllocatedCount(), 0);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlanetFactoryLayerAtlasBudgetedReleaseTest, "SCBridge.Planet.Factory.LayerAtlasBudgetedRelease", FactoryTestFlags)
+bool FSCPlanetFactoryLayerAtlasBudgetedReleaseTest::RunTest(const FString&)
+{
+    // 300+ slot releases due at once must stay within the 2 ms GT budget per tick and all finish cleanly.
+    FStandInPlanetBuilder Builder;
+    Builder.bUseLayerAtlas = true;
+    Builder.bSupportsNanite = false;
+    Builder.PlainBuildDurationS = 0.005;
+    Builder.PlainInstallMs = 0.05;
+    Builder.LayerUploadMs = 0.02;
+    Builder.LayerFenceCheckMs = 0.05;
+    Builder.LayerSlotReleaseMs = 0.20; // 0.25 ms total per release -> at most 8 releases per 2 ms tick
+    Builder.ProxyDelayFrames = 0;
+
+    FSCPlanetFactoryConfig Cfg;
+    Cfg.PlainWorkers = 32;
+    Cfg.ColdStartPlainWorkers = 32;
+    Cfg.InstallBudgetMs = 2.0;
+    Cfg.LayerSlotReleaseDelayFrames = 3;
+
+    // LeafLevel=10 on 100 km body at 200 m settles >300 drawn tiles.
+    const FSCPlanetBody Body = SmallFactoryBody(/*LeafLevel*/ 10, 100000.0);
+    FSCPlanetFactory Factory(Body, Builder, Cfg);
+    const FVector LowPos(Body.RadiusM + 200.0, 0.0, 0.0);
+
+    for (int32 K = 0; K < 400; ++K)
+    {
+        Builder.AdvanceFrame(0.016);
+        Factory.Step(LowPos, FVector::ZeroVector, Builder.NowS, 0.016);
+        if (Factory.IsSettled() && Factory.Stats().LayerAtlasPendingRelease == 0) break;
+    }
+    const int32 DrawnBeforeDrop = Factory.Stats().TilesDrawn;
+    TestTrue(FString::Printf(TEXT("settled >= 300 drawn tiles before mass release (got %d)"), DrawnBeforeDrop),
+             DrawnBeforeDrop >= 300);
+
+    // Teleport to antipode far out (only 1 root needed on -X) so >=300 old tiles retire on the same frame.
+    const FVector FarAntipode(-(Body.RadiusM + 1000000.0), 0.0, 0.0);
+    Factory.NoteTeleport();
+    Factory.ResetLegStats();
+    Builder.TotalLayerSlotReleases = 0;
+    Builder.AdvanceFrame(0.016);
+    Factory.Step(FarAntipode, FVector::ZeroVector, Builder.NowS, 0.016);
+    // Drain the 300+ releases frame by frame and check every tick's release count and GT spend.
+    int32 ReleaseTicks = 0;
+    int32 MaxReleasesInOneTick = 0;
+    for (int32 K = 0; K < 120; ++K)
+    {
+        Builder.AdvanceFrame(0.016);
+        Factory.Step(FarAntipode, FVector::ZeroVector, Builder.NowS, 0.016);
+        if (Builder.LayerSlotReleasesThisFrame > 0)
+        {
+            ++ReleaseTicks;
+            MaxReleasesInOneTick = FMath::Max(MaxReleasesInOneTick, Builder.LayerSlotReleasesThisFrame);
+        }
+        if (Factory.IsSettled() && Factory.Stats().LayerAtlasPendingRelease == 0) break;
+    }
+
+    const FSCPlanetFactoryStats EndSt = Factory.Stats();
+    TestEqual(TEXT("all pending slot releases finished"), EndSt.LayerAtlasPendingRelease, 0);
+    TestTrue(FString::Printf(TEXT("released >= 300 slots (got %d)"), Builder.TotalLayerSlotReleases),
+             Builder.TotalLayerSlotReleases >= 300);
+    TestTrue(FString::Printf(TEXT("spread 300+ releases across >= 30 budgeted ticks (got %d)"), ReleaseTicks),
+             ReleaseTicks >= 30);
+    TestTrue(FString::Printf(TEXT("capped releases per 2 ms tick <= 8 (got max %d)"), MaxReleasesInOneTick),
+             MaxReleasesInOneTick <= 8);
+    TestTrue(FString::Printf(TEXT("worst GT tick stayed within 2 ms budget (got %.3f ms)"), EndSt.GtWorstInstallTickMs),
+             EndSt.GtWorstInstallTickMs <= Cfg.InstallBudgetMs + 0.30);
+
+    Factory.Shutdown();
+    TestEqual(TEXT("zero slots leaked after budgeted release test"), Builder.GetLayerAtlasAllocatedCount(), 0);
     return !HasAnyErrors();
 }
 #endif

@@ -547,22 +547,25 @@ bool FUCPlanetTileBuilder::UploadLayerSlot(int32 Slot, TConstArrayView<uint16> P
     return bOk;
 }
 
-bool FUCPlanetTileBuilder::IsLayerSlotFenceComplete(uint64 RetiredComponentHandle) const
+bool FUCPlanetTileBuilder::IsLayerSlotFenceComplete(uint64 RetiredComponentHandle, double* OutMs) const
 {
+    const double StartS = FPlatformTime::Seconds();
     const FRetiredComponent* Found = RetiredComponents.Find(RetiredComponentHandle);
-    return !Found || Found->Fence.IsFenceComplete();
+    const bool bReady = !Found || Found->Fence.IsFenceComplete();
+    if (OutMs) *OutMs = (FPlatformTime::Seconds() - StartS) * 1000.0;
+    return bReady;
 }
 
 bool FUCPlanetTileBuilder::ReleaseLayerSlot(int32 Slot, uint64 RetiredComponentHandle, double* OutMs)
 {
     if (OutMs) *OutMs = 0.0;
     if (!bUseLayerAtlas) return true;
+    const double StartS = FPlatformTime::Seconds();
     FRetiredComponent Ret;
     const bool bHadRet = RetiredComponents.RemoveAndCopyValue(RetiredComponentHandle, Ret);
-    const double StartS = FPlatformTime::Seconds();
     const bool bReleased = LayerAtlas.Release(Slot, bHadRet ? Ret.Comp.Get() : nullptr);
-    if (OutMs) *OutMs = (FPlatformTime::Seconds() - StartS) * 1000.0;
-    // Prune completed entries left behind by Plain components retired during NaniteUpgrade (whose slot stayed live).
+    // Prune completed entries left behind by Plain components retired during NaniteUpgrade (whose slot stayed live),
+    // inside the measured time so fence-scan work is accounted for in the frame GT budget.
     if (RetiredComponents.Num() > 64)
     {
         for (auto It = RetiredComponents.CreateIterator(); It; ++It)
@@ -573,12 +576,35 @@ bool FUCPlanetTileBuilder::ReleaseLayerSlot(int32 Slot, uint64 RetiredComponentH
             }
         }
     }
+    if (OutMs) *OutMs = (FPlatformTime::Seconds() - StartS) * 1000.0;
     return bReleased;
 }
 
 bool FUCPlanetTileBuilder::ReleaseUnboundLayerSlot(int32 Slot)
 {
     return !bUseLayerAtlas || LayerAtlas.ReleaseUnbound(Slot);
+}
+
+bool FUCPlanetTileBuilder::BindLayerSlotToComponent(uint64 ComponentHandle, int32 LayerSlot,
+                                                    float TileStepM, int32 TileQuads, double* OutMs)
+{
+    if (OutMs) *OutMs = 0.0;
+    if (!bUseLayerAtlas || LayerSlot == INDEX_NONE || TileStepM <= 0.0f || TileQuads <= 0) return false;
+    FCompRecord* Rec = Components.Find(ComponentHandle);
+    if (!Rec || !Rec->Comp.IsValid()) return false;
+    const double StartS = FPlatformTime::Seconds();
+    const bool bBound = LayerAtlas.BindComponent(LayerSlot, *Rec->Comp.Get(), TileStepM, TileQuads);
+    if (bBound) Rec->LayerSlot = LayerSlot;
+    if (OutMs) *OutMs = (FPlatformTime::Seconds() - StartS) * 1000.0;
+    return bBound;
+}
+
+void FUCPlanetTileBuilder::SetTileCoarseEdges(uint64 ComponentHandle, uint8 CoarseEdgeMask)
+{
+    if (const FCompRecord* Rec = Components.Find(ComponentHandle); Rec && Rec->Comp.IsValid())
+    {
+        FSCTerrainLayerAtlas::SetComponentCoarseEdges(*Rec->Comp.Get(), CoarseEdgeMask);
+    }
 }
 
 void FUCPlanetTileBuilder::FlushLayerAtlasForShutdown()

@@ -456,6 +456,7 @@ bool FUCPlanetGroundMaterialTest::RunTest(const FString&)
         TestTrue(TEXT("tiles drawn for ground material check"), !Drawn.IsEmpty());
         const float PeriodM = float(SCTerrainTile::PeriodMm) / 1000.f;
         TSet<int32> SeenAtlasSlots;
+        int32 NonZeroOffsetTiles = 0;
         for (const AUCPlanetHost::FDrawnTileInfo& Info : Drawn)
         {
             const TArray<float>& Cpd = Info.Component->GetCustomPrimitiveData().Data;
@@ -465,6 +466,7 @@ bool FUCPlanetGroundMaterialTest::RunTest(const FString&)
             {
                 TestTrue(TEXT("GroundOffset in [0, P)"), Cpd[Slot] >= 0.f && Cpd[Slot] < PeriodM);
             }
+            if (Cpd[0] > 0.f || Cpd[1] > 0.f || Cpd[2] > 0.f) ++NonZeroOffsetTiles;
             if (bHasPreparedPlanet)
             {
                 const int32 EncSlot = FMath::RoundToInt(Cpd[FSCTerrainLayerAtlas::CpdSlotIndex]);
@@ -480,6 +482,7 @@ bool FUCPlanetGroundMaterialTest::RunTest(const FString&)
                           Cpd[FSCTerrainLayerAtlas::CpdSlotIndex], 0.f);
             }
         }
+        TestTrue(TEXT("GroundOffsetX/Y/Z preserved (not wiped to 0 by BindComponent)"), NonZeroOffsetTiles == Drawn.Num());
         if (bHasPreparedPlanet)
         {
             const TSharedPtr<FJsonObject>* AtlasObj = nullptr;
@@ -941,24 +944,26 @@ bool FUCPlanetLayerAtlasEdgesTest::RunTest(const FString&)
             AddError(FString::Printf(TEXT("same-level snow mismatch post %d: %.5f vs %.5f"), S, SnowA, SnowB));
     }
 
-    // 2. 2:1 different-level neighbours on Face 0: Coarse C=(0,1,0,0) east edge (Y=0..32) meets Fine F=(0,2,2,0) west edge (Y=0,2..64).
+    // 2. 2:1 different-level neighbours on Face 0: Coarse C=(0,1,0,0) east edge (Y=0..32) meets Fine F=(0,2,2,0) west edge (Y=0..64).
+    //    With CoarseEdgeMask bit 0 (-X) set on F, both sides must agree within 2/255 at even posts, odd posts, and between posts!
     FUploadedTile CoarseC, FineF;
     if (!DescribeAndUpload({0, 1, 0, 0}, CoarseC) || !DescribeAndUpload({0, 2, 2, 0}, FineF)) return false;
     const float HalfC = 0.5f * CoarseC.Quads * CoarseC.StepM;
     const float HalfF = 0.5f * FineF.Quads * FineF.StepM;
-    for (int32 YCoarse = 0; YCoarse <= 32; ++YCoarse)
+    for (int32 Step = 0; Step <= 256; ++Step)
     {
-        const float LocalYC = (float(YCoarse) - 0.5f * CoarseC.Quads) * CoarseC.StepM;
-        const float LocalYF = (float(YCoarse * 2) - 0.5f * FineF.Quads) * FineF.StepM;
+        const float FinePostY = Step * 0.25f; // covers even posts, odd posts, and quarter-cell points between posts!
+        const float LocalYC = (FinePostY * 0.5f - 0.5f * CoarseC.Quads) * CoarseC.StepM;
+        const float LocalYF = (FinePostY - 0.5f * FineF.Quads) * FineF.StepM;
         float WC[FSCTerrainLayerAtlas::MaxLayers], WF[FSCTerrainLayerAtlas::MaxLayers];
         float SnowC = 0.f, SnowF = 0.f;
-        TestTrue(TEXT("sample coarse"), Atlas.SampleCell(CoarseC.Slot, +HalfC, LocalYC, CoarseC.StepM, CoarseC.Quads, WC, SnowC));
-        TestTrue(TEXT("sample fine"), Atlas.SampleCell(FineF.Slot, -HalfF, LocalYF, FineF.StepM, FineF.Quads, WF, SnowF));
+        TestTrue(TEXT("sample coarse"), Atlas.SampleCell(CoarseC.Slot, +HalfC, LocalYC, CoarseC.StepM, CoarseC.Quads, WC, SnowC, 0));
+        TestTrue(TEXT("sample fine"), Atlas.SampleCell(FineF.Slot, -HalfF, LocalYF, FineF.StepM, FineF.Quads, WF, SnowF, /*CoarseEdgeMask*/ 1));
         for (int32 L = 0; L < FSCTerrainLayerAtlas::MaxLayers; ++L)
-            if (FMath::Abs(WC[L] - WF[L]) > 1e-5f)
-                AddError(FString::Printf(TEXT("2:1 LOD edge mismatch coarse y=%d layer %d: %.5f vs %.5f"), YCoarse, L, WC[L], WF[L]));
-        if (FMath::Abs(SnowC - SnowF) > 1e-5f)
-            AddError(FString::Printf(TEXT("2:1 LOD snow mismatch coarse y=%d: %.5f vs %.5f"), YCoarse, SnowC, SnowF));
+            if (FMath::Abs(WC[L] - WF[L]) > 2.0f / 255.0f)
+                AddError(FString::Printf(TEXT("2:1 LOD edge mismatch fine y=%.2f layer %d: %.5f vs %.5f"), FinePostY, L, WC[L], WF[L]));
+        if (FMath::Abs(SnowC - SnowF) > 2.0f / 255.0f)
+            AddError(FString::Printf(TEXT("2:1 LOD snow mismatch fine y=%.2f: %.5f vs %.5f"), FinePostY, SnowC, SnowF));
     }
 
     // 3. Cross-face neighbours: Face 0 east edge FA=(0,2,3,1) meets FB on adjacent cube face.

@@ -2021,6 +2021,7 @@ def ground_master():
         AtlasSlot=g.primitive_scalar("GroundAtlasSlot", 3, 0.0, "Layers"),
         TileStepM=g.primitive_scalar("GroundTileStepM", 4, 1.0, "Layers"),
         TileQuads=g.primitive_scalar("GroundTileQuads", 5, 64.0, "Layers"),
+        CoarseEdges=g.primitive_scalar("GroundCoarseEdges", 6, 0.0, "Layers"),
         AtlasCols=g.scalar("GroundAtlasCols", 1.0, "Layers"),
         AtlasPostSide=g.scalar("GroundAtlasPostSide", 65.0, "Layers"),
         MediumStrength=g.scalar("MediumNormalStrength", 0.0, "Layers"),
