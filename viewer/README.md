@@ -447,6 +447,10 @@ the cloud quality (Default or Low). The sun moves in 0.1° steps so shadow maps 
 the selected settings. Set `cloud_time` to nonnegative seconds to hold cloud drift at that point for a capture. `save = $false`
 skips the immediate settings write.
 
+Sun and cloud god rays (`SCSkyRays.cpp`) scale with weather and sun height: per-pixel cloud shafts, thin volumetric fog on the ground
+round ships and open holds, and a subtle bloom at the sun's edge. They fade out at sunset and are off in clear noon light. At Low cloud
+quality only the bloom and the cloudy weathers' cloud shadow on the air stay on. `sc.Sky.Rays 0` switches them off at once.
+
 ### Animation
 
 With a vehicle loaded, open **F1 → Animation**. The panel leaves the viewport open for orbit, pan and zoom.
