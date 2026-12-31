@@ -2349,6 +2349,11 @@ struct SCWetUtil
         float d = hash2(wrap(p + int2(1, 1), period));
         return lerp(lerp(a, b, t.x), lerp(c, d, t.x), t.y);
     }
+    float rotNoise(float2 uTile, int a, int b, int period, float2 off)
+    {
+        float2 q = float2(a * uTile.x + b * uTile.y, -b * uTile.x + a * uTile.y) * float(period) + off;
+        return noise2(q, period);
+    }
     float sampleOpen(Texture2D tex, SamplerState samp, float2 uv, float h, float topOff, float bias)
     {
         if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 1.0;
@@ -2393,58 +2398,101 @@ SCWetUtil U;
 float3 tilePos = RelPos + ShelterOriginLo.xyz;
 float2 pXY = float2(dot(tilePos, ShelterRight.xyz), dot(tilePos, ShelterForward.xyz));
 float pH = dot(tilePos, ShelterUp.xyz);
+float2 uTile = pXY / 65536.0;
+
+// Ground pixel footprint in cm (computed in quad-uniform flow before any pixel-divergent return).
+float2 dpx = ddx(pXY);
+float2 dpy = ddy(pXY);
+float lx = length(dpx);
+float ly = length(dpy);
+float footMax = max(lx, ly);
+float footMean = sqrt(max(lx * ly, 1.0));
 
 float3 nW = normalize(WorldNormal);
 float upDot = dot(nW, ShelterUp.xyz);
 float steepMask = smoothstep(-0.15, 0.12, upDot) * (1.0 - smoothstep(0.48, 0.82, upDot));
+float levelMask = smoothstep(0.84, 0.94, upDot);
 
-float directOpen = 1.0;
+float fineOpen = 1.0;
+float dampOpen = 1.0;
 float edgeRunoff = 0.0;
+// Precompute macro/medium/small basin octaves once when level (reused for both shelter creep breakup and puddles).
+float b0 = 0.5, b1 = 0.5, b2 = 0.5, b3 = 0.5;
+float s3 = 0.0;
+if (levelMask > 0.001)
+{
+    b0 = U.rotNoise(uTile, 1, 0, 32, float2(1.7, 9.3));
+    float wY = U.rotNoise(uTile, 0, 1, 48, float2(13.4, 5.1));
+    float2 uW = uTile + float2(b0 - 0.5, wY - 0.5) * (165.0 / 65536.0);
+    float s1 = 1.0 - smoothstep(240.0, 740.0, footMean);
+    float s2 = 1.0 - smoothstep(85.0, 260.0, footMean);
+    s3 = 1.0 - smoothstep(22.0, 72.0, footMean);
+    b1 = s1 > 0.01 ? lerp(0.5, U.rotNoise(uW, 2, 1, 48, float2(11.3, 4.9)), s1) : 0.5;
+    b2 = s2 > 0.01 ? lerp(0.5, U.rotNoise(uW, 1, 3, 96, float2(23.1, 17.6)), s2) : 0.5;
+    b3 = s3 > 0.01 ? lerp(0.5, U.rotNoise(uW, 3, 2, 288, float2(7.9, 31.4)), s3) : 0.5;
+}
+
 if (ShelterActive > 0.5)
 {
     float2 uv = float2(dot(RelPos, ShelterRight.xyz), dot(RelPos, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
-    float h = dot(RelPos, ShelterUp.xyz);
-    // Two-octave world-locked organic warp + C1 quadratic B-spline 3x3 reconstruction eliminates 16 cm texel stair steps.
-    float wx = (U.noise2(pXY / 256.0, 256) - 0.5) * 34.0 + (U.noise2(pXY / 64.0 + 7.1, 1024) - 0.5) * 16.0;
-    float wy = (U.noise2(pXY / 256.0 + 13.7, 256) - 0.5) * 34.0 + (U.noise2(pXY / 64.0 + 29.3, 1024) - 0.5) * 16.0;
-    float2 uvW = uv + float2(wx, wy) * ShelterInvWidth;
-    float2 tc = uvW * 512.0 - 0.5;
-    float2 i0 = floor(tc);
-    float2 f = frac(tc);
-    float3 wx3 = float3(0.5 * (1.0 - f.x) * (1.0 - f.x), 0.75 - (f.x - 0.5) * (f.x - 0.5), 0.5 * f.x * f.x);
-    float3 wy3 = float3(0.5 * (1.0 - f.y) * (1.0 - f.y), 0.75 - (f.y - 0.5) * (f.y - 0.5), 0.5 * f.y * f.y);
-    float openSum = 0.0;
-    [unroll] for (int dy = -1; dy <= 1; ++dy)
+    if (uv.x >= -0.02 && uv.x <= 1.02 && uv.y >= -0.02 && uv.y <= 1.02)
     {
-        float wyK = (dy == -1) ? wy3.x : ((dy == 0) ? wy3.y : wy3.z);
-        [unroll] for (int dx = -1; dx <= 1; ++dx)
-        {
-            float wxK = (dx == -1) ? wx3.x : ((dx == 0) ? wx3.y : wx3.z);
-            float2 tapUV = (i0 + float2(float(dx) + 0.5, float(dy) + 0.5)) / 512.0;
-            openSum += wxK * wyK * U.sampleOpen(ShelterTex, ShelterTexSampler, tapUV, h, ShelterTopOffset, ShelterBias);
-        }
-    }
-    float edgeN = (U.noise2(pXY / 64.0 + 41.3, 1024) - 0.5) * 0.28 + (U.noise2(pXY / 16.0 + 5.7, 4096) - 0.5) * 0.10;
-    directOpen = smoothstep(0.08, 0.92, openSum + edgeN);
+        float h = dot(RelPos, ShelterUp.xyz);
+        float w1x = (U.noise2(pXY / 256.0, 256) - 0.5) * 34.0;
+        float w1y = (U.noise2(pXY / 256.0 + 13.7, 256) - 0.5) * 34.0;
+        float2 tc = (uv + float2(w1x, w1y) * ShelterInvWidth) * 512.0 - 0.5;
+        float2 i0 = floor(tc);
+        float2 f = frac(tc);
+        float o00 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(0.5, 0.5)) / 512.0, h, ShelterTopOffset, ShelterBias);
+        float o10 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(1.5, 0.5)) / 512.0, h, ShelterTopOffset, ShelterBias);
+        float o01 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(0.5, 1.5)) / 512.0, h, ShelterTopOffset, ShelterBias);
+        float o11 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(1.5, 1.5)) / 512.0, h, ShelterTopOffset, ShelterBias);
+        float fineRaw = lerp(lerp(o00, o10, f.x), lerp(o01, o11, f.x), f.y);
+        fineOpen = smoothstep(0.08, 0.92, fineRaw + (b3 - 0.5) * 0.22);
 
-    // Steep side just under an overhanging edge receives water running down from above; wide undersides stay dry.
-    float3 horizN = nW - ShelterUp.xyz * upDot;
-    float hLen = length(horizN);
-    if (steepMask > 0.001 && hLen > 0.05 && directOpen < 0.95 && uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0)
-    {
-        float3 outDir = horizN / hLen;
-        float2 outUV = float2(dot(outDir, ShelterRight.xyz), dot(outDir, ShelterForward.xyz)) * ShelterInvWidth;
-        float o1 = U.sampleOpen(ShelterTex, ShelterTexSampler, uv + outUV * 32.0, h, ShelterTopOffset, ShelterBias);
-        float o2 = U.sampleOpen(ShelterTex, ShelterTexSampler, uv + outUV * 64.0, h, ShelterTopOffset, ShelterBias);
-        float dCenter = Texture2DSampleLevel(ShelterTex, ShelterTexSampler, uv, 0).r;
-        float drop = dCenter > 0.0 ? max(0.0, (ShelterTopOffset - dCenter) - h) : 0.0;
-        edgeRunoff = max(o1, o2 * 0.85) * exp(-drop / 280.0) * steepMask;
+        // Wind-drift and capillary creep on level ground: soft 0.5-1.5 m organic transition, never a hard wing contour.
+        if (levelMask > 0.001)
+        {
+            float2 uvC = uv + float2(w1x, w1y) * (1.6 * ShelterInvWidth);
+            float r1 = 44.0 * ShelterInvWidth;
+            float r2 = 104.0 * ShelterInvWidth;
+            float ring1 = 0.25 * (
+                U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2( 0.9239,  0.3827) * r1, h, ShelterTopOffset, ShelterBias) +
+                U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2(-0.3827,  0.9239) * r1, h, ShelterTopOffset, ShelterBias) +
+                U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2(-0.9239, -0.3827) * r1, h, ShelterTopOffset, ShelterBias) +
+                U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2( 0.3827, -0.9239) * r1, h, ShelterTopOffset, ShelterBias));
+            float ring2 = 0.25 * (
+                U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2( 0.3827,  0.9239) * r2, h, ShelterTopOffset, ShelterBias) +
+                U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2(-0.9239,  0.3827) * r2, h, ShelterTopOffset, ShelterBias) +
+                U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2(-0.3827, -0.9239) * r2, h, ShelterTopOffset, ShelterBias) +
+                U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2( 0.9239, -0.3827) * r2, h, ShelterTopOffset, ShelterBias));
+            float s = fineRaw * 0.16 + ring1 * 0.42 + ring2 * 0.42;
+            float creepN = (b2 - 0.5) * 0.65 + (b3 - 0.5) * 0.35;
+            dampOpen = saturate(s + creepN * (3.6 * s * (1.0 - s)));
+        }
+
+        // Steep side just under an overhanging edge receives water running down from above; wide undersides stay dry.
+        float3 horizN = nW - ShelterUp.xyz * upDot;
+        float hLen = length(horizN);
+        if (steepMask > 0.001 && hLen > 0.05 && fineOpen < 0.95 && uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0)
+        {
+            float3 outDir = horizN / hLen;
+            float2 outUV = float2(dot(outDir, ShelterRight.xyz), dot(outDir, ShelterForward.xyz)) * ShelterInvWidth;
+            float o1 = U.sampleOpen(ShelterTex, ShelterTexSampler, uv + outUV * 32.0, h, ShelterTopOffset, ShelterBias);
+            float o2 = U.sampleOpen(ShelterTex, ShelterTexSampler, uv + outUV * 64.0, h, ShelterTopOffset, ShelterBias);
+            float dCenter = Texture2DSampleLevel(ShelterTex, ShelterTexSampler, uv, 0).r;
+            float drop = dCenter > 0.0 ? max(0.0, (ShelterTopOffset - dCenter) - h) : 0.0;
+            edgeRunoff = max(o1, o2 * 0.85) * exp(-drop / 280.0) * steepMask;
+        }
     }
 }
 
-float openness = saturate(max(directOpen, edgeRunoff * 0.88));
-float w = saturate(Wetness * openness);
-if (w <= 0.001)
+float dryR = saturate(Roughness);
+float porous = smoothstep(0.66, 0.86, dryR);
+float hullOpen = saturate(max(fineOpen, edgeRunoff * 0.88));
+float surfOpen = lerp(hullOpen, dampOpen, porous * levelMask);
+float maxW = saturate(Wetness * max(surfOpen, hullOpen));
+if (maxW <= 0.001)
 {
     OutRoughness = Roughness;
     OutWorldNormal = WorldNormal;
@@ -2452,30 +2500,64 @@ if (w <= 0.001)
     return Albedo;
 }
 
-// Porosity-scaled darkening and wet-film sheen.
-float dryR = saturate(Roughness);
-float darken = lerp(0.84, 0.42, dryR);
-float3 wetCol = lerp(Albedo, Albedo * darken, w);
-float filmR = lerp(min(dryR, 0.24), 0.11, dryR);
-float wetR = lerp(dryR, max(filmR, PuddleRoughnessFloor * 0.65), w);
+// Drying order on porous ground: open damp ground dries first while puddles shrink from their edges.
+float raining = saturate(RainIntensity * 4.0);
+float groundCurve = lerp(smoothstep(0.34, 0.92, Wetness), smoothstep(0.02, 0.65, Wetness), raining);
+float puddleCurve = lerp(smoothstep(0.04, 0.78, Wetness), smoothstep(0.18, 0.98, Wetness), raining);
+float wHull = saturate(Wetness * hullOpen);
+float groundW = lerp(wHull, saturate(groundCurve * surfOpen), porous);
+
+float darken = lerp(0.84, 0.38, dryR);
+float3 wetCol = lerp(Albedo, Albedo * darken, groundW);
+// Non-porous hulls keep a glossy wet film; porous matte ground stays dark and damp with a dull shine (no mirror).
+float hullFilmR = lerp(min(dryR, 0.24), 0.11, saturate(dryR / 0.68));
+float dampGroundR = lerp(0.48, 0.56, saturate((dryR - 0.72) / 0.28));
+float targetR = lerp(max(hullFilmR, PuddleRoughnessFloor * 0.65), dampGroundR, porous);
+float wetR = lerp(dryR, targetR, groundW);
 float3 wetN = nW;
 
-// World-locked two-octave puddles on level open faces, with concentric ripples while rain falls.
-float levelMask = smoothstep(0.85, 0.96, upDot);
-float pNoise = U.noise2(pXY / 512.0, 128) * 0.62 + U.noise2(pXY / 128.0 + 19.3, 512) * 0.38;
-float puddle = levelMask * smoothstep(0.72 - 0.26 * w, 0.86 - 0.24 * w, pNoise) * smoothstep(0.18, 0.70, w) * directOpen;
-if (puddle > 0.001)
+// World-locked multi-scale puddles (0.3-8 m) on level ground, band-limited by pixel footprint against grazing-angle merging.
+if (levelMask > 0.001)
 {
-    float puddleR = max(0.015, PuddleRoughnessFloor);
-    wetCol = lerp(wetCol, wetCol * 0.84, puddle);
-    wetR = lerp(wetR, puddleR, puddle);
-    wetN = normalize(lerp(wetN, ShelterUp.xyz, puddle * 0.92));
-    if (RainIntensity > 0.01)
+    float smallPocket = smoothstep(0.78, 0.96, b3) * 0.075 * s3;
+    float basin = b0 * 0.26 + b1 * 0.36 + b2 * 0.24 + b3 * 0.14 + smallPocket;
+
+    if (porous > 0.01 && groundW > 0.001)
     {
-        float2 r1 = U.rippleSlope(pXY, 64.0, 1024, WeatherTime, 1.0);
-        float2 r2 = U.rippleSlope(pXY + 23.0, 32.0, 2048, WeatherTime * 1.18 + 3.7, 2.0);
-        float2 rSlope = (r1 * 0.65 + r2 * 0.45) * (0.24 * puddle * RainIntensity);
-        wetN = normalize(wetN + ShelterRight.xyz * rSlope.x + ShelterForward.xyz * rSlope.y);
+        wetR = saturate(wetR + (0.5 - (b0 * 0.55 + b1 * 0.45)) * (0.14 * porous * groundW));
+    }
+
+    float puddleSupply = lerp(fineOpen, smoothstep(0.18, 0.92, dampOpen), porous);
+    float puddleFill = puddleCurve * puddleSupply;
+    float slopePenalty = (1.0 - smoothstep(0.86, 0.992, upDot)) * 0.22;
+    float pThresh = lerp(0.765, 0.558, puddleFill) + slopePenalty;
+    float edgeW = lerp(0.018, 0.052, smoothstep(10.0, 220.0, footMean));
+    float puddle = levelMask * smoothstep(pThresh - edgeW, pThresh + edgeW, basin) * smoothstep(0.02, 0.12, puddleFill);
+
+    float puddleRim = porous * levelMask * smoothstep(pThresh - 0.042, pThresh + 0.012, basin) * (1.0 - puddle)
+                    * smoothstep(0.02, 0.14, puddleFill);
+    if (puddleRim > 0.001)
+    {
+        float rimW = max(groundW, puddleRim * 0.55);
+        wetCol = lerp(Albedo, Albedo * darken, rimW);
+        wetR = lerp(wetR, min(wetR, 0.52), puddleRim * 0.65 * (1.0 - groundW));
+    }
+
+    if (puddle > 0.001)
+    {
+        float distBlur = smoothstep(70.0, 850.0, footMax);
+        float puddleR = lerp(max(0.015, PuddleRoughnessFloor), max(0.26, PuddleRoughnessFloor), distBlur);
+        wetCol = lerp(wetCol, Albedo * (darken * 0.82), puddle);
+        wetR = lerp(wetR, puddleR, puddle);
+        wetN = normalize(lerp(wetN, ShelterUp.xyz, puddle * lerp(0.95, 0.70, distBlur)));
+        if (RainIntensity > 0.01 && footMax < 45.0)
+        {
+            float ripFade = 1.0 - smoothstep(12.0, 45.0, footMax);
+            float2 r1 = U.rippleSlope(pXY, 64.0, 1024, WeatherTime, 1.0);
+            float2 r2 = U.rippleSlope(pXY + 23.0, 32.0, 2048, WeatherTime * 1.18 + 3.7, 2.0);
+            float2 rSlope = (r1 * 0.65 + r2 * 0.45) * (0.24 * puddle * RainIntensity * ripFade);
+            wetN = normalize(wetN + ShelterRight.xyz * rSlope.x + ShelterForward.xyz * rSlope.y);
+        }
     }
 }
 
@@ -2485,7 +2567,7 @@ if (steepMask > 0.01)
     float horizCoord = dot(tilePos, ShelterRight.xyz) + dot(tilePos, ShelterForward.xyz) * 0.73;
     float s1 = U.noise2(float2(horizCoord / 16.0, (pH + WeatherTime * 42.0) / 128.0), 4096);
     float s2 = U.noise2(float2(horizCoord / 32.0 + 11.4, (pH + WeatherTime * 28.0) / 256.0), 2048);
-    float streak = smoothstep(0.54, 0.82, s1 * 0.65 + s2 * 0.35) * steepMask * w;
+    float streak = smoothstep(0.54, 0.82, s1 * 0.65 + s2 * 0.35) * steepMask * wHull;
     float streakR = max(0.06, PuddleRoughnessFloor * 0.55);
     wetR = lerp(wetR, min(wetR, streakR), streak * 0.85);
     wetCol = lerp(wetCol, wetCol * 0.88, streak * 0.5);
