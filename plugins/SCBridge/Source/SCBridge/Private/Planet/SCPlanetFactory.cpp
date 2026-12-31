@@ -424,6 +424,11 @@ uint64 FSCPlanetFactory::RegisterComponentTracked(const FSCPlanetNode& Node, uin
     const uint64 Comp = Builder.RegisterTileComponent(Node, MeshHandle, Form, &Ms, LayerSlot, TileStepM, TileQuads);
     EstRegisterMs.Add(Ms);
     Budget.Charge(Ms);
+    // A new component starts without the edge flags; RefreshCoarseEdgeMasks only writes a tile's flags when they change.
+    if (const FBuiltTile* Entry = Built.Find(Node); Entry && Comp != 0 && Entry->CoarseEdgeMask != 0)
+    {
+        Builder.SetTileCoarseEdges(Comp, Entry->CoarseEdgeMask);
+    }
     return Comp;
 }
 

@@ -1569,6 +1569,68 @@ bool FSCPlanetFactoryLayerAtlasFlightTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+/** Every component that is drawn knows which of its edges have a coarser neighbour, however the component came to be. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlanetFactoryCoarseEdgesTest, "SCBridge.Planet.Factory.CoarseEdges", FactoryTestFlags)
+bool FSCPlanetFactoryCoarseEdgesTest::RunTest(const FString&)
+{
+    for (const int32 ProxyDelay : {0, 2}) // 0: the Nanite form replaces the plain one in the frame that registers it
+    {
+        FStandInPlanetBuilder Builder;
+        Builder.bUseLayerAtlas = true;
+        Builder.bSupportsNanite = true;
+        Builder.PlainBuildDurationS = 0.01;
+        Builder.NaniteBuildDurationS = 0.06;
+        Builder.ProxyDelayFrames = ProxyDelay;
+        const FSCPlanetBody Body = SmallFactoryBody(/*LeafLevel*/ 4, 10000.0);
+        FSCPlanetFactory Factory(Body, Builder, FSCPlanetFactoryConfig());
+
+        int32 NaniteWithCoarser = 0;
+        const auto Verify = [&](const TCHAR* Where)
+        {
+            TArray<FSCPlanetDrawnTile> Tiles;
+            Factory.GetDrawnTiles(Tiles);
+            TMap<uint64, int32> Levels;
+            for (const FSCPlanetDrawnTile& T : Tiles) Levels.Add(T.Node.Key(), int32(T.Node.Level));
+            for (const FSCPlanetDrawnTile& T : Tiles)
+            {
+                uint8 Expected = 0;
+                constexpr int32 Steps[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                for (int32 Edge = 0; Edge < 4 && T.Node.Level > Body.CoarsestLevel; ++Edge)
+                {
+                    FSCPlanetNode Cover = SCPlanetLattice::StepNode(T.Node, Steps[Edge][0], Steps[Edge][1]);
+                    while (!Levels.Contains(Cover.Key()) && Cover.Level > Body.CoarsestLevel) Cover = Cover.Parent();
+                    const int32* Level = Levels.Find(Cover.Key());
+                    if (Level && *Level < int32(T.Node.Level)) Expected |= uint8(1u << Edge);
+                }
+                const FStandInPlanetBuilder::FCompState* Comp = Builder.Components.Find(T.ComponentHandle);
+                if (!Comp) { AddError(TEXT("a drawn tile has no component")); continue; }
+                if (Comp->CoarseEdgeMask != Expected)
+                    AddError(FString::Printf(TEXT("%s, proxy delay %d: level %d tile (%s) has edge flags %d, its neighbours say %d"), Where, ProxyDelay,
+                                             int32(T.Node.Level), T.Form == ESCPlanetTileForm::Nanite ? TEXT("Nanite") : TEXT("plain"), int32(Comp->CoarseEdgeMask), int32(Expected)));
+                if (T.Form == ESCPlanetTileForm::Nanite && Expected != 0) ++NaniteWithCoarser;
+            }
+        };
+        const auto Fly = [&](const FVector& Position, const TCHAR* Where)
+        {
+            for (int32 K = 0; K < 400; ++K)
+            {
+                Builder.AdvanceFrame(0.016);
+                Factory.Step(Position, FVector::ZeroVector, Builder.NowS, 0.016);
+                if (Factory.IsSettled() && Factory.Stats().TilesDrawnPlain == 0) break;
+            }
+            TestTrue(TEXT("settled"), Factory.IsSettled());
+            Verify(Where);
+        };
+        Fly(FVector(Body.RadiusM + 800.0, 0.0, 0.0), TEXT("low"));
+        Fly(FVector(Body.RadiusM + 3600.0, 0.0, 0.0), TEXT("pulled back"));
+        Fly(FVector(Body.RadiusM + 800.0, 0.0, 0.0), TEXT("low again"));
+        Fly(FVector(1.0, 1.0, 0.0).GetSafeNormal() * (Body.RadiusM + 800.0), TEXT("over the edge of two faces"));
+        TestTrue(TEXT("Nanite tiles beside coarser ones were seen"), NaniteWithCoarser >= 4);
+        Factory.Shutdown();
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlanetFactoryLayerAtlasFullTest, "SCBridge.Planet.Factory.LayerAtlasFull", FactoryTestFlags)
 bool FSCPlanetFactoryLayerAtlasFullTest::RunTest(const FString&)
 {
