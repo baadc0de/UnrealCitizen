@@ -23,6 +23,7 @@
 #include "SCRuntimeMesh.h"
 #endif
 #if WITH_EDITOR
+#include "NaniteBuilder.h"
 #include "StaticMeshEditorData.h"
 #include "StaticMeshCompiler.h"
 #include "DistanceFieldAtlas.h"
@@ -636,7 +637,7 @@ TUniquePtr<FSCPlainMeshData> FSCMeshes::BuildPlain(const FSCDerivedMesh& Data, F
         To.MinVertexIndex = From.MinVertexIndex;
         To.MaxVertexIndex = From.MaxVertexIndex;
         To.bEnableCollision = false;
-        To.bCastShadow = true;
+        To.bCastShadow = !Data.NoShadowSlots.Contains(From.MaterialIndex);
         To.bVisibleInRayTracing = true;
         To.bAffectDistanceFieldLighting = false;
         To.bForceOpaque = false;
@@ -743,7 +744,8 @@ TUniquePtr<FSCRuntimeMeshData> FSCMeshes::BuildRuntimeNanite(const FSCDerivedMes
     if (!ExtractMeshData(Data, Source.Vertices, Source.Indices, Sections, Error)) return nullptr;
     Source.Sections.Reserve(Sections.Num());
     for (const FExtractedSection& Section : Sections)
-        Source.Sections.Add({Section.MaterialIndex, Section.FirstIndex, Section.NumTriangles});
+        Source.Sections.Add({Section.MaterialIndex, Section.FirstIndex, Section.NumTriangles, false,
+                             !Data.NoShadowSlots.Contains(Section.MaterialIndex)});
     FSCRuntimeMeshOptions Options;
     Options.bCollision = false; // The importer has the exact, unsplit Chaos geometry.
     const FMeshNaniteSettings Settings = NaniteSettings(Data);
@@ -789,6 +791,143 @@ UStaticMesh* FSCMeshes::InstallRuntimeNanite(FSCRuntimeMeshData& Render, UObject
         Stats.CollisionTriangles = Render.Collision->Elements().GetNumTriangles();
     }
     return FinishMesh(Mesh, Collision, false, Stats, Error) ? Mesh : nullptr;
+}
+#endif
+
+#if WITH_EDITOR || SC_WITH_MESH_BUILDER
+namespace
+{
+#if WITH_EDITOR && !SC_WITH_MESH_BUILDER
+Nanite::IBuilderModule* GNaniteBuilderForGate = nullptr;
+#endif
+} // namespace
+
+void FSCMeshes::PrepareNaniteBuilder()
+{
+    check(IsInGameThread());
+#if SC_WITH_MESH_BUILDER
+    SCRuntimeMesh::Prepare();
+#elif WITH_EDITOR
+    if (!GNaniteBuilderForGate) GNaniteBuilderForGate = &Nanite::IBuilderModule::Get();
+#endif
+}
+
+bool FSCMeshes::BuildNaniteForGate(const FSCDerivedMesh& Data, const FString& Label, FSCNaniteBuildCheck& Out,
+    FString& Error, const FMeshNaniteSettings* SettingsOverride)
+{
+    Out = FSCNaniteBuildCheck();
+    if (!Data.bEnableNanite || !Data.bHasGeometry)
+    {
+        Error = TEXT("no eligible geometry for Nanite build");
+        return false;
+    }
+
+    FMeshNaniteSettings Settings = SettingsOverride ? *SettingsOverride : NaniteSettings(Data);
+    Settings.bEnabled = true;
+    Settings.TargetMinimumResidencyInKB = MAX_uint32;
+
+    FMeshBuildVertexData Vertices;
+    TArray<uint32> Indices;
+    TArray<FExtractedSection> Sections;
+    if (!ExtractMeshData(Data, Vertices, Indices, Sections, Error)) return false;
+
+    // Keep the exact input positions, colours, indices and section shadow flags handed to Nanite's builder
+    // (never read fallback triangles).
+    Out.InputPositions = Vertices.Position;
+    Out.InputIndices = Indices;
+    Out.InputColors = Vertices.Color;
+    Out.SectionCastShadows.Reserve(Sections.Num());
+    for (const FExtractedSection& Section : Sections)
+        Out.SectionCastShadows.Add(!Data.NoShadowSlots.Contains(Section.MaterialIndex));
+    Out.NumSourceTriangles = uint32(Indices.Num() / 3);
+
+#if SC_WITH_MESH_BUILDER
+    FSCRuntimeMeshSource Source;
+    Source.Name = Label;
+    Source.Vertices = MoveTemp(Vertices);
+    Source.Indices = MoveTemp(Indices);
+    Source.Sections.Reserve(Sections.Num());
+    for (const FExtractedSection& Section : Sections)
+        Source.Sections.Add({Section.MaterialIndex, Section.FirstIndex, Section.NumTriangles, false,
+                             !Data.NoShadowSlots.Contains(Section.MaterialIndex)});
+    FSCRuntimeMeshOptions Options;
+    Options.bCollision = false;
+    TUniquePtr<FSCRuntimeMeshData> Built = SCRuntimeMesh::Build(MoveTemp(Source), Options, Error, nullptr, &Settings);
+    if (!Built || !Built->Render || !Built->Render->HasValidNaniteData())
+    {
+        if (Error.IsEmpty()) Error = TEXT("runtime Nanite build returned no data");
+        return false;
+    }
+    const Nanite::FResources& Resources = Built->Render->NaniteData->Resources;
+    if (Resources.NumClusters == 0 || Resources.HasStreamingData())
+    {
+        Error = TEXT("runtime Nanite build produced no clusters or left streaming pages outside RootData");
+        return false;
+    }
+    Out.PositionPrecision = Resources.PositionPrecision;
+    Out.NumClusters = Resources.NumClusters;
+    Out.NumRootPages = Resources.NumRootPages;
+    Out.NumKeptTriangles = Resources.NumInputTriangles;
+    return true;
+#elif WITH_EDITOR
+    Nanite::IBuilderModule* Builder = GNaniteBuilderForGate;
+    if (!Builder)
+    {
+        if (!IsInGameThread())
+        {
+            Error = TEXT("call FSCMeshes::PrepareNaniteBuilder() on the game thread first");
+            return false;
+        }
+        Builder = &Nanite::IBuilderModule::Get();
+        GNaniteBuilderForGate = Builder;
+    }
+
+    Nanite::IBuilderModule::FInputMeshData Input;
+    Input.DebugName = Label;
+    const FBox3f Box(Vertices.Position);
+    for (const FExtractedSection& From : Sections)
+    {
+        auto& To = Input.Sections.AddDefaulted_GetRef();
+        To.MaterialIndex = From.MaterialIndex;
+        To.FirstIndex = From.FirstIndex;
+        To.NumTriangles = From.NumTriangles;
+        To.MinVertexIndex = From.MinVertexIndex;
+        To.MaxVertexIndex = From.MaxVertexIndex;
+        To.Flags = Nanite::EMeshDataSectionFlags::VisibleInRayTracing;
+        if (!Data.NoShadowSlots.Contains(From.MaterialIndex))
+            To.Flags |= Nanite::EMeshDataSectionFlags::CastShadow;
+    }
+    if (!Builder->BuildMaterialIndices(Input.Sections, Out.NumSourceTriangles, Input.MaterialIndices, Label))
+    {
+        Error = TEXT("Nanite BuildMaterialIndices refused the sections");
+        return false;
+    }
+    Input.NumTexCoords = uint8(Vertices.UVs.Num());
+    Input.Vertices = MoveTemp(Vertices);
+    Input.TriangleIndices = MoveTemp(Indices);
+    Input.TriangleCounts.Add(Out.NumSourceTriangles);
+    Input.VertexBounds += Box.Min;
+    Input.VertexBounds += Box.Max;
+
+    Nanite::FResources Resources;
+    // Pass nullptr for fallback output: this check reads only the input mesh and the built Nanite::FResources.
+    if (!Builder->Build(Resources, Input, nullptr, nullptr, nullptr, Settings) || Resources.NumClusters == 0)
+    {
+        Error = TEXT("Nanite builder refused the mesh");
+        return false;
+    }
+    if (Resources.HasStreamingData())
+    {
+        Error = TEXT("Nanite left streaming pages outside RootData");
+        return false;
+    }
+
+    Out.PositionPrecision = Resources.PositionPrecision;
+    Out.NumClusters = Resources.NumClusters;
+    Out.NumRootPages = Resources.NumRootPages;
+    Out.NumKeptTriangles = Resources.NumInputTriangles;
+    return true;
+#endif
 }
 #endif
 

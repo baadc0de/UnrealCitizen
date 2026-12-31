@@ -25,6 +25,8 @@ struct UNREALCITIZEN_API FUCPlanetKey
 struct UNREALCITIZEN_API FUCPlanetLeg
 {
     double BodyRadiusM = 1000000.0;
+    /** When true, interpolate linearly between keys (constant speed along the great circle) instead of cubic smoothstep. */
+    bool bLinear = false;
     TArray<FUCPlanetKey> Keys;
 };
 
