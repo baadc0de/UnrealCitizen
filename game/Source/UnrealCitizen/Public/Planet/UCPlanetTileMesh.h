@@ -24,5 +24,5 @@ namespace UCPlanetTileMesh
 /** Convert UcTile and Posts (UC_PLANET_TILE_POSTS entries) into FSCDerivedMesh and Placement. Any thread. */
 UNREALCITIZEN_API bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, double BodyRadiusM,
                                 FSCDerivedMesh& OutMesh, FUCPlanetTilePlacement& OutPlacement, FString& OutError,
-                                TOptional<int32> SeaMm = {});
+                                TOptional<int32> SeaMm = {}, bool bEnableNanite = false);
 } // namespace UCPlanetTileMesh

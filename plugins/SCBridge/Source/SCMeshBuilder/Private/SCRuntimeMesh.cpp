@@ -170,6 +170,7 @@ void FillFallback(FStaticMeshLODResources& LOD, const Nanite::IBuilderModule::FO
         To.MinVertexIndex = From.MinVertexIndex;
         To.MaxVertexIndex = From.MaxVertexIndex;
         To.bEnableCollision = true;
+        To.bCastShadow = EnumHasAnyFlags(From.Flags, Nanite::EMeshDataSectionFlags::CastShadow);
     }
     LOD.IndexBuffer.SetIndices(Mesh.TriangleIndices,
         Mesh.Vertices.Position.Num() > MAX_uint16 ? EIndexBufferStride::Force32Bit : EIndexBufferStride::Force16Bit);
@@ -365,8 +366,9 @@ TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Sourc
         To.FirstIndex = From.FirstIndex;
         To.NumTriangles = From.Triangles;
         VertexRange(Source.Indices, From.FirstIndex, From.Triangles, To.MinVertexIndex, To.MaxVertexIndex);
-        To.Flags = Nanite::EMeshDataSectionFlags::EnableCollision | Nanite::EMeshDataSectionFlags::CastShadow |
+        To.Flags = Nanite::EMeshDataSectionFlags::EnableCollision |
                    Nanite::EMeshDataSectionFlags::VisibleInRayTracing | Nanite::EMeshDataSectionFlags::AffectDistanceFieldLighting;
+        if (From.bCastShadow) To.Flags |= Nanite::EMeshDataSectionFlags::CastShadow;
 
         auto& Section = Plain.Sections.AddDefaulted_GetRef();
         Section.MaterialIndex = From.Material;
