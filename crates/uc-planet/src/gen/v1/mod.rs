@@ -839,10 +839,10 @@ impl Ground {
                                     let h = |ox, oy| {
                                         i64::from(self.map[self.index(f, xi + ox, yi + oy)].h)
                                     };
-                                    let h0 = (h(0, 0) * (one - fx) + h(1, 0) * fx)
-                                        >> PIECE_METRIC_SHIFT;
-                                    let h1 = (h(0, 1) * (one - fx) + h(1, 1) * fx)
-                                        >> PIECE_METRIC_SHIFT;
+                                    let h0 =
+                                        (h(0, 0) * (one - fx) + h(1, 0) * fx) >> PIECE_METRIC_SHIFT;
+                                    let h1 =
+                                        (h(0, 1) * (one - fx) + h(1, 1) * fx) >> PIECE_METRIC_SHIFT;
                                     key[b * 7 + a] =
                                         (h0 * (one - fy) + h1 * fy) >> PIECE_METRIC_SHIFT;
                                 }
@@ -861,9 +861,7 @@ impl Ground {
                             let pattern = (cx & 3) as u64 | ((cy & 3) as u64) << 2;
                             let block = mix(self.seed
                                 ^ 0xB10C
-                                ^ ((f as u64) << 40
-                                    | ((cy >> 2) as u64) << 20
-                                    | (cx >> 2) as u64))
+                                ^ ((f as u64) << 40 | ((cy >> 2) as u64) << 20 | (cx >> 2) as u64))
                                 & CHOICE_GROUP_MASK;
                             let group = &groups[(pattern * 4 + block) as usize];
                             let (mut best, mut pick) = (i64::MAX, NONE);
@@ -1565,8 +1563,7 @@ impl Ground {
                     (my >> 4).clamp(-(64 << 14), 64 << 14),
                 );
                 let quad = ((vv * cx * cx + 2 * uv * cx * cy + uu * cy * cy) >> 15).max(0);
-                let slope =
-                    (root::floor_sqrt((quad * w / ((uu * vv) >> 15)) as u64) as i64) << 4;
+                let slope = (root::floor_sqrt((quad * w / ((uu * vv) >> 15)) as u64) as i64) << 4;
                 let share = (slope * 256 / SMALL_FULL_SLOPE_Q10).clamp(
                     amp.clamp(SMALL_SLOPE_FLOOR_Q8[0] << 8, SMALL_SLOPE_FLOOR_Q8[1] << 8),
                     Q,
@@ -1711,7 +1708,8 @@ impl Ground {
         let n_top = 1usize << (k - TEXEL_SHIFT);
         let levels = (maps::STEP_COUNTS.len() as u32 - 1).min(n_top.ilog2() - 2);
         let u_top = 1u32 << (2 * levels);
-        let baked = maps::build_with_progress(seed, body.id, body.radius_m, n_top, threads, progress)?;
+        let baked =
+            maps::build_with_progress(seed, body.id, body.radius_m, n_top, threads, progress)?;
         let mut ground = Self::new(seed, body, baked.n, baked.w, pieces);
         let landscapes = ground.load_maps(baked, threads, u_top, progress)?;
         ground.choose(&landscapes, threads, u_top, progress)?;
@@ -1856,7 +1854,12 @@ mod pin {
         };
         let ridge = (0..=256)
             .step_by(4)
-            .flat_map(|y| [PostAddr::new(0, 0, 8, 256, y), PostAddr::new(0, 0, 8, y, 256)])
+            .flat_map(|y| {
+                [
+                    PostAddr::new(0, 0, 8, 256, y),
+                    PostAddr::new(0, 0, 8, y, 256),
+                ]
+            })
             .find(|&post| {
                 let (at, texel, i, j) = classify(post);
                 (i == n || j == n)
@@ -1869,7 +1872,11 @@ mod pin {
             .expect("an edge ridge post");
         let river = (0..=256)
             .step_by(4)
-            .flat_map(|y| (0..=256).step_by(4).map(move |x| PostAddr::new(0, 0, 8, x, y)))
+            .flat_map(|y| {
+                (0..=256)
+                    .step_by(4)
+                    .map(move |x| PostAddr::new(0, 0, 8, x, y))
+            })
             .find(|&post| {
                 let (_, texel, _, _) = classify(post);
                 texel.link & rivers::LINK != 0 && texel.water != 0
@@ -1913,7 +1920,10 @@ mod pin {
                 assert_eq!(mt, [m[2], m[1], m[0], 0]);
                 let row0 = (i32::from(m[0]).abs() + i32::from(m[1]).abs()) as f64 / q;
                 let row1 = (i32::from(m[1]).abs() + i32::from(m[2]).abs()) as f64 / q;
-                assert!(row0.max(row1) * 72.0 < 79.0, "sheet overflow risk at ({ix},{iy})");
+                assert!(
+                    row0.max(row1) * 72.0 < 79.0,
+                    "sheet overflow risk at ({ix},{iy})"
+                );
                 let im = inv[iy * side + ix];
                 let p00 = (i64::from(m[0]) * i64::from(im[0]) + i64::from(m[1]) * i64::from(im[1]))
                     as f64

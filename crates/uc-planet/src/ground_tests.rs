@@ -272,12 +272,14 @@ fn signed_shear_across_edges() {
                         let u0 = p_plus[(ax + 1) % 3] / p_plus[ax].abs();
                         let v0 = sgn_face * p_plus[(ax + 2) % 3] / p_plus[ax].abs();
                         let p0 = lattice::direction_uv(face, u0, v0);
-                        let tu = unit([0, 1, 2].map(|i| {
-                            lattice::direction_uv(face, u0 + 1e-3, v0)[i] - p0[i]
-                        }));
-                        let tv = unit([0, 1, 2].map(|i| {
-                            lattice::direction_uv(face, u0, v0 + 1e-3)[i] - p0[i]
-                        }));
+                        let tu = unit(
+                            [0, 1, 2]
+                                .map(|i| lattice::direction_uv(face, u0 + 1e-3, v0)[i] - p0[i]),
+                        );
+                        let tv = unit(
+                            [0, 1, 2]
+                                .map(|i| lattice::direction_uv(face, u0, v0 + 1e-3)[i] - p0[i]),
+                        );
                         let cross_t = if dot(tu, across).abs() > dot(tv, across).abs() {
                             tu
                         } else {
@@ -292,9 +294,9 @@ fn signed_shear_across_edges() {
                             let y = f64::from(iy) * step_m / r;
                             for ix in [-5i32, -3, -1, 1, 3, 5] {
                                 let x = f64::from(ix) * step_m / r;
-                                let p = unit([0, 1, 2].map(|i| {
-                                    centre[i] + x * along[i] + y * across[i]
-                                }));
+                                let p = unit(
+                                    [0, 1, 2].map(|i| centre[i] + x * along[i] + y * across[i]),
+                                );
                                 if height(p) <= 10.0 {
                                     continue;
                                 }

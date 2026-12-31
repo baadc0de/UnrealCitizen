@@ -111,7 +111,9 @@ impl Planet {
             ));
         }
         if threads == 0 {
-            return Err(BakeError::Invalid("planet needs at least one thread".into()));
+            return Err(BakeError::Invalid(
+                "planet needs at least one thread".into(),
+            ));
         }
         Self::build(seed, body, pieces, threads, progress)
     }
@@ -344,7 +346,9 @@ impl Planet {
         progress: &dyn Progress,
     ) -> Result<Self, BakeError> {
         if threads == 0 {
-            return Err(BakeError::Invalid("planet needs at least one thread".into()));
+            return Err(BakeError::Invalid(
+                "planet needs at least one thread".into(),
+            ));
         }
         Self::build(seed, body, Arc::new(Pieces::sample()), threads, progress)
     }

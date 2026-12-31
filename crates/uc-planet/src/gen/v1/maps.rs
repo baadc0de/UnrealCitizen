@@ -1400,7 +1400,12 @@ const STEMS: i64 = 48;
 /// the great rivers' courses, smoothed over some texels where the valley has room. The erosion lays them from texel to texel by the
 /// steepest of eight ways, with a chance in it, and on flat floors that makes zigzags with hairpins. The new course is cut 1 m under the old
 /// one: ground is only lowered, each node of it stands above the next, so no pit arises. Needs `receivers` and `gather`.
-fn straighten(g: &Grid, st: &mut State, p: &Erosion, progress: &dyn Progress) -> Result<(), BakeError> {
+fn straighten(
+    g: &Grid,
+    st: &mut State,
+    p: &Erosion,
+    progress: &dyn Progress,
+) -> Result<(), BakeError> {
     check(progress)?;
     let w2 = g.w * g.w;
     let tab = tab_of(g.n);
@@ -2903,7 +2908,11 @@ mod tests {
         }
         // Face centre keeps all 8 directions active (no 4-way Manhattan lock-in).
         let mid = (w / 2) * w + (w / 2);
-        assert!(g.creep_w[mid].iter().all(|&v| v > 0), "{:?}", g.creep_w[mid]);
+        assert!(
+            g.creep_w[mid].iter().all(|&v| v > 0),
+            "{:?}",
+            g.creep_w[mid]
+        );
         // Diffusion tensor sum(w_d * r_d r_d^T) is isotropic at face centre and sheared interior.
         let dot3 = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         for (i, j) in [(w / 2, w / 2), (w - 3, w * 3 / 4), (w - 3, w - 3)] {
@@ -2918,7 +2927,11 @@ mod tests {
             let (mut dxx, mut dxy, mut dyy) = (0.0, 0.0, 0.0);
             for d in 0..8 {
                 let wt = f64::from(g.creep_w[k][d]);
-                let q = g.dir(0, i as i64 - 1 + i64::from(DI[d]), j as i64 - 1 + i64::from(DJ[d]));
+                let q = g.dir(
+                    0,
+                    i as i64 - 1 + i64::from(DI[d]),
+                    j as i64 - 1 + i64::from(DJ[d]),
+                );
                 let dv = [0, 1, 2].map(|a| q[a] - p0[a]);
                 let (x, y) = (dot3(dv, e1), dot3(dv, e2));
                 dxx += wt * x * x;
@@ -2934,5 +2947,4 @@ mod tests {
         assert!((i32::from(c0[0]) - i32::from(c0[4] + c0[5])).abs() <= 2);
         assert_eq!(c0[6], 0);
     }
-
 }
