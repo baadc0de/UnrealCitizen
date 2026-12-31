@@ -1562,7 +1562,10 @@ bent = lerp(bent, bent * (reach / max(length(bent), 1e-4)), PivotRotationInfluen
 float gust = saturate(speed) * lerp(max(speed, 2.0), max(1.0, 10.0 * pow(speed * 0.1, 0.75)), DetailWindResponse);
 float3 fast = sin(6.28319 * (Time * AssetNoiseFreq * float3(1.975, 0.793, 0.75) + PhaseX + Phase * float3(1.0, 1.0, 0.5)
                              + dot(p, float3(0.7, 0.7, 0.7))));
-bent += fast * (0.025 * Flutter * AssetNoiseIntensity * gust);
+// Bound phase-driven strain to 10%: both the spatial gradient and the three-axis wave derivative
+// can reach sqrt(3). The material only supplies the short motion of each leaf.
+float flutterReach = min(0.025 * Flutter * AssetNoiseIntensity * gust, 0.10 / (6.28319 * 0.7 * 3.0));
+bent += fast * flutterReach;
 return (bent - p) * 100.0;"""
 # The colour table: column = season, upper half the healthy rows, lower half the dying ones; the index map's G picks the row.
 # Half a texel of its 256 stays free at every edge, so neither the halves nor the table's ends run into each other.
@@ -1644,14 +1647,43 @@ def part(g, value, channel):
     return g.op(unreal.MaterialExpressionComponentMask, value, names=("",), **{c: c == channel for c in "rgba"})
 
 
-def vegetation_master():
+# Our look for the blade's oscillation. The steady lean uses the authored gust separately.
+LEAF_FLUTTER_LOOK_GAIN = 0.62
+LEAF_TURN = """if (Encoded < .5 || Speed <= 0 || Fade <= 0) return Vector;
+float id = round(Encoded) - 1;
+float blade = fmod(id, 32);
+float place = fmod(floor(id / 32), 8) / 8;
+float phase = frac(blade * .61803399);
+float sizeRate = lerp(2, 5, floor(id / 256) / 7);
+float rate = round(8 * clamp(sizeRate * lerp(.7, 1.3, frac(blade * .414214)) * NoiseFreq, 2, 5)) / 8;
+float gust = .68 + .32 * sin(6.2831853 * (Time * .5 + place));
+float breeze = smoothstep(lerp(2.4, 4.8, phase), 6, Speed);
+float mixSpeed = saturate((Speed - 6) / 4);
+float sizeGain = lerp(1, .80, floor(id / 256) / 7);
+float gain = breeze * gust * sizeGain * clamp(NoiseIntensity, 0, 1.35);
+float3 w = Time * float3(rate, round(rate * 6) / 8, round(rate * 5) / 8) + phase * float3(1, 1.73, 2.19);
+float3 a = LookGain * gain * radians(lerp(float3(25, 10, 5), float3(45, 20, 10), mixSpeed)) * sin(6.2831853 * w);
+a.y -= gain * radians(3 + 3 * mixSpeed) * Air.x;
+a.z += gain * radians(2) * Air.y;
+a *= Fade;
+float3 s, c;
+sincos(a, s, c);
+float3 v = float3(Vector.x, c.x * Vector.y - s.x * Vector.z, s.x * Vector.y + c.x * Vector.z);
+v = float3(c.y * v.x + s.y * v.z, v.y, -s.y * v.x + c.y * v.z);
+return float3(c.z * v.x - s.z * v.y, s.z * v.x + c.z * v.y, v.z);"""
+
+
+def vegetation_master(rigid_leaves=False):
     """M_SC_Vegetation: leaves and grass, and parts of other families that bend in the wind (no table, no transmission).
 
     Colour = the table (DiffuseMap with UseColorLookup) at the instance's season and the row of ColorIndexMap, dying to healthy
     by the instance's health, x the index map's brightness; without a table DiffuseMap is a plain picture. Lit through the
     leaf from behind: Substrate's two-sided wrap, whose light is SubsurfaceMap R x TransmittanceColorMultiplier x albedo.
     """
-    g = Graph("M_SC_Vegetation", unreal.BlendMode.BLEND_OPAQUE, nanite=True)
+    g = Graph("M_SC_Vegetation_LeafTurn" if rigid_leaves else "M_SC_Vegetation",
+              unreal.BlendMode.BLEND_OPAQUE, nanite=True)
+    if rigid_leaves:
+        g.m.set_editor_property("two_sided", True)
     g.foliage()
     uv = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=0), "")
     use = g.scalar("UseColorLookup", 0.0, "Colour")
@@ -1681,12 +1713,34 @@ def vegetation_master():
         "DetailMap", g.mul(uv, g.scalar("DetailTilingMultiplier", 1.0, "Detail")), g.scalar("DetailBumpScale", 0.0, "Detail"),
         g.scalar("DetailDiffuseScale", 0.0, "Detail"), g.scalar("DetailGlossScale", 0.0, "Detail"), "Detail")
     normal = g.detail_normal((g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB"), detail_n)
+    if rigid_leaves:
+        air = g.collection("Wind", of=Graph.wind_collection)
+        speed = g.op(unreal.MaterialExpressionComponentMask, air, names=("",), r=False, g=False, b=False, a=True)
+        direction = g.op(unreal.MaterialExpressionComponentMask, air, names=("",), r=True, g=True, b=True, a=False)
+        encoded, depth_in_blade = g.channels(3)
+        turn = dict(Encoded=encoded, Speed=speed, Air=g.transform(direction, "WORLD", "TANGENT"),
+                    Time=(g.node(unreal.MaterialExpressionTime), ""),
+                    LookGain=g.scalar("LeafFlutterLookGain", LEAF_FLUTTER_LOOK_GAIN, "Wind"),
+                    NoiseFreq=g.scalar("Wind_AssetNoiseFreq", 1.0, "Wind"),
+                    NoiseIntensity=g.scalar("Wind_AssetNoiseIntensity", 1.0, "Wind"))
+        # Reflections remain visible farther than individual leaf silhouettes.
+        glint = g.custom("return saturate((6000 - Depth) / 3000);", unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+                         Depth=(g.node(unreal.MaterialExpressionPixelDepth), ""))
+        normal = g.custom(LEAF_TURN, unreal.CustomMaterialOutputType.CMOT_FLOAT3, Vector=normal, Fade=glint, **turn)
+        along, across = g.channels(2)
+        arm = g.op(unreal.MaterialExpressionAppendVector,
+                   g.op(unreal.MaterialExpressionAppendVector, along, across), depth_in_blade)
+        rotated = g.custom(LEAF_TURN, unreal.CustomMaterialOutputType.CMOT_FLOAT3, Vector=arm, Fade=g.const(1), **turn)
+        g.out(*g.transform(g.sub(rotated, arm), "TANGENT", "WORLD"), MP.MP_WORLD_POSITION_OFFSET)
     normal = g.custom(LEAF_NORMAL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, N=normal,
                       Side=(g.node(unreal.MaterialExpressionTwoSidedSign), ""), Flip=g.scalar("FlipBackfaceNormals", 0.0))
     lit = g.saturate(g.mul(albedo, detail_c))
     smooth = g.saturate(g.mul(smooth, detail_g))
     # The vertices' ambient occlusion darkens the colour, from VertexAOFadeInDistance metres on.
-    _, ao = g.channels(3)
+    if rigid_leaves:
+        ao = (g.node(unreal.MaterialExpressionVertexColor), "A")
+    else:
+        _, ao = g.channels(3)
     near = g.custom("return Apply * saturate(Depth * 0.01 / max(Fade, 1e-3));", unreal.CustomMaterialOutputType.CMOT_FLOAT1,
                     Depth=(g.node(unreal.MaterialExpressionPixelDepth), ""), Apply=g.scalar("ApplyVertexAO", 0.0, "Vertex"),
                     Fade=g.scalar("VertexAOFadeInDistance", 0.0, "Vertex"))
@@ -1703,7 +1757,8 @@ def vegetation_master():
     slab = g.slab(g.conserve(lit, f0), f0, None, g.gloss_to_roughness(smooth), normal, glow, (mfp, "MFP"))
     slab.set_editor_property("sub_surface_type", unreal.MaterialSubSurfaceType.MSS_TWO_SIDED_WRAP)
     g.out(*g.add(g.sub(coverage, g.scalar("AlphaTest", 0.0)), g.const(0.5)), MP.MP_OPACITY_MASK)
-    g.wind()
+    if not rigid_leaves:
+        g.wind()
     return g.save()
 
 
@@ -2016,6 +2071,7 @@ MASTERS = {
     "M_SC_Particle_Translucent": lambda n: particle_master(n, unreal.BlendMode.BLEND_TRANSLUCENT),
     "M_SC_Particle_Distortion": lambda n: distortion_master(),
     "M_SC_Vegetation": lambda n: variants(vegetation_master()),
+    "M_SC_Vegetation_LeafTurn": lambda n: vegetation_master(rigid_leaves=True),
     "M_SC_Organic": lambda n: variants(organic_master(n, False), SIDED),
     "M_SC_Organic_Wind": lambda n: variants(organic_master(n, True), SIDED),
     "M_SC_Ground": lambda n: ground_master(),

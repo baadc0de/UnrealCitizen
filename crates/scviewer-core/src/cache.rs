@@ -128,8 +128,8 @@ use std::{
 // 81: in step with the level stamp (generated valley ground and vegetation). WP-W6 J.
 // 82: in step with the level stamp (the slots and limits of a vehicle's engine glow).
 // 83: pack the hue lookup for layered surfaces, in step with the second blend layer's level stamp. WP-U2.
-// 85: no change of an exported file; in step with the level stamp (force fields and blended surfaces that move). WP-U2. (84: another
-//     branch.)
+// 84: in step with the level stamp (saved valley plant rigs and wind tracks). WP-W6.
+// 85: no change of an exported file; in step with the level stamp (force fields and blended surfaces that move). WP-U2.
 pub const CACHE_FORMAT_VERSION: u32 = 85;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),

@@ -4,6 +4,9 @@
 #include "SCGlbReader.h"
 #include "SCImportMaterials.h"
 #include "SCLeafOutline.h"
+#include "SCLeafWind.h"
+#include "SCTreeBoneGeometry.h"
+#include "SCTreeSkeleton.h"
 #include "HAL/IConsoleManager.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
@@ -73,7 +76,9 @@ struct FLeafMask
 {
     uint8 Limit = 0;
     FString Path;
-    bool operator==(const FLeafMask&) const = default;
+    bool bVegetation = false;
+    bool bRootBend = false;
+    bool operator==(const FLeafMask& Other) const { return Limit == Other.Limit && Path == Other.Path; }
 };
 
 FLeafMask ReadLeafMask(const FSCSubmaterial& Material)
@@ -95,7 +100,12 @@ FLeafMask ReadLeafMask(const FSCSubmaterial& Material)
         }
     if (!FMath::IsFinite(Limit) || Limit <= 0.0) return {};
     FLeafMask Mask{uint8(FMath::Clamp(FMath::RoundToInt(FMath::Min(1.0, Limit) * 255), 1, 255)), FString()};
-    const FString Slot = Material.ShaderFamily.Equals(TEXT("Vegetation"), ESearchCase::IgnoreCase) ? TEXT("TexSlot3") : TEXT("TexSlot1");
+    Mask.bVegetation = Material.ShaderFamily.Equals(TEXT("Vegetation"), ESearchCase::IgnoreCase);
+    const FObject* Params;
+    double Pivot = 0.;
+    Mask.bRootBend = Json->TryGetObjectField(TEXT("public_params"), Params)
+        && (*Params)->TryGetNumberField(TEXT("Wind_PivotRotationInfluence"), Pivot) && Pivot >= 1.;
+    const FString Slot = Mask.bVegetation ? TEXT("TexSlot3") : TEXT("TexSlot1");
     for (const auto& Value : Array(Json, TEXT("texture_slots")))
     {
         const FObject Texture = Value->AsObject();
@@ -110,7 +120,8 @@ FLeafMask ReadLeafMask(const FSCSubmaterial& Material)
 }
 
 void CutLeaves(const FSCPackageSource& Source, TConstArrayView<const FSCMaterialSet*> Sidecars,
-    const TSet<int32>& MaskedSlots, FSCDerivedMesh& Out, SCLeafOutline::FCache* LeafCache)
+    const TSet<int32>& MaskedSlots, FSCDerivedMesh& Out, SCLeafOutline::FCache* LeafCache,
+    TConstArrayView<FIntPoint> LeafWindTags, const SCTreeSkeleton::FTree* Tree, FSCMeshImporter::ELeafTurn LeafTurn)
 {
     struct FDecodedMask { FSCCoverage Fine, Coarse; FString Hash, Error; bool bReady = false; };
     TMap<FString, FDecodedMask> Decoded;
@@ -122,13 +133,15 @@ void CutLeaves(const FSCPackageSource& Source, TConstArrayView<const FSCMaterial
         if (Out.Description.GetPolygonGroupTriangles(Group).IsEmpty()) continue;
         const int32 Slot = Group.GetValue();
         bool bMasked = MaskedSlots.Contains(Slot);
-        bool bUnresolved = Sidecars.IsEmpty(), bConflict = false;
+        bool bUnresolved = Sidecars.IsEmpty(), bConflict = false, bVegetation = true, bRootBend = false;
         TOptional<FLeafMask> Mask;
         for (const FSCMaterialSet* Set : Sidecars)
         {
             const FSCSubmaterial* Sub = FSCImportMaterials::Resolve(Set, Out.MaterialSourceNames, Slot);
             if (!Sub) { bUnresolved = true; continue; }
             FLeafMask Candidate = ReadLeafMask(*Sub);
+            bVegetation &= Candidate.bVegetation;
+            bRootBend |= Candidate.bRootBend;
             bMasked |= Candidate.Limit > 0;
             bConflict |= Mask.IsSet() && Mask.GetValue() != Candidate;
             Mask = MoveTemp(Candidate);
@@ -150,13 +163,39 @@ void CutLeaves(const FSCPackageSource& Source, TConstArrayView<const FSCMaterial
             }
             Key += FString::Printf(TEXT("|slot=%d:%d:%s"), Slot, Mask->Limit, *Image->Hash);
             if (!Image->bReady) Problem = Image->Error;
-            else if (SCLeafOutline::Cut(Out.Description, Slot, Image->Fine, Mask->Limit, Error,
-                         &Image->Coarse, Out.TriangleNodes, LeafCache, Image->Hash) == INDEX_NONE)
-                Problem = TEXT("could not trace and triangulate the UV domain");
             else
             {
-                Out.CutLeafSlots.Add(Slot);
-                continue;
+                int32 Cut;
+                const bool bStalkOnly = LeafTurn == FSCMeshImporter::ELeafTurn::Stalk || LeafTurn == FSCMeshImporter::ELeafTurn::LegacyStalk;
+                if (!Tree || LeafWindTags.IsEmpty() || !bVegetation || LeafTurn == FSCMeshImporter::ELeafTurn::None ||
+                    (bStalkOnly && bRootBend))
+                    Cut = SCLeafOutline::Cut(Out.Description, Slot, Image->Fine, Mask->Limit, Error,
+                        &Image->Coarse, Out.TriangleNodes, LeafCache, Image->Hash);
+                else
+                {
+                    const SCLeafWind::FAtlas Atlas = SCLeafWind::Split(Image->Fine, Mask->Limit);
+                    TMap<FTriangleID, int32> Owners;
+                    const bool bLegacy = LeafTurn == FSCMeshImporter::ELeafTurn::Legacy || LeafTurn == FSCMeshImporter::ELeafTurn::LegacyStalk;
+                    Cut = bLegacy ? SCLeafOutline::Cut(Out.Description, Slot, Atlas.Separated, Mask->Limit, .5f, nullptr,
+                        Out.TriangleNodes, nullptr, {}) : SCLeafOutline::CutPartitioned(Out.Description, Slot, Atlas.Separated,
+                        Mask->Limit, .5f, Atlas.Labels, Out.TriangleNodes, Owners);
+                    if (Cut != INDEX_NONE)
+                    {
+                        const int32 Blades = SCLeafWind::Apply(Out.Description, Group, Atlas, Out.TriangleNodes, Owners, LeafWindTags,
+                            *Tree, bStalkOnly, bLegacy, Out.bUnsafeLeafTurn);
+                        if (Blades)
+                        {
+                            Out.RigidLeafSlots.Add(Slot);
+                            Out.RigidLeafCount += Blades;
+                        }
+                    }
+                }
+                if (Cut != INDEX_NONE)
+                {
+                    Out.CutLeafSlots.Add(Slot);
+                    continue;
+                }
+                Problem = TEXT("could not trace and triangulate the UV domain");
             }
         }
         Out.Warnings.Add(FString::Printf(TEXT("Leaf slot %d keeps its alpha test (%s)"), Slot, *Problem));
@@ -180,7 +219,8 @@ int32 FSCMeshImporter::LeafOutlineVersion()
 }
 
 bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path, FSCDerivedMesh& Out, FString& Error,
-    TConstArrayView<const FSCMaterialSet*> Sidecars, SCLeafOutline::FCache* LeafCache, double* ReadSeconds)
+    TConstArrayView<const FSCMaterialSet*> Sidecars, SCLeafOutline::FCache* LeafCache, double* ReadSeconds,
+    SCTreeSkeleton::FTree* Tree, int32 TreeBudget, int32 SprayBudget, ELeafTurn LeafTurn)
 {
     Out = FSCDerivedMesh();
     TArray<uint8> Bytes;
@@ -635,7 +675,7 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
         if (!Visit(int32(Root->AsNumber()), FMatrix::Identity, INDEX_NONE)) return false;
     if (Out.bPlant)
     {
-        UVs.SetNumChannels(4);
+        UVs.SetNumChannels(Tree ? 5 : 4);
         for (const FPolygonGroupID Group : Groups)
         {
             const bool bPacked = PlantLayouts[Group.GetValue()].bPacked;
@@ -644,6 +684,7 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
                 for (const FVertexInstanceID Corner : Out.Description.GetTriangleVertexInstances(Triangle))
                 {
                     FVector2f Wind, FlutterAO;
+                    if (Tree) UVs.Set(Corner, 4, FVector2f(FMath::RoundToInt(Colors[Corner].Y * 255.f), 0));
                     UnpackPlantVertex(Colors[Corner], Wind, FlutterAO, bPacked);
                     UVs.Set(Corner, 2, Wind);
                     UVs.Set(Corner, 3, FlutterAO);
@@ -689,8 +730,27 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
         }
         Out.bHasTangents = true;
     }
+    if (Tree && !SCTreeBoneGeometry::Prepare(Out, MaskedSlots, *Tree, TreeBudget, SprayBudget, Error)) return false;
     if (Out.bPlant && CVarCutLeaves.GetValueOnAnyThread() != 0)
-        CutLeaves(Source, Sidecars, MaskedSlots, Out, LeafCache);
+    {
+        // The cutter copies one tag per face. Carry both the rig node and part through that tag for the proof.
+        TArray<FIntPoint> Tags;
+        if (Tree)
+            for (auto& Pair : Out.TriangleNodes)
+                Pair.Value = Tags.Add({Pair.Value, Tree->RenderParts.FindRef(Pair.Key)});
+        CutLeaves(Source, Sidecars, MaskedSlots, Out, LeafCache, Tags, Tree, LeafTurn);
+        if (Tree)
+        {
+            Tree->RenderParts.Reset();
+            for (auto& Pair : Out.TriangleNodes)
+            {
+                const FIntPoint Tag = Tags[Pair.Value];
+                Tree->RenderParts.Add(Pair.Key, Tag.Y);
+                Pair.Value = Tag.X;
+            }
+        }
+    }
+    if (Tree) SCTreeBoneGeometry::ReadWeights(Out, *Tree, SprayBudget > 0 && !Tree->Parts.IsEmpty());
     Out.bHasGeometry = Out.Description.Triangles().Num() > 0;
     // Hierarchy-only assets are valid attachments; retain their helper nodes.
     return true;

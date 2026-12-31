@@ -6,7 +6,8 @@
 # -Redirect <prefix> starts the run beside another process instead of waiting for it: the bot's lines go to
 # <prefix>.out (plain ASCII, which the redirection hands on unchanged), its errors to <prefix>.err, and the
 # process comes back to the caller, who waits for it or kills it.
-[CmdletBinding()]
+# (No parameter is positional: a named one that is not a switch would take the bot's first argument.)
+[CmdletBinding(PositionalBinding = $false)]
 param([switch]$BotOnly, [switch]$NoBot, [string]$Redirect, [Parameter(ValueFromRemainingArguments)] [string[]]$BotArgs)
 
 $workspace = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path

@@ -53,6 +53,9 @@ struct SCBRIDGE_API FSCDerivedMesh
     bool bPlant = false;
     bool bVoxelizePlant = false;
     TSet<int32> CutLeafSlots; // Slots whose alpha test is already represented by the geometry.
+    TSet<int32> RigidLeafSlots;
+    int32 RigidLeafCount = 0;
+    bool bUnsafeLeafTurn = false;
     bool bHasGeometry = false;
     TMap<FString, FMatrix> Nodes; // glTF world matrices, before host conversion
     FMatrix RootMatrix = FMatrix::Identity;
