@@ -51,6 +51,8 @@ public:
     /** Outdoors: the sun's height above the horizon (0 to FSCOutdoors::NoonHeight) and its heading, clockwise from the ship's nose; degrees. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") float SunHeight = 35.f;
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") float SunHeading = 340.f;
+    UPROPERTY(Config) FString OutdoorsWeather = TEXT("clear");
+    UPROPERTY(Config) bool bLowCloudQuality = false;
     /** Look (2026-11-12): every ship light casts shadows (MegaLights ray-traced), not only the authored casters. Only
      *  while MegaLights is active: without it (no hardware ray tracing) each caster is a virtual shadow map, so only the
      *  authored casters cast (FSCLights::EveryLightCasts; holistic review REND-7). */

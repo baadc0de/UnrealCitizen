@@ -13,6 +13,7 @@ class ASCVehicle;
 class SEditableTextBox;
 class SSCViewerAnimation;
 class UWorld;
+enum class ESCSkyWeather : uint8;
 
 class SSCViewerPicker : public SCompoundWidget
 {
@@ -82,6 +83,8 @@ public:
     static TFunction<void()> RowClick(TFunction<void(const FString&, int32)> Pick, const FString& Id, int32 RowSession);
 
 private:
+    friend class FSCSunWeatherTest;
+    static TSharedRef<SWidget> MakeWeatherRow(TFunction<void(ESCSkyWeather)> Select);
     struct FList
     {
         TArray<FEntry> All, Shown;

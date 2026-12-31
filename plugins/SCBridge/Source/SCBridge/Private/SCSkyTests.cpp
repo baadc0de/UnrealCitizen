@@ -5,8 +5,10 @@
 #include "SCVehicle.h"
 #include "SCViewerSettings.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/PostProcessComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/VolumetricCloudComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
 #include "Engine/SkyLight.h"
@@ -14,6 +16,8 @@
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/AutomationTest.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialInstanceDynamic.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -36,6 +40,13 @@ struct FTestWorld
     }
     /** Suns, sky lights, airs. */
     FIntVector Skies() const { return {Count<ADirectionalLight>(), Count<ASkyLight>(), Count<ASkyAtmosphere>()}; }
+    int32 Clouds() const
+    {
+        int32 N = 0;
+        for (TActorIterator<AActor> It(World); It; ++It)
+            if (IsValid(*It)) N += It->K2_GetComponentsByClass(UVolumetricCloudComponent::StaticClass()).Num();
+        return N;
+    }
 };
 bool ReachesRooms(const ADirectionalLight& Sun)
 {
@@ -92,6 +103,7 @@ bool FSCSkyInstallTest::RunTest(const FString&)
         TestEqual(TEXT("the level's sun keeps its strength"), Sun->GetLightComponent()->Intensity, 5000.f);
         TestTrue(TEXT("and shines into rooms"), ReachesRooms(*Sun));
         Sky.Apply(FSCSkyState());
+        TestEqual(TEXT("a prepared sky gains no cloud layer"), Level.Clouds(), 0);
         TestFalse(TEXT("it turns"), Sun->GetActorRotation().Equals(Before, 1));
         Sky.Remove();
         TestEqual(TEXT("a level keeps its own"), Level.Skies(), One);
@@ -110,6 +122,68 @@ bool FSCSkyInstallTest::RunTest(const FString&)
         Sky.Remove();
         TestTrue(TEXT("without the sky the level's sun still shines into that room"), ReachesRooms(*Sun));
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkyCloudTest, "SCBridge.Sky.Clouds", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSkyCloudTest::RunTest(const FString&)
+{
+    FTestWorld Level;
+    FSCSky Sky;
+    FSCSkyState State;
+    Sky.Install(*Level.World);
+    if (!Sky.GetSun()) return false;
+    auto* Light = CastChecked<UDirectionalLightComponent>(Sky.GetSun()->GetLightComponent());
+    const bool bOldCloudShadows = Light->bCastCloudShadows;
+    const FLinearColor OldScatteredScale = Light->CloudScatteredLuminanceScale;
+    auto Count = [&] { return Level.Clouds(); };
+    TestEqual(TEXT("clear installs no renderable cloud"), Count(), 0);
+    State.Clouds.Weather = ESCSkyWeather::Broken;
+    State.Clouds.WindKm = FVector2D(1, 2);
+    Sky.Apply(State);
+    TestEqual(TEXT("cloudy weather installs one layer"), Count(), 1);
+    TestTrue(TEXT("clouds shadow the sun"), Light->bCastCloudShadows);
+    auto* Cloud = Sky.GetCloud();
+    if (!TestTrue(TEXT("the configured layer is registered"), Cloud && Cloud->IsRegistered())) return false;
+    auto* Material = Cloud ? Cast<UMaterialInstanceDynamic>(Cloud->GetMaterial()) : nullptr;
+    if (!TestNotNull(TEXT("layer has a weather material"), Material)) return false;
+    UTexture* Coverage = Material->K2_GetTextureParameterValue(TEXT("Coverage"));
+    TestNotNull(TEXT("the material gets coverage"), Coverage);
+    TestEqual(TEXT("the material gets wind"), Material->K2_GetVectorParameterValue(TEXT("WindKm")), FLinearColor(1, 2, 0, 0));
+    State.Clouds.Seed = 7;
+    Sky.Apply(State);
+    TestTrue(TEXT("the seed shifts the baked weather"),
+        Material->K2_GetVectorParameterValue(TEXT("WindKm")) != FLinearColor(1, 2, 0, 0));
+    TestTrue(TEXT("the seed reuses the baked map"), Coverage == Material->K2_GetTextureParameterValue(TEXT("Coverage")));
+    const float BrokenSkyBounce = Material->K2_GetScalarParameterValue(TEXT("SkyBounce"));
+    State.Clouds.Weather = ESCSkyWeather::Storm;
+    Sky.Apply(State);
+    TestTrue(TEXT("weather replaces coverage on the same layer"), Count() == 1 &&
+        Coverage != Material->K2_GetTextureParameterValue(TEXT("Coverage")));
+    TestTrue(TEXT("storm admits less sky light than broken cloud"), Material->K2_GetScalarParameterValue(TEXT("SkyBounce")) < BrokenSkyBounce);
+    const auto* Snap = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VolumetricCloud.ShadowMap.SnapLength"));
+    if (!TestNotNull(TEXT("the renderer's shadow snap setting"), Snap)) return false;
+    const FMaterialParameterInfo ReachParameter(TEXT("ShadowReachKm"));
+    float DefaultReach;
+    TestTrue(TEXT("the cloud material exposes its shadow reach"), Material->GetMaterial()->GetScalarParameterValue(ReachParameter, DefaultReach));
+    const float SafeReach = Light->CloudShadowExtent - Snap->GetFloat();
+    for (const ESCSkyWeather Weather : {ESCSkyWeather::Broken, ESCSkyWeather::Deck, ESCSkyWeather::Storm})
+    {
+        State.Clouds.Weather = Weather;
+        Sky.Apply(State);
+        const float Reach = Material->K2_GetScalarParameterValue(TEXT("ShadowReachKm"));
+        TestTrue(TEXT("cloud shadows still reach the ground near the camera"), Reach > 0);
+        TestTrue(TEXT("shadow density is zero at the smallest reach"), Reach <= SafeReach);
+    }
+    State.Clouds.Weather = ESCSkyWeather::Clear;
+    Sky.Apply(State);
+    TestEqual(TEXT("clear tears the renderable layer down"), Count(), 0);
+    TestEqual(TEXT("clear restores the sun's cloud shadow setting"), bool(Light->bCastCloudShadows), bOldCloudShadows);
+    TestEqual(TEXT("clear restores the sun's cloud scattering scale"), Light->CloudScatteredLuminanceScale, OldScatteredScale);
+    State.Clouds.Weather = ESCSkyWeather::Deck;
+    Sky.Apply(State);
+    Sky.Remove();
+    TestEqual(TEXT("remove takes the cloud layer along"), Count(), 0);
     return true;
 }
 
@@ -164,10 +238,23 @@ bool FSCOutdoorsTest::RunTest(const FString&)
         FSCOutdoors Place;
         Place.Enter(*Test.World, -5);
         TestEqual(TEXT("one of each"), Test.Skies(), FIntVector(1, 1, 1));
-        TestNotNull(TEXT("ground"), Place.GetGround());
+        AActor* Ground = Place.GetGround();
+        if (!TestNotNull(TEXT("ground"), Ground)) return false;
         FHitResult Hit;
         TestTrue(TEXT("the ground carries"), Test.World->LineTraceSingleByChannel(Hit, FVector(5000, 700, 300), FVector(5000, 700, -300), ECC_Pawn));
         TestEqual(TEXT("at the floor's height"), Hit.ImpactPoint.Z, -5.0, 0.01);
+        auto* Exposure = Ground->FindComponentByClass<UPostProcessComponent>();
+        if (!TestNotNull(TEXT("Outdoors owns the weather exposure"), Exposure)) return false;
+        Place.SetWeather(ESCSkyWeather::Storm, false);
+        Place.UpdateView(FVector::ZeroVector);
+        TestTrue(TEXT("storm preserves darker tones"), Exposure->bEnabled && Exposure->Settings.AutoExposureBias < USCViewerSettings::Get()->ExposureBias);
+        const float GroundWeight = Exposure->BlendWeight;
+        Place.UpdateView(FVector(0, 0, 320000));
+        TestTrue(TEXT("the bias fades through the cover"), Exposure->BlendWeight > 0 && Exposure->BlendWeight < GroundWeight);
+        Place.UpdateView(FVector(0, 0, 700000));
+        TestEqual(TEXT("above the layer the bias is gone"), Exposure->BlendWeight, 0.f);
+        Place.SetWeather(ESCSkyWeather::Clear, false);
+        TestFalse(TEXT("clear uses the viewer's exposure"), Exposure->bEnabled);
     }
     TestEqual(TEXT("leaving takes all of it along"), Test.Count<AActor>(), Before);
 

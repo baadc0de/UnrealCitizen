@@ -24,6 +24,7 @@ class FSCPackageSource;
 class FSCTarPackageSource;
 class FSCViewerAutomation;
 class FSCOutdoors;
+enum class ESCSkyWeather : uint8;
 
 UENUM(BlueprintType)
 enum class ESCCameraMode : uint8
@@ -219,6 +220,7 @@ public:
     /** The sun of the place Outdoors (USCViewerSettings::SunHeight and SunHeading): set now when the ship stands there, else when it comes
      *  there. bSave writes the settings; a slider that is being dragged does not. */
     void SetSun(float Height, float Heading, bool bSave);
+    void SetWeather(ESCSkyWeather Weather, bool bLow, bool bSave, TOptional<double> CloudTime = {});
     bool IsOutdoors() const { return Outdoors.IsValid(); }
     bool IsSpace() const { return bSpace; }
     /** The space sun's illuminance (lux; viewer choice, `sc.Space.Sun`, a scenario's `sun_lux`). */

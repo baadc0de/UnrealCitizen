@@ -2,6 +2,7 @@
 #include "SCOutdoors.h"
 #include "SCViewerSettings.h"
 #include "Components/BoxComponent.h"
+#include "Components/PostProcessComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -17,6 +18,8 @@ namespace
 // depth is too coarse at the ship's gear. The last one ends beyond the horizon of the air's round body for a camera up to 7 km high.
 struct FSquare { double SizeM, BelowCm; };
 constexpr FSquare Squares[] = {{400, 0}, {4000, 3}, {40000, 15}, {300000, 80}};
+constexpr const TCHAR* Weathers[] = {TEXT("clear"), TEXT("broken"), TEXT("deck"), TEXT("storm")};
+constexpr float WeatherExposureBias[] = {0, 0, -0.65f, -1.65f};
 }
 
 bool FSCOutdoors::IsListed()
@@ -34,6 +37,18 @@ FString FSCOutdoors::Restorable(const FString& Saved, bool bListed)
 FVector FSCOutdoors::ToSun(float Height, float Heading)
 {
     return FRotator(Height, Heading, 0).Vector();
+}
+
+const TCHAR* FSCOutdoors::WeatherId(ESCSkyWeather Weather)
+{
+    return Weathers[uint8(Weather)];
+}
+
+TOptional<ESCSkyWeather> FSCOutdoors::ParseWeather(const FString& Name)
+{
+    for (uint8 I = 0; I < UE_ARRAY_COUNT(Weathers); ++I)
+        if (Name.Equals(Weathers[I], ESearchCase::IgnoreCase)) return ESCSkyWeather(I);
+    return {};
 }
 
 void FSCOutdoors::Enter(UWorld& World, double FloorZ)
@@ -62,6 +77,12 @@ void FSCOutdoors::Enter(UWorld& World, double FloorZ)
     Solid->SetCollisionProfileName(TEXT("BlockAll"));
     Solid->SetCanEverAffectNavigation(false);
     Add(Solid, FVector(0, 0, FloorZ - Depth / 2));
+    auto* Exposure = NewObject<UPostProcessComponent>(Actor, TEXT("WeatherExposure"), RF_Transient);
+    Exposure->bUnbound = true;
+    Exposure->bEnabled = false;
+    Exposure->Priority = 100;
+    Exposure->Settings.bOverride_AutoExposureBias = true;
+    Add(Exposure, FVector(0, 0, FloorZ));
     UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")); // one metre
     UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_Outdoors.M_SC_Outdoors"));
     for (const FSquare& S : Squares)
@@ -85,9 +106,32 @@ void FSCOutdoors::Enter(UWorld& World, double FloorZ)
 
 void FSCOutdoors::SetSun(float Height, float Heading)
 {
-    FSCSkyState State;
-    State.ToSun = ToSun(Height, Heading);
-    Sky.Apply(State);
+    SkyState.ToSun = ToSun(Height, Heading);
+    Sky.Apply(SkyState);
+}
+
+void FSCOutdoors::SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double> CloudTime)
+{
+    SkyState.Clouds.Weather = Weather;
+    SkyState.Clouds.bLow = bLow;
+    SkyState.Clouds.bDrift = !CloudTime.IsSet();
+    SkyState.Clouds.WindKm = CloudTime.Get(0) * FVector2D(0.014, 0.005);
+    Sky.Apply(SkyState);
+    if (AActor* Actor = Ground.Get())
+        if (auto* Exposure = Actor->FindComponentByClass<UPostProcessComponent>())
+            Exposure->bEnabled = WeatherExposureBias[uint8(Weather)] != 0;
+}
+
+void FSCOutdoors::UpdateView(const FVector& Position)
+{
+    const float Bias = WeatherExposureBias[uint8(SkyState.Clouds.Weather)];
+    if (Bias == 0) return;
+    if (AActor* Actor = Ground.Get())
+        if (auto* Exposure = Actor->FindComponentByClass<UPostProcessComponent>())
+        {
+            Exposure->Settings.AutoExposureBias = USCViewerSettings::Get()->ExposureBias + Bias;
+            Exposure->BlendWeight = Sky.CoverAbove(Position);
+        }
 }
 
 void FSCOutdoors::Leave()
@@ -95,4 +139,5 @@ void FSCOutdoors::Leave()
     if (AActor* Actor = Ground.Get(); Actor && Actor->GetWorld() && !Actor->GetWorld()->bIsTearingDown) Actor->Destroy();
     Ground.Reset();
     Sky.Remove();
+    SkyState = {};
 }
