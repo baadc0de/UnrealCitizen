@@ -12,6 +12,7 @@
 #include "SCRpcExtension.h"
 #include "SCViewerShell.h"
 #include "SCRpcRender.h"
+#include "SCRpcPose.h"
 #include "SocketSubsystem.h"
 #include "Sockets.h"
 #include "SCViewerSettings.h"
@@ -24,6 +25,11 @@
 #include "SCLook.h"
 #include "RenderUtils.h"
 #include "Camera/CameraComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Engine/StaticMesh.h"
+#include "GameFramework/WorldSettings.h"
 #include "AssetCompilingManager.h"
 #include "ContentStreaming.h"
 #include "ShaderCompiler.h"
@@ -806,11 +812,16 @@ private:
             Respond(Done, Ok());
         });
         Bind(TEXT("/camera"), [this](auto& B, auto& Done) { Camera(B, Done); });
+        Bind(TEXT("/pose"), [this](auto& B, auto& Done) { Respond(Done, ApplyPose(B)); });
+        const bool bAnchorMeasure = FParse::Param(FCommandLine::Get(), TEXT("SCAnchorMeasure"));
+        if (bAnchorMeasure)
+            Bind(TEXT("/measure/card"), [this](auto& B, auto& Done) { Respond(Done, MeasureCard(B)); });
         Bind(TEXT("/screenshot"), [this](auto& B, auto& Done) { Screenshot(B, Done); });
-        Bind(TEXT("/render"), [this](auto& B, auto& Done) {
+        Bind(TEXT("/render"), [this, bAnchorMeasure](auto& B, auto& Done) {
             if (Str(B, TEXT("action")) == TEXT("status")) return Respond(Done, Renderer.Describe());
             FString Why;
-            if (!Renderer.Start(World(), B, [this](const auto& Body) { return ApplyCamera(Body); }, Why)) return Respond(Done, Error(Why));
+            if (!Renderer.Start(World(), B, [this, bAnchorMeasure](const auto& Body) { return ApplyCamera(Body, bAnchorMeasure); }, Why))
+                return Respond(Done, Error(Why));
             Defer(TEXT("/render"), Num(B, TEXT("timeout_s"), 3600), true, Done, [this](bool bTimeout) -> TSharedPtr<FJsonObject> {
                 if (bTimeout) Renderer.Stop(TEXT("render timed out"));
                 return Renderer.IsBusy() ? nullptr : TSharedPtr<FJsonObject>(Renderer.Describe());
@@ -1053,7 +1064,7 @@ private:
         });
     }
 
-    FObj ApplyCamera(const TSharedPtr<FJsonObject>& B)
+    FObj ApplyCamera(const TSharedPtr<FJsonObject>& B, bool bFullRotation = false)
     {
         USCViewerSubsystem* V = Viewer();
         if (!V) return Error(TEXT("no viewer"));
@@ -1089,6 +1100,7 @@ private:
                 FVector Rot(0, 0, 0);
                 const FRotator R = bLook ? (LookAt - At).Rotation() : Vec(B, TEXT("rot"), Rot, 1) ? FRotator(Rot.X, Rot.Y, Rot.Z) : Pawn->Camera->GetComponentRotation();
                 Pawn->SetView(At, R);
+                if (bFullRotation && V->GetCameraMode() == ESCCameraMode::Fly) Pawn->SetActorRotation(R);
             }
         }
         FObj O = Ok();
@@ -1099,6 +1111,110 @@ private:
     void Camera(const TSharedPtr<FJsonObject>& B, const FHttpResultCallback& Done)
     {
         Respond(Done, ApplyCamera(B));
+    }
+
+    bool PrepareAnchorScene(USCViewerSubsystem& V)
+    {
+        UWorld* W = V.GetWorld();
+        if (!W || W->OriginLocation != FIntVector::ZeroValue) return false;
+        auto* Settings = W->GetWorldSettings();
+        Settings->bEnableWorldBoundsChecks = false;
+        Settings->bEnableWorldOriginRebasing = false;
+        if (!V.IsSpace())
+        {
+            V.SetSpaceSunLux(0);
+            V.SetSpace(true);
+        }
+        return true;
+    }
+
+    FObj ApplyPose(const TSharedPtr<FJsonObject>& B)
+    {
+        auto* V = Viewer();
+        if (!V) return Error(TEXT("no viewer"));
+        if (FParse::Param(FCommandLine::Get(), TEXT("SCAnchorMeasure")) && !PrepareAnchorScene(*V))
+            return Error(TEXT("anchor test needs world origin zero"));
+        if (!B->HasField(TEXT("ship")) && !B->HasField(TEXT("camera"))) return Error(TEXT("supply ship or camera"));
+        const TSharedPtr<FJsonObject>* Object;
+        FTransform ShipPose, CameraPose;
+        auto* Ship = B->HasField(TEXT("ship")) ? V->GetVehicle() : nullptr;
+        if (B->HasField(TEXT("ship")) && (!Ship || !B->TryGetObjectField(TEXT("ship"), Object) || !SCRpcPose::Read(*Object, ShipPose)))
+            return Error(TEXT("ship needs the primary vehicle and a pose with at and rot"));
+        const bool bCamera = B->HasField(TEXT("camera"));
+        double Fov = 0;
+        if (bCamera)
+        {
+            if (!B->TryGetObjectField(TEXT("camera"), Object) || !SCRpcPose::Read(*Object, CameraPose))
+                return Error(TEXT("camera needs a pose with at and rot"));
+            if (Flag(*Object, TEXT("relative_to_ship"), false))
+            {
+                if (!Ship) return Error(TEXT("relative camera needs a ship pose in the same request"));
+                CameraPose = CameraPose * ShipPose;
+                if (CameraPose.ContainsNaN()) return Error(TEXT("relative camera pose is outside the numeric range"));
+            }
+            if ((*Object)->HasField(TEXT("fov")) && (!(*Object)->TryGetNumberField(TEXT("fov"), Fov) || !(Fov > 0 && Fov < 180)))
+                return Error(TEXT("camera fov must be between zero and 180 degrees"));
+            if (!V->SetCameraMode(ESCCameraMode::Fly) || !V->GetViewerPawn()) return Error(TEXT("fly camera unavailable"));
+        }
+        FObj Out = Ok();
+        if (Ship)
+        {
+            Ship->SetActorLocationAndRotation(ShipPose.GetLocation(), ShipPose.GetRotation(), false, nullptr, ETeleportType::TeleportPhysics);
+            Out->SetObjectField(TEXT("ship"), SCRpcPose::Write(Ship->GetActorTransform()));
+        }
+        if (bCamera)
+        {
+            auto* Pawn = V->GetViewerPawn();
+            Pawn->SetView(CameraPose.GetLocation(), CameraPose.Rotator());
+            Pawn->SetActorRotation(CameraPose.GetRotation());
+            if (Fov > 0) Pawn->Camera->SetFieldOfView(float(Fov));
+            Out->SetObjectField(TEXT("camera"), SCRpcPose::Write(Pawn->Camera->GetComponentTransform()));
+        }
+        return Out;
+    }
+
+    TWeakObjectPtr<AActor> AnchorCard;
+
+    FObj MeasureCard(const TSharedPtr<FJsonObject>& B)
+    {
+        FTransform Pose;
+        auto* V = Viewer();
+        auto* World = V ? V->GetWorld() : nullptr;
+        if (!World || !SCRpcPose::Read(B, Pose)) return Error(TEXT("card needs a world, at and rot"));
+        if (!PrepareAnchorScene(*V)) return Error(TEXT("anchor test needs world origin zero"));
+        if (!AnchorCard.IsValid())
+        {
+            auto* Box = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+            auto* Material = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+            auto* Card = Box && Material ? World->SpawnActor<AActor>() : nullptr;
+            if (!Card) return Error(TEXT("cannot create the checker card"));
+            auto* Root = NewObject<USceneComponent>(Card);
+            Card->SetRootComponent(Root);
+            Root->RegisterComponent();
+            Card->SetActorTransform(Pose);
+            auto* Light = NewObject<UDirectionalLightComponent>(Card);
+            Light->SetupAttachment(Root);
+            Light->SetIntensity(8.f);
+            Light->RegisterComponent();
+            for (int32 Shade = 0; Shade < 2; ++Shade)
+            {
+                auto* Squares = NewObject<UInstancedStaticMeshComponent>(Card);
+                Squares->SetupAttachment(Root);
+                Squares->SetStaticMesh(Box);
+                Squares->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                auto* Tint = UMaterialInstanceDynamic::Create(Material, Squares);
+                Tint->SetVectorParameterValue(TEXT("Color"), Shade ? FLinearColor::White : FLinearColor(0.015f, 0.015f, 0.015f));
+                Squares->SetMaterial(0, Tint);
+                Squares->RegisterComponent();
+                for (int32 Y = 0; Y < 8; ++Y)
+                    for (int32 Z = 0; Z < 8; ++Z)
+                        if ((Y + Z) % 2 == Shade)
+                            Squares->AddInstance(FTransform(FQuat::Identity, FVector(0, 5 * (Y - 3.5), 5 * (Z - 3.5)), FVector(0.002, 0.05, 0.05)));
+            }
+            AnchorCard = Card;
+        }
+        AnchorCard->SetActorTransform(Pose);
+        return Ok();
     }
 
     // Dynamic resolution (Basic lighting, SCLook::ApplyBasicLighting) is held at full resolution while a screenshot or a
