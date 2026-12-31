@@ -170,6 +170,7 @@ struct FAtlas
         }
     };
     FRegions Outline, Reference;
+    TArray<FRegions> Partitions;
 
     static FPolygon2d Reduced(const FPolygon2d& Loop, double Error)
     {
@@ -187,7 +188,10 @@ struct FAtlas
         return Simplified;
     }
 
-    FAtlas(const FSCCoverage& Cover, const FSCCoverage* Coarser, FIntPoint Tiles, uint8 Limit, double Error)
+    FAtlas() = default;
+
+    FAtlas(const FSCCoverage& Cover, const FSCCoverage* Coarser, FIntPoint Tiles, uint8 Limit, double Error,
+        bool bKeepSmallHoles = false)
     {
         TArray<FPolygon2d> Loops = Trace(Cover, Tiles, FVector2d(1, 1), Limit, Error);
         double Simplify = Error;
@@ -215,7 +219,7 @@ struct FAtlas
             }
         for (int32 I = 0; I < Loops.Num(); ++I)
         {
-            if (!Loops[I].IsClockwise() || FMath::Abs(Loops[I].SignedArea()) <= 9.0) continue;
+            if (!Loops[I].IsClockwise() || (!bKeepSmallHoles && FMath::Abs(Loops[I].SignedArea()) <= 9.0)) continue;
             double Smallest = TNumericLimits<double>::Max();
             for (int32 J = 0; J < OuterIndices.Num(); ++J)
             {
@@ -294,6 +298,7 @@ struct FPatch
 {
     TArray<FVector2d> Points;
     TArray<FIndex3i> Triangles;
+    TArray<int32> Labels;
     bool bKeep = false;
 };
 
@@ -312,6 +317,42 @@ bool Clip(const FUVTriangle& Shape, const FAtlas& Atlas, FPatch& Patch)
         Pieces.Reset();
         return Nearby.IsEmpty() || PolygonsIntersection(Nearby, MakeArrayView(&Triangle, 1), Pieces);
     };
+    auto Emit = [&](int32 Label) {
+        for (const FGeneralPolygon2d& Piece : Pieces)
+        {
+            if (Piece.SignedArea() <= UE_DOUBLE_SMALL_NUMBER) continue;
+            TArray<FIndex3i> Triangles;
+            TArray<FVector2d> Points;
+            if (Piece.GetHoles().IsEmpty())
+            {
+                Points = Piece.GetOuter().GetVertices();
+                PolygonTriangulation::TriangulateSimplePolygon(Points, Triangles);
+            }
+            else
+            {
+                FDelaunay2 Delaunay;
+                if (!Delaunay.Triangulate(Piece, &Triangles, &Points)) return false;
+            }
+            const int32 Base = Patch.Points.Num();
+            for (auto T : Triangles)
+            {
+                const double Area = FVector2d::CrossProduct(Points[T.B] - Points[T.A], Points[T.C] - Points[T.A]);
+                if (FMath::Abs(Area) <= UE_DOUBLE_SMALL_NUMBER) continue;
+                if (Area * Shape.SignedArea2() < 0) Swap(T.B, T.C);
+                Patch.Triangles.Emplace(Base + T.A, Base + T.B, Base + T.C);
+                if (Label != INDEX_NONE) Patch.Labels.Add(Label);
+            }
+            Patch.Points.Append(MoveTemp(Points));
+        }
+        return true;
+    };
+    if (!Atlas.Partitions.IsEmpty())
+    {
+        for (int32 Label = 0; Label < Atlas.Partitions.Num(); ++Label)
+            if (!Intersect(Atlas.Partitions[Label]) || !Emit(Label)) return false;
+        return true;
+    }
+
     auto Entire = [&] {
         return Pieces.Num() == 1 && Pieces[0].GetHoles().IsEmpty() && Pieces[0].GetOuter().VertexCount() == 3 &&
             FMath::IsNearlyEqual(Pieces[0].SignedArea(), Triangle.SignedArea(), Triangle.SignedArea() * 1e-8);
@@ -332,32 +373,7 @@ bool Clip(const FUVTriangle& Shape, const FAtlas& Atlas, FPatch& Patch)
         return true;
     }
 
-    for (const FGeneralPolygon2d& Piece : Pieces)
-    {
-        if (Piece.SignedArea() <= UE_DOUBLE_SMALL_NUMBER) continue;
-        TArray<FIndex3i> Triangles;
-        TArray<FVector2d> Points;
-        if (Piece.GetHoles().IsEmpty())
-        {
-            Points = Piece.GetOuter().GetVertices();
-            PolygonTriangulation::TriangulateSimplePolygon(Points, Triangles);
-        }
-        else
-        {
-            FDelaunay2 Delaunay;
-            if (!Delaunay.Triangulate(Piece, &Triangles, &Points)) return false;
-        }
-        const int32 Base = Patch.Points.Num();
-        for (auto T : Triangles)
-        {
-            const double Area = FVector2d::CrossProduct(Points[T.B] - Points[T.A], Points[T.C] - Points[T.A]);
-            if (FMath::Abs(Area) <= UE_DOUBLE_SMALL_NUMBER) continue;
-            if (Area * Shape.SignedArea2() < 0) Swap(T.B, T.C);
-            Patch.Triangles.Emplace(Base + T.A, Base + T.B, Base + T.C);
-        }
-        Patch.Points.Append(MoveTemp(Points));
-    }
-    return true;
+    return Emit(INDEX_NONE);
 }
 
 struct FFace
@@ -373,12 +389,17 @@ struct FEdgePoint
 {
     FVertexID Low, High;
     int32 Along;
+    int32 Label = INDEX_NONE;
     bool operator==(const FEdgePoint&) const = default;
-    friend uint32 GetTypeHash(const FEdgePoint& P) { return HashCombine(GetTypeHash(P.Low), HashCombine(GetTypeHash(P.High), GetTypeHash(P.Along))); }
+    friend uint32 GetTypeHash(const FEdgePoint& P)
+    {
+        return HashCombine(GetTypeHash(P.Label), HashCombine(GetTypeHash(P.Low), HashCombine(GetTypeHash(P.High), GetTypeHash(P.Along))));
+    }
 };
 
 int32 CutSlot(FMeshDescription& Mesh, int32 Slot, const FSCCoverage& Coverage, uint8 Limit, double Error,
-    TFunctionRef<TSharedPtr<const FAtlas>(FIntPoint)> MakeAtlas, TMap<FTriangleID, int32>* TriangleNodes)
+    TFunctionRef<TSharedPtr<const FAtlas>(FIntPoint)> MakeAtlas, TMap<FTriangleID, int32>* TriangleNodes,
+    TMap<FTriangleID, int32>* TriangleLabels = nullptr)
 {
     const FPolygonGroupID Group(Slot);
     if (!Mesh.IsPolygonGroupValid(Group) || Coverage.Width <= 0 || Coverage.Height <= 0 ||
@@ -393,7 +414,7 @@ int32 CutSlot(FMeshDescription& Mesh, int32 Slot, const FSCCoverage& Coverage, u
     const int32 OriginalCount = SourceTriangles.Num();
     if (!OriginalCount || Limit == 0) return OriginalCount;
     const bool bOpaque = !Coverage.Alpha.ContainsByPredicate([&](uint8 A) { return A < Limit; });
-    if (bOpaque) return OriginalCount;
+    if (bOpaque && !TriangleLabels) return OriginalCount;
     const bool bEmpty = !Coverage.Alpha.ContainsByPredicate([&](uint8 A) { return A >= Limit; });
     const FVector2d Dimensions(Coverage.Width, Coverage.Height);
 
@@ -445,7 +466,7 @@ int32 CutSlot(FMeshDescription& Mesh, int32 Slot, const FSCCoverage& Coverage, u
                 const double V = FMath::Max3(Shape.UV[0].Y, Shape.UV[1].Y, Shape.UV[2].Y) / Dimensions.Y;
                 // Bound the raster for tiled UVs. Keep the masked material for a larger repeat domain.
                 if (U > 2 || V > 2) return INDEX_NONE;
-                if (const TOptional<bool> Uniform = UniformCoverage(Coverage, Shape, Limit); Uniform.IsSet())
+                if (const TOptional<bool> Uniform = TriangleLabels ? TOptional<bool>{} : UniformCoverage(Coverage, Shape, Limit); Uniform.IsSet())
                     Patch.bKeep = Uniform.GetValue();
                 else
                 {
@@ -489,7 +510,7 @@ int32 CutSlot(FMeshDescription& Mesh, int32 Slot, const FSCCoverage& Coverage, u
                                       Mesh.GetVertexInstanceVertex(Face.Corners[2])};
         TArray<FVertexInstanceID> Instances;
         Instances.Init(FVertexInstanceID(INDEX_NONE), Patch.Points.Num());
-        auto Instance = [&](int32 Index) {
+        auto Instance = [&](int32 Index, int32 Label) {
             FVertexInstanceID& New = Instances[Index];
             if (New.GetValue() != INDEX_NONE) return New;
 
@@ -502,6 +523,18 @@ int32 CutSlot(FMeshDescription& Mesh, int32 Slot, const FSCCoverage& Coverage, u
                 if (Weights[I] >= 1.0 - 1e-8)
                 {
                     Vertex = Vertices[I];
+                    if (Label != INDEX_NONE)
+                    {
+                        const FEdgePoint Key{Vertex, Vertex, 0, Label};
+                        if (const auto* Shared = EdgeVertices.Find(Key)) Vertex = *Shared;
+                        else
+                        {
+                            const FVector3f Position = Positions[Vertex];
+                            Vertex = Mesh.CreateVertex();
+                            Positions[Vertex] = Position;
+                            EdgeVertices.Add(Key, Vertex);
+                        }
+                    }
                     Weights = FVector3d::ZeroVector;
                     Weights[I] = 1.0;
                     break;
@@ -512,13 +545,14 @@ int32 CutSlot(FMeshDescription& Mesh, int32 Slot, const FSCCoverage& Coverage, u
                 if (Vertices[L].GetValue() > Vertices[H].GetValue()) Swap(L, H);
                 constexpr int32 Steps = 10'000'000;
                 const int32 T = FMath::Clamp(FMath::RoundToInt(Weights[H] * Steps), 0, Steps);
-                FVertexID* Shared = EdgeVertices.Find({Vertices[L], Vertices[H], T});
+                const FEdgePoint Key{Vertices[L], Vertices[H], T, Label};
+                FVertexID* Shared = EdgeVertices.Find(Key);
                 if (Shared) Vertex = *Shared;
                 else
                 {
                     Vertex = Mesh.CreateVertex();
                     Positions[Vertex] = FVector3f(FMath::Lerp(FVector3d(Positions[Vertices[L]]), FVector3d(Positions[Vertices[H]]), double(T) / Steps));
-                    EdgeVertices.Add({Vertices[L], Vertices[H], T}, Vertex);
+                    EdgeVertices.Add(Key, Vertex);
                 }
                 break;
             }
@@ -538,14 +572,17 @@ int32 CutSlot(FMeshDescription& Mesh, int32 Slot, const FSCCoverage& Coverage, u
                 UVs.Set(New, Channel, UVs.Get(I, Channel) * W.X + UVs.Get(J, Channel) * W.Y + UVs.Get(K, Channel) * W.Z);
             return New;
         };
-        for (auto T : Patch.Triangles)
+        for (int32 Index = 0; Index < Patch.Triangles.Num(); ++Index)
         {
+            auto T = Patch.Triangles[Index];
+            const int32 Label = TriangleLabels ? Patch.Labels[Index] : INDEX_NONE;
             if (Face.bReverse) Swap(T.B, T.C);
-            const FVertexInstanceID New[] = {Instance(T.A), Instance(T.B), Instance(T.C)};
+            const FVertexInstanceID New[] = {Instance(T.A, Label), Instance(T.B, Label), Instance(T.C, Label)};
             const auto VA = Mesh.GetVertexInstanceVertex(New[0]), VB = Mesh.GetVertexInstanceVertex(New[1]), VC = Mesh.GetVertexInstanceVertex(New[2]);
             if (VA == VB || VB == VC || VC == VA) continue;
             const FTriangleID Added = Mesh.CreateTriangle(Group, New);
             if (TriangleNodes) TriangleNodes->Add(Added, TriangleNodes->FindRef(Face.Triangle));
+            if (TriangleLabels) TriangleLabels->Add(Added, Label);
             ++Count;
         }
         // A numerically collapsed patch can leave unused vertex instances.
@@ -618,4 +655,32 @@ int32 SCLeafOutline::Cut(FMeshDescription& Mesh, int32 Slot, const FSCCoverage& 
         return MakeShared<FAtlas>(Coverage, Coarser, Tiles, Limit, Error);
     };
     return CutSlot(Mesh, Slot, Coverage, Limit, Error, MakeAtlas, &TriangleNodes);
+}
+
+int32 SCLeafOutline::CutPartitioned(FMeshDescription& Mesh, int32 Slot, const FSCCoverage& Coverage, uint8 Limit, float Error,
+    TConstArrayView<int32> Labels, TMap<FTriangleID, int32>& TriangleNodes, TMap<FTriangleID, int32>& TriangleLabels)
+{
+    TArray<TArray<int32>> Pixels;
+    Pixels.AddDefaulted();
+    for (int32 I = 0; I < Labels.Num(); ++I)
+    {
+        if (Coverage.Alpha[I] == 0) continue;
+        const int32 Label = Labels[I];
+        if (Label >= Pixels.Num()) Pixels.SetNum(Label + 1);
+        Pixels[Label].Add(I);
+    }
+    auto MakeAtlas = [&](FIntPoint Tiles) -> TSharedPtr<const FAtlas> {
+        auto Atlas = MakeShared<FAtlas>();
+        FSCCoverage Layer{Coverage.Width, Coverage.Height, {}};
+        Layer.Alpha.Init(0, Labels.Num());
+        for (const auto& Region : Pixels)
+        {
+            for (int32 I : Region) Layer.Alpha[I] = Coverage.Alpha[I];
+            FAtlas Part(Layer, nullptr, Tiles, Limit, Error, true);
+            Atlas->Partitions.Add(MoveTemp(Part.Outline));
+            for (int32 I : Region) Layer.Alpha[I] = 0;
+        }
+        return Atlas;
+    };
+    return CutSlot(Mesh, Slot, Coverage, Limit, Error, MakeAtlas, &TriangleNodes, &TriangleLabels);
 }
