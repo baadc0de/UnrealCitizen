@@ -93,6 +93,7 @@ public:
 
     /** Lookup a registered component by opaque ComponentHandle (for GetDrawnTiles / 1 cm gate). */
     const UStaticMeshComponent* FindComponent(uint64 ComponentHandle) const;
+    bool HasSeaInView(const FTransform& Camera, double HorizontalFov, double Aspect) const;
     /** True when Comp has a standing scene proxy, or when no proxy is expected (no rendering, hidden actor/component). */
     static bool IsComponentProxyReady(const UPrimitiveComponent* Comp, bool bNoRendering);
 
@@ -147,6 +148,7 @@ private:
     uint64 NextHandle = 1;
     TMap<uint64, FMeshRecord> Meshes;
     TMap<uint64, TWeakObjectPtr<UStaticMeshComponent>> Components;
+    TSet<uint64> SeaComponents;
 
     // Test hooks and counters
     TFunction<bool(const FSCPlanetNode&)> TileFailFilterForTest;

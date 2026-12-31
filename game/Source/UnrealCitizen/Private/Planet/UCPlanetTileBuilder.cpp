@@ -535,17 +535,17 @@ uint64 FUCPlanetTileBuilder::RegisterTileComponent(const FSCPlanetNode& Node, ui
                           Rec->Mesh->GetRenderData()->LODResources[0].Sections[0].MaterialIndex != 0;
     Comp->SetEvaluateWorldPositionOffset(WpoTier > 0);
     Comp->SetCustomPrimitiveDataFloat(3, float(WpoTier));
-    if (WpoTier > 0 && bHasSea)
+    if (bPureSea)
     {
-        // Avoid stale static VSM pages on WPO-displaced sea tiles, and skip BLAS on pure-ocean WPO tiles.
-        Comp->ShadowCacheInvalidationBehavior = EShadowCacheInvalidationBehavior::Auto;
-        if (bPureSea) Comp->SetVisibleInRayTracing(false);
+        Comp->SetCastShadow(false);
+        Comp->SetVisibleInRayTracing(false);
     }
     Comp->RegisterComponent();
     if (OutMs) *OutMs = (FPlatformTime::Seconds() - StartS) * 1000.0;
 
     const uint64 CompHandle = NextHandle++;
     Components.Add(CompHandle, Comp);
+    if (bHasSea) SeaComponents.Add(CompHandle);
     return CompHandle;
 }
 
@@ -568,6 +568,7 @@ bool FUCPlanetTileBuilder::HasSceneProxy(uint64 ComponentHandle) const
 void FUCPlanetTileBuilder::DestroyTileComponent(uint64 ComponentHandle, double* OutMs)
 {
     if (OutMs) *OutMs = 0.0;
+    SeaComponents.Remove(ComponentHandle);
     TWeakObjectPtr<UStaticMeshComponent> WeakComp;
     if (Components.RemoveAndCopyValue(ComponentHandle, WeakComp) && WeakComp.IsValid())
     {
@@ -575,6 +576,26 @@ void FUCPlanetTileBuilder::DestroyTileComponent(uint64 ComponentHandle, double* 
         WeakComp->DestroyComponent();
         if (OutMs) *OutMs = (FPlatformTime::Seconds() - StartS) * 1000.0;
     }
+}
+
+bool FUCPlanetTileBuilder::HasSeaInView(const FTransform& Camera, double HorizontalFov, double Aspect) const
+{
+    const double TanX = FMath::Tan(FMath::DegreesToRadians(HorizontalFov * 0.5));
+    const double TanY = TanX / FMath::Max(0.5, Aspect);
+    const double RadiusFactorX = FMath::Sqrt(1.0 + TanX * TanX);
+    const double RadiusFactorY = FMath::Sqrt(1.0 + TanY * TanY);
+    for (uint64 Handle : SeaComponents)
+    {
+        const UStaticMeshComponent* Comp = FindComponent(Handle);
+        if (!Comp || !Comp->ShouldRender()) continue;
+        const FVector Centre = Camera.InverseTransformPositionNoScale(Comp->Bounds.Origin);
+        const double Radius = Comp->Bounds.SphereRadius + UCPlanetSea::MaxWpoDisplacementCm;
+        if (Centre.X + Radius <= 0.0) continue;
+        if (FMath::Abs(Centre.Y) > Centre.X * TanX + Radius * RadiusFactorX) continue;
+        if (FMath::Abs(Centre.Z) > Centre.X * TanY + Radius * RadiusFactorY) continue;
+        if (Centre.SizeSquared() <= FMath::Square(Radius + 280000.0)) return true;
+    }
+    return false;
 }
 
 void FUCPlanetTileBuilder::ReleaseMesh(uint64 MeshHandle, ESCPlanetTileForm Form, double* OutMs)

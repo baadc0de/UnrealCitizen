@@ -1,0 +1,265 @@
+#include "/Engine/Public/Platform.ush"
+
+static const float Tau = 6.283185307179586;
+static const uint GridSize = 256;
+static const uint Mask = GridSize - 1;
+static const uint Period = 61440;
+static const float Gravity = 9.80665;
+static const float PatchLength[] = {503.0, 61.0, 8.0};
+static const float BandEdge[] = {0.0, 0.42, 1.9, 88.0};
+static const float Chop[] = {3.15, 2.8, 0.8};
+
+float4 Spectrum; // Peak omega, log gamma, JONSWAP normalization, short-wave tail normalization.
+uint2 BodySeed;
+uint LoopTick;
+float4 Twiddles[128];
+RWTexture2DArray<float4> RowsA;
+RWTexture2DArray<float2> RowsB;
+Texture2DArray<float4> InputRowsA;
+Texture2DArray<float2> InputRowsB;
+RWTexture2DArray<float4> Displacement;
+RWTexture2DArray<float2> Slopes;
+
+uint MixBits(uint value)
+{
+    value = (value ^ (value >> 16)) * 0x7feb352du;
+    value = (value ^ (value >> 15)) * 0x846ca68bu;
+    return value ^ (value >> 16);
+}
+
+float2 ComplexMultiply(float2 a, float2 b)
+{
+    return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+float2 TimesI(float2 z)
+{
+    return float2(-z.y, z.x);
+}
+
+int SignedBin(uint bin)
+{
+    return int(bin ^ (GridSize / 2)) - int(GridSize / 2);
+}
+
+// Tessendorf's travelling Fourier modes with a fixed magnitude and a seeded random phase.
+void Evolve(uint3 texel, out float4 a, out float2 b)
+{
+    a = 0;
+    b = 0;
+    int2 bins = int2(SignedBin(texel.x), SignedBin(texel.y));
+    if (bins.x == 0 || abs(bins.x) == GridSize / 2 || abs(bins.y) == GridSize / 2 || Spectrum.z <= 0.0)
+        return;
+    uint cascade = texel.z;
+    float stepK = Tau / PatchLength[cascade];
+    float k = stepK * length(float2(bins));
+    if (k < BandEdge[cascade] || k >= BandEdge[cascade + 1])
+        return;
+
+    float2 direction = bins * (stepK / k);
+    float cosSquared = direction.x * direction.x;
+    float broad = (4.0 / Tau) * cosSquared;
+    float directional = lerp((16.0 / (3.0 * Tau)) * cosSquared * cosSquared, broad, smoothstep(0.3, 5.0, k));
+    float omega = sqrt(Gravity * k);
+    float r = Spectrum.x / omega;
+    float r2 = r * r;
+    float delta = (omega - Spectrum.x) / (Spectrum.x * (omega <= Spectrum.x ? 0.07 : 0.09));
+    float density = Spectrum.z * exp(-1.25 * r2 * r2 + Spectrum.y * exp(-0.5 * delta * delta));
+    float tail = Spectrum.w * smoothstep(8.0, 16.0, k) * (1.0 - smoothstep(60.0, 88.0, k));
+    float amplitude = sqrt(0.5 * (directional * density + broad * tail)) * stepK / (k * k);
+
+    // Both halves of the transform use the same downwind phasor and opposite imaginary signs.
+    int signX = bins.x > 0 ? 1 : -1;
+    int2 forwardBin = signX * bins;
+    uint seed = MixBits(BodySeed.x ^ MixBits(BodySeed.y) ^ (cascade * 0x9e3779b9u));
+    uint hash = MixBits(seed ^ (uint(forwardBin.x) * 1597334677u) ^ (uint(forwardBin.y) * 3812015801u));
+    uint cycles = uint(round(1024.0 * omega / Tau));
+    uint ticks = (cycles * LoopTick) % Period;
+    // An integer phase reduction keeps each frequency accurate at the end of the loop.
+    float phase = frac(float(hash >> 8) * (1.0 / 16777216.0) - float(ticks) / Period);
+    float s, c;
+    sincos(Tau * phase, s, c);
+    float2 height = amplitude * float2(c, signX * s);
+    float2 iHeight = TimesI(height);
+    float2 dx = Chop[cascade] * direction.x * iHeight;
+    float2 dy = Chop[cascade] * direction.y * iHeight;
+    float2 slopeX = k * direction.x * iHeight;
+    float2 slopeY = k * direction.y * iHeight;
+    // Keep fine waves in the slope field while filtering height for the smallest geometry tier.
+    float2 wpoHeight = cascade == 2 ? height * (1.0 - smoothstep(2.6, 4.0, k)) : height;
+    // The spectra are Hermitian. Two real fields share each complex FFT.
+    a = float4(dx + TimesI(dy), height + TimesI(slopeX));
+    b = slopeY + TimesI(wpoHeight);
+}
+
+groupshared float4 SharedA[256];
+groupshared float2 SharedB[256];
+
+void InverseButterflies(uint lane)
+{
+    [unroll] for (uint stage = 0; stage < 8; ++stage)
+    {
+        GroupMemoryBarrierWithGroupSync();
+        uint halfSize = 1u << stage;
+        uint column = lane & (halfSize - 1u);
+        uint lo = (lane >> stage) * (2u * halfSize) + column;
+        uint hi = lo + halfSize;
+        float2 twiddle = Twiddles[column << (7u - stage)].xy;
+        float4 evenA = SharedA[lo];
+        float4 oddA = SharedA[hi];
+        oddA = float4(ComplexMultiply(oddA.xy, twiddle), ComplexMultiply(oddA.zw, twiddle));
+        float2 evenB = SharedB[lo];
+        float2 oddB = ComplexMultiply(SharedB[hi], twiddle);
+        SharedA[lo] = evenA + oddA;
+        SharedA[hi] = evenA - oddA;
+        SharedB[lo] = evenB + oddB;
+        SharedB[hi] = evenB - oddB;
+    }
+    GroupMemoryBarrierWithGroupSync();
+}
+
+[numthreads(128, 1, 1)]
+void RowsCS(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    [unroll] for (uint pair = 0; pair < 2; ++pair)
+    {
+        uint idx = lane + 128 * pair;
+        uint x = reversebits(idx) >> 24;
+        float4 a;
+        float2 b;
+        Evolve(uint3(x, group.yz), a, b);
+        SharedA[idx] = a;
+        SharedB[idx] = b;
+    }
+    InverseButterflies(lane);
+    [unroll] for (uint pair = 0; pair < 2; ++pair)
+    {
+        uint idx = lane + 128 * pair;
+        uint3 dst = uint3(idx, group.yz);
+        RowsA[dst] = SharedA[idx];
+        RowsB[dst] = SharedB[idx];
+    }
+}
+
+[numthreads(128, 1, 1)]
+void ColumnsCS(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    [unroll] for (uint pair = 0; pair < 2; ++pair)
+    {
+        uint idx = lane + 128 * pair;
+        uint y = reversebits(idx) >> 24;
+        uint3 src = uint3(group.y, y, group.z);
+        SharedA[idx] = InputRowsA.Load(int4(src, 0));
+        SharedB[idx] = InputRowsB.Load(int4(src, 0));
+    }
+    InverseButterflies(lane);
+    [unroll] for (uint pair = 0; pair < 2; ++pair)
+    {
+        uint idx = lane + 128 * pair;
+        uint3 dst = uint3(group.y, idx, group.z);
+        float4 fields = SharedA[idx];
+        Displacement[dst] = float4(fields.xyz, SharedB[idx].y);
+        Slopes[dst] = float2(fields.w, SharedB[idx].x);
+    }
+}
+
+Texture2DArray<float4> DisplacementField;
+Texture2DArray<float2> SlopeField;
+Texture2DArray<float4> History;
+SamplerState FoamSampler;
+float FoamStepSeconds;
+float3 BreakThreshold;
+uint HasHistory;
+RWTexture2DArray<float4> Surface;
+
+float2 ChopAt(int2 texel, uint cascade)
+{
+    return DisplacementField.Load(int4(texel & int(Mask), cascade, 0)).xy;
+}
+
+float2 FoamAt(float2 uv, uint cascade)
+{
+    return History.SampleLevel(FoamSampler, float3(uv, cascade), 0).zw;
+}
+
+[numthreads(8, 8, 1)]
+void FoamCS(uint3 texel : SV_DispatchThreadID)
+{
+    int2 p = int2(texel.xy);
+    uint band = texel.z;
+    float2 slope = SlopeField.Load(int4(texel, 0));
+    if (FoamStepSeconds <= 0.0 && HasHistory)
+    {
+        Surface[texel] = float4(slope, History.Load(int4(texel, 0)).zw);
+        return;
+    }
+    float derivative = 0.5 * GridSize / PatchLength[band];
+    float2 dx = derivative * (ChopAt(p + int2(1, 0), band) - ChopAt(p - int2(1, 0), band));
+    float2 dy = derivative * (ChopAt(p + int2(0, 1), band) - ChopAt(p - int2(0, 1), band));
+    float jacobian = (1.0 + dx.x) * (1.0 + dy.y) - dx.y * dy.x;
+    float birth = smoothstep(BreakThreshold[band], BreakThreshold[band] + 0.08, 1.0 - jacobian);
+    float2 old = 0;
+    if (HasHistory)
+    {
+        float2 uv = (float2(p) + 0.5 - float2(0.6 * FoamStepSeconds * GridSize / PatchLength[band], 0)) / GridSize;
+        float blur = min(0.20, FoamStepSeconds * 1.25);
+        float spread = (0.25 + 0.35 * FoamStepSeconds) / PatchLength[band];
+        old = lerp(FoamAt(uv, band),
+            0.25 * (FoamAt(uv + float2(spread, 0), band) + FoamAt(uv - float2(spread, 0), band)
+                  + FoamAt(uv + float2(0, spread), band) + FoamAt(uv - float2(0, spread), band)), blur);
+        old *= exp(-FoamStepSeconds * float2(0.40, 1.4));
+        old *= step(0.028, old.x);
+    }
+    Surface[texel] = float4(slope, max(old, birth.xx));
+}
+
+Texture2DArray<float4> FineSurface;
+RWTexture2D<float4> FineMips;
+groupshared float4 FineTile[64];
+
+float4 FineMoment(uint2 p)
+{
+    float4 value = FineSurface.Load(int4(p, 2, 0));
+    return float4(value.xy, dot(value.xy, value.xy), value.z);
+}
+
+void StoreFineMip(uint2 p, uint level, float4 value)
+{
+    // The four pages share one array slice, with a wrap gutter around each page.
+    uint size = GridSize >> level;
+    uint offset = GridSize - 2 * size + 2 * (level - 1);
+    uint2 pixel = uint2(offset, 0) + p + 1;
+    FineMips[pixel] = value;
+    if (p.x == 0 || p.x == size - 1)
+    {
+        uint gutterX = p.x == 0 ? offset + size + 1 : offset;
+        FineMips[uint2(gutterX, pixel.y)] = value;
+        if (p.y == 0 || p.y == size - 1)
+            FineMips[uint2(gutterX, p.y == 0 ? size + 1 : 0)] = value;
+    }
+    if (p.y == 0 || p.y == size - 1)
+        FineMips[uint2(pixel.x, p.y == 0 ? size + 1 : 0)] = value;
+}
+
+[numthreads(8, 8, 1)]
+void FineMipsCS(uint3 thread : SV_GroupThreadID, uint3 texel : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    uint2 source = texel.xy * 2;
+    float4 value = (FineMoment(source) + FineMoment(source + uint2(1, 0))
+                  + FineMoment(source + uint2(0, 1)) + FineMoment(source + uint2(1, 1))) * 0.25;
+    FineTile[lane] = value;
+    StoreFineMip(texel.xy, 1, value);
+    [unroll] for (uint level = 2; level <= 4; ++level)
+    {
+        GroupMemoryBarrierWithGroupSync();
+        uint stride = 1u << (level - 1);
+        if (((thread.x | thread.y) & (stride - 1)) == 0)
+        {
+            uint halfStride = stride / 2;
+            value = (FineTile[lane] + FineTile[lane + halfStride]
+                   + FineTile[lane + 8 * halfStride] + FineTile[lane + 9 * halfStride]) * 0.25;
+            FineTile[lane] = value;
+            StoreFineMip(texel.xy / stride, level, value);
+        }
+    }
+}

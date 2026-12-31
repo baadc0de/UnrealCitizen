@@ -8,6 +8,11 @@
   "CanContainContent": true,
   "Modules": [
     {
+      "Name": "SCBridgeShaders",
+      "Type": "Runtime",
+      "LoadingPhase": "PostConfigInit"
+    },
+    {
       "Name": "SCBridge",
       "Type": "Runtime",
       "LoadingPhase": "Default"
