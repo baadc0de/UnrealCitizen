@@ -28,6 +28,7 @@
 #include "SCSkeletonBuilder.h"
 #include "SCAnimImporter.h"
 #include "SCLightImporter.h"
+#include "SCFogVolumeImporter.h"
 #include "SCLightAreas.h"
 #include "SCAudioSystem.h"
 #include "SCDirt.h"
@@ -2440,6 +2441,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                 V->EngineGlowSlots[Index].Thruster = ThrusterIndex;
         }
         const double LightStart = FPlatformTime::Seconds();
+        SCFogVolumeImporter::Build(I.FogVolumeJson, *V, *E.Anchor, false, Result.Warnings);
         FSCLightImporter::Build(
             *Source, I, V, E.Anchor,
             [&](const FString& Name) -> USceneComponent* {
@@ -2680,6 +2682,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
             ProjectorCount += bPlaced;
         }
         const int32 LightsBefore = V->LightStates.Num();
+        SCFogVolumeImporter::Build(Interior.Container.FogVolumeJson, *V, *Container, bHelper, Result.Warnings);
         FSCLightImporter::Build(
             *Source, Interior.Container, V, Container, [](const FString&) -> USceneComponent* { return nullptr; }, Result.Warnings,
             bHelper, Options.bEnvironment);
@@ -3037,7 +3040,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
            RegisterSeconds, LightSeconds, AnchorSeconds, BindSeconds, RoomSeconds);
     UE_LOGF(LogSCImport, Display, "IMPORT_PREPARE derive_worker_s=%.4f derive_wait_s=%.4f prepare_worker_s=%.4f prepare_wait_s=%.4f deferred_rigid_parts=%d",
            Timings.Derive, Timings.DeriveWait, Timings.Prepare, Timings.PrepareWait, Timings.DeferredRigidParts);
-    const FBox Bounds = V->GetComponentsBoundingBox(true);
+    const FBox Bounds = FSCMeshes::InspectionBounds(*V);
     UE_LOGF(LogSCImport, Display, "BOUNDS_CM min=%ls max=%ls size=%ls", *Bounds.Min.ToString(), *Bounds.Max.ToString(),
            *Bounds.GetSize().ToString());
 }

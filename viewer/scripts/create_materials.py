@@ -2160,6 +2160,31 @@ for (int i = 0; i < 8; ++i) {
 return float4(-slope, light, 1);"""
 
 
+def fog_volume_master():
+    g = Graph("M_SC_FogVolume", unreal.BlendMode.BLEND_ADDITIVE)
+    g.m.set_editor_property("used_with_skeletal_mesh", False)
+    g.m.set_editor_property("material_domain", unreal.MaterialDomain.MD_VOLUME)
+    p = (g.node(unreal.MaterialExpressionLocalPosition, local_origin=unreal.LocalPositionOrigin.INSTANCE,
+                included_offsets=unreal.PositionIncludedOffsets.EXCLUDE_OFFSETS), "")
+    extinction = g.custom("""
+        float3 position = P / HalfExtent;
+        float3 axes = abs(position);
+        float radius = lerp(max(axes.x, max(axes.y, axes.z)), length(position), Ellipsoid);
+        float edge = SoftEdges > 0 ? smoothstep(0, SoftEdges, 1 - radius) : step(radius, 1);
+        float height = max(0, dot(position, FalloffDirection) - FalloffShift);
+        return Extinction * edge * exp2(-max(0, FalloffScale) * height);
+        """, unreal.CustomMaterialOutputType.CMOT_FLOAT1, P=p,
+        HalfExtent=g.vector("HalfExtent", (50, 50, 50)), Ellipsoid=g.scalar("Ellipsoid", 0),
+        SoftEdges=g.scalar("SoftEdges", 0), Extinction=g.scalar("Extinction", 0),
+        FalloffDirection=g.vector("FalloffDirection", (0, 0, 1)), FalloffScale=g.scalar("FalloffScale", 0),
+        FalloffShift=g.scalar("FalloffShift", 0))
+    fog = g.node(unreal.MaterialExpressionSubstrateVolumetricFogCloudBSDF)
+    g.link(*extinction, fog, "Extinction")
+    g.link(*g.vector("FogColor", (1, 1, 1)), fog, "Albedo")
+    g.out(fog, "", MP.MP_FRONT_MATERIAL)
+    return g.save()
+
+
 def outdoors_master():
     """M_SC_Outdoors: the plain ground of the viewer's place "Outdoors" (SCOutdoors.cpp): matt, one colour, with grains from
     2 cm to 600 m that tell how large and how far things are. Ours, nothing of the game's. UV0 runs once over a piece of
@@ -2379,6 +2404,7 @@ MASTERS = {
     "M_SC_Ground": lambda n: variants(ground_master(), SIDED),
     "M_SC_PlanetSea": lambda n: planet_sea_master(),
     "M_SC_Outdoors": lambda n: outdoors_master(),
+    "M_SC_FogVolume": lambda n: fog_volume_master(),
     "M_SC_ShelterDebug": lambda n: shelter_debug_master(),
 }
 if ONLY - set(MASTERS):

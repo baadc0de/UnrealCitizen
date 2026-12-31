@@ -1,6 +1,8 @@
 // USCViewerSubsystem: archive open, async search, the load pipeline with phase progress and cancel, unload with
 // GC accounting, reuse by entity + options hash, camera mode/focus/isolate and the editor Keep hook.
 #include "SCViewerSubsystem.h"
+#include "SCVolumetricFog.h"
+#include "SCMeshes.h"
 #include "SCImport.h"
 #include "SCPlacement.h"
 #include "SCLook.h"
@@ -117,7 +119,7 @@ FBox SubtreeBounds(USceneComponent* Root)
     Root->GetChildrenComponents(true, All);
     All.Add(Root);
     for (USceneComponent* C : All)
-        if (auto* P = Cast<UPrimitiveComponent>(C); P && P->IsRegistered())
+        if (auto* P = Cast<UPrimitiveComponent>(C); FSCMeshes::IsInspectionComponent(P) && P->IsRegistered())
             (P->IsVisible() ? Box : Hidden) += P->Bounds.GetBox();
     return Box.IsValid ? Box : Hidden;
 }
@@ -877,6 +879,8 @@ void USCViewerSubsystem::SetWeather(ESCSkyWeather Weather, bool bLow, bool bSave
     USCViewerSettings* Settings = USCViewerSettings::Get();
     Settings->OutdoorsWeather = FSCOutdoors::WeatherId(Weather);
     Settings->bLowCloudQuality = bLow;
+    if (UWorld* World = GetWorld())
+        if (USCVolumetricFog* Fog = World->GetSubsystem<USCVolumetricFog>()) Fog->SetLowQuality(bLow);
     if (Outdoors) Outdoors->SetWeather(Weather, bLow, CloudTime);
     if (bSave) Settings->Save();
 }
@@ -1132,7 +1136,7 @@ void USCViewerSubsystem::StepEnvironment()
     {
         Environment = Result.Vehicle;
         ShowMapHangar(false);
-        const FBox Bounds = Environment->GetComponentsBoundingBox(true);
+        const FBox Bounds = FSCMeshes::InspectionBounds(*Environment);
         UE_LOGF(LogSCViewer, Display, "ENVIRONMENT_IMPORT seconds=%.3f meshes=%d instances=%d lights=%d bounds=%ls cache_hits=%d mesh_builds=%d collision_builds=%d",
                FPlatformTime::Seconds() - EnvStart, Result.MeshCount, Result.InstanceCount, Environment->Lights.Num(), *Bounds.ToString(),
                Result.CachedMeshes, Result.MeshBuilds, Result.CollisionBuilds);
@@ -2485,7 +2489,7 @@ bool USCViewerSubsystem::SetCameraMode(ESCCameraMode Mode)
         if (Vehicle->SpawnPoints.IsValidIndex(FirstPerson->CurrentSpawn))
         {
             const FName Kind = Vehicle->SpawnPoints[FirstPerson->CurrentSpawn].Kind;
-            const FBox Bounds = Vehicle->GetComponentsBoundingBox(true);
+            const FBox Bounds = FSCMeshes::InspectionBounds(*Vehicle);
             const FVector ToShip = Bounds.IsValid ? (Bounds.GetCenter() - FirstPerson->GetActorLocation()).GetSafeNormal2D() : FVector::ZeroVector;
             const bool bOutside = Kind != FSCSpawnKind::Interior && Kind != FSCSpawnKind::Seat;
             if (bOutside && !ToShip.IsZero() && FVector::DotProduct(View.Vector().GetSafeNormal2D(), ToShip) < 0)
@@ -2540,7 +2544,7 @@ void USCViewerSubsystem::FocusComponent(USceneComponent* Component)
 {
     ASCVehicle* V = Vehicle.Get();
     if (!V) return;
-    if (Component && Component->GetOwner() != V) Component = nullptr;
+    if (Component && (Component->GetOwner() != V || !FSCMeshes::IsInspectionComponent(Component))) Component = nullptr;
     Focused = Component;
     const FBox Box = SubtreeBounds(Component ? Component : V->GetRootComponent());
     if (ASCViewerPawn* Pawn = GetViewerPawn(); Pawn && Box.IsValid) Pawn->FocusBounds(Box);
@@ -2554,16 +2558,16 @@ void USCViewerSubsystem::FrameAll()
 void USCViewerSubsystem::IsolateComponent(USceneComponent* Component)
 {
     for (const auto& Pair : IsolationRestore)
-        if (USceneComponent* Part = Pair.Key.Get()) Part->SetVisibility(Pair.Value);
+        if (USceneComponent* Part = Pair.Key.Get(); FSCMeshes::IsInspectionComponent(Part)) Part->SetVisibility(Pair.Value);
     IsolationRestore.Empty();
     Isolated = nullptr;
     ASCVehicle* V = Vehicle.Get();
-    if (!V || !Component || Component->GetOwner() != V) return;
+    if (!V || !FSCMeshes::IsInspectionComponent(Component) || Component->GetOwner() != V) return;
     Isolated = Component;
     for (UActorComponent* Candidate : V->GetComponents())
     {
         auto* Part = Cast<USceneComponent>(Candidate);
-        if (!Part || (!Part->IsA<UPrimitiveComponent>() && !Part->IsA<UDecalComponent>())) continue;
+        if (!FSCMeshes::IsInspectionComponent(Part) || (!Part->IsA<UPrimitiveComponent>() && !Part->IsA<UDecalComponent>())) continue;
         IsolationRestore.Add(Part, Part->GetVisibleFlag());
         if (Part != Component && !Part->IsAttachedTo(Component)) Part->SetVisibility(false);
     }
