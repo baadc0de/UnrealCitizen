@@ -18,6 +18,10 @@
 #include "SCTextureSource.h"
 #include "UObject/SavePackage.h"
 
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#endif
+
 DEFINE_LOG_CATEGORY_STATIC(LogSCPlanetPrep, Log, All);
 
 namespace
@@ -103,14 +107,19 @@ UTexture2D* PersistLayer(FSCDecodedTexture&& Decoded, const FString& Folder, FSt
     return Save(*Texture, Error) ? Texture : nullptr;
 }
 
+void ConfigureOrbitArray(UTexture2DArray& Texture, const TArray64<uint8>& Pixels, int32 Edge, bool bColour)
+{
+    Texture.bSourceGeneratedFromSourceTexturesArray = false;
+    Texture.GetPartial<FTextureBuildData>().Source.Init(Edge, Edge, 6, 1, TSF_BGRA8, Pixels.GetData());
+    Texture.SRGB = bColour;
+    Texture.CompressionSettings = TC_BC7;
+    Texture.AddressX = Texture.AddressY = Texture.AddressZ = TA_Clamp;
+}
+
 UTexture2DArray* OrbitArray(const FString& Name, const TArray64<uint8>& Pixels, int32 Edge, bool bColour, FString& Error)
 {
     auto* Texture = Asset<UTexture2DArray>(Name);
-    Texture->bSourceGeneratedFromSourceTexturesArray = false;
-    Texture->GetPartial<FTextureBuildData>().Source.Init(Edge, Edge, 6, 1, TSF_BGRA8, Pixels.GetData());
-    Texture->SRGB = bColour;
-    Texture->CompressionSettings = bColour ? TC_Default : TC_Masks;
-    Texture->AddressX = Texture->AddressY = Texture->AddressZ = TA_Clamp;
+    ConfigureOrbitArray(*Texture, Pixels, Edge, bColour);
     Texture->PostEditChange();
     return Save(*Texture, Error) ? Texture : nullptr;
 }
@@ -218,3 +227,24 @@ int32 USCPreparePlanetGroundCommandlet::Main(const FString& Params)
     UE_LOGF(LogSCPlanetPrep, Error, "%ls", *Error);
     return 1;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCOrbitArrayCompressionTest, "UnrealCitizen.Prepare.PlanetGround.OrbitCompression",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCOrbitArrayCompressionTest::RunTest(const FString&)
+{
+    constexpr int32 Edge = 4;
+    TArray64<uint8> Pixels;
+    Pixels.Init(128, Edge * Edge * 6 * 4);
+    auto* Colour = NewObject<UTexture2DArray>();
+    auto* Normal = NewObject<UTexture2DArray>();
+    ConfigureOrbitArray(*Colour, Pixels, Edge, true);
+    ConfigureOrbitArray(*Normal, Pixels, Edge, false);
+    TestEqual(TEXT("orbit colour compression"), Colour->CompressionSettings.GetValue(), TC_BC7);
+    TestEqual(TEXT("orbit normal compression"), Normal->CompressionSettings.GetValue(), TC_BC7);
+    TestTrue(TEXT("orbit colour is sRGB"), Colour->SRGB);
+    TestFalse(TEXT("orbit normals are linear"), Normal->SRGB);
+    return true;
+}
+#endif

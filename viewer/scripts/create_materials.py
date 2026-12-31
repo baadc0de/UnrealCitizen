@@ -1838,13 +1838,15 @@ def planet_face_function():
 def ground_array(name, source):
     path = TEX + "/" + name
     if eal.does_asset_exist(path):
-        return unreal.load_asset(path)
-    unreal.SystemLibrary.execute_console_command(None, "r.AllowTexture2DArrayCreation 1")
-    factory = unreal.Texture2DArrayFactory()
-    texture = tools.create_asset(name, TEX, unreal.Texture2DArray, factory)
-    if not texture:
-        raise RuntimeError(f"Cannot create {name}")
-    texture.set_editor_property("source_textures", [source])
+        texture = unreal.load_asset(path)
+    else:
+        unreal.SystemLibrary.execute_console_command(None, "r.AllowTexture2DArrayCreation 1")
+        factory = unreal.Texture2DArrayFactory()
+        texture = tools.create_asset(name, TEX, unreal.Texture2DArray, factory)
+        if not texture:
+            raise RuntimeError(f"Cannot create {name}")
+        texture.set_editor_property("source_textures", [source])
+    texture.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_BC7)
     eal.save_loaded_asset(texture)
     return texture
 
@@ -2021,7 +2023,7 @@ def ground_master():
         return (node, "RGB")
 
     body_albedo = orbit_map("BodyAlbedo", ground_array("T_SC_GroundBodyDefault", g.white), ST.SAMPLERTYPE_COLOR)
-    body_normal = orbit_map("BodyNormal", ground_array("T_SC_GroundBodyNormalDefault", g.grey_linear), ST.SAMPLERTYPE_MASKS)
+    body_normal = orbit_map("BodyNormal", ground_array("T_SC_GroundBodyNormalDefault", g.grey_linear), ST.SAMPLERTYPE_LINEAR_COLOR)
     body_normal = g.transform(g.sub(g.mul(body_normal, g.const(2.0)), g.const(1.0)), "WORLD", "TANGENT")
     fade = g.custom("return smoothstep(Start, End, D * 0.01);", f1, D=distance,
                     Start=g.scalar("BodyFadeStartM", 150000.0, "Planet"), End=g.scalar("BodyFadeEndM", 300000.0, "Planet"))
