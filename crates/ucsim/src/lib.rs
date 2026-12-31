@@ -22,6 +22,10 @@ pub use planet::{
     uc_planet_body, uc_planet_bound, uc_planet_cancel, uc_planet_close, uc_planet_height, uc_planet_map,
     uc_planet_open, uc_planet_status, uc_planet_tile,
 };
+/// Rust-only cache counters and test hooks for planet integration tests; not part of the C ABI.
+///
+/// cbindgen:ignore
+pub use planet::{PlanetSaveHold, planet_cache_report, planet_hold_save};
 pub use records::*;
 pub use session::UcSession;
 
