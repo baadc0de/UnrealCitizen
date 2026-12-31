@@ -740,6 +740,7 @@ pub unsafe extern "C" fn uc_planet_body(
                 radius_m: spec.radius_m,
                 sea_mm: spec.sea_mm,
                 relief_q16: spec.relief_q16,
+                orbit_key: cache::orbit_key(&baked.planet, &shared.painter),
                 ..Default::default()
             },
         )

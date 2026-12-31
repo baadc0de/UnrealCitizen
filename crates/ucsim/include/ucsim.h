@@ -730,6 +730,8 @@
 
 #define UC_PLANET_BODY_INFO_SIZE_V3_0 40
 
+#define UC_PLANET_BODY_INFO_SIZE_V3_1 72
+
 #define UC_PLANET_TILE_SIZE_V3_0 144
 
 /*
@@ -1550,7 +1552,9 @@ typedef struct UCSIM_ALIGNED(8) UcPlanetStatus {
 /*
  UC_CAP_PLANET: one baked body, an output record under the extension rule. `id`: the body's own id. `k`: its
  lattice level (the finest posts). `levels`: the tile levels it serves, 0 to k - 6 inclusive (k - 5 of them).
- `radius_m`, `sea_mm`, `relief_q16`: the config's row. `reserved` zero.
+ `radius_m`, `sea_mm`, `relief_q16`: the config's row. `reserved`, `reserved2` zero.
+ v3.1 (`UC_PLANET_BODY_INFO_SIZE_V3_1`, 72 bytes) adds `orbit_key`: BLAKE3 identity digest over the body's cache
+ key (generator and paint versions, seed, body parameters, painter sun, pieces digest) and colour palette.
  */
 typedef struct UCSIM_ALIGNED(8) UcPlanetBodyInfo {
   uint32_t size;
@@ -1562,6 +1566,8 @@ typedef struct UCSIM_ALIGNED(8) UcPlanetBodyInfo {
   int32_t sea_mm;
   uint32_t relief_q16;
   uint32_t reserved;
+  uint32_t reserved2;
+  uint8_t orbit_key[32];
 } UcPlanetBodyInfo;
 
 /*
@@ -2375,8 +2381,9 @@ UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcPlanetBody) == 8, "UcPlanetBody alignment");
 UCSIM_ASSERT(sizeof(struct UcPlanetStatus) == 320, "UcPlanetStatus size");
 UCSIM_ASSERT(offsetof(struct UcPlanetStatus, pieces_digest) == 32, "planet status pieces digest");
 UCSIM_ASSERT(offsetof(struct UcPlanetStatus, map_digests) == 64, "planet status map digests");
-UCSIM_ASSERT(sizeof(struct UcPlanetBodyInfo) == 40, "UcPlanetBodyInfo size");
+UCSIM_ASSERT(sizeof(struct UcPlanetBodyInfo) == 72, "UcPlanetBodyInfo size");
 UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcPlanetBodyInfo) == 8, "UcPlanetBodyInfo alignment");
+UCSIM_ASSERT(offsetof(struct UcPlanetBodyInfo, orbit_key) == 40, "planet body info orbit key");
 UCSIM_ASSERT(sizeof(struct UcPlanetTile) == 144, "UcPlanetTile size");
 UCSIM_ASSERT(offsetof(struct UcPlanetTile, center_mm) == 32, "planet tile centre");
 UCSIM_ASSERT(offsetof(struct UcPlanetTile, axes) == 56, "planet tile axes");

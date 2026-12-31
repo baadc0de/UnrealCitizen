@@ -1077,7 +1077,9 @@ pub struct UcPlanetStatus {
 
 /// UC_CAP_PLANET: one baked body, an output record under the extension rule. `id`: the body's own id. `k`: its
 /// lattice level (the finest posts). `levels`: the tile levels it serves, 0 to k - 6 inclusive (k - 5 of them).
-/// `radius_m`, `sea_mm`, `relief_q16`: the config's row. `reserved` zero.
+/// `radius_m`, `sea_mm`, `relief_q16`: the config's row. `reserved`, `reserved2` zero.
+/// v3.1 (`UC_PLANET_BODY_INFO_SIZE_V3_1`, 72 bytes) adds `orbit_key`: BLAKE3 identity digest over the body's cache
+/// key (generator and paint versions, seed, body parameters, painter sun, pieces digest) and colour palette.
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcPlanetBodyInfo {
@@ -1090,6 +1092,8 @@ pub struct UcPlanetBodyInfo {
     pub sea_mm: i32,
     pub relief_q16: u32,
     pub reserved: u32,
+    pub reserved2: u32,
+    pub orbit_key: [u8; 32],
 }
 
 /// UC_CAP_PLANET: one tile of WP-W9 §5.1, an output record under the extension rule; the posts go to a separate
@@ -1150,6 +1154,7 @@ pub const UC_PLANET_CONFIG_SIZE_V3_0: u32 = 72;
 pub const UC_PLANET_BODY_SIZE_V3_0: u32 = 24;
 pub const UC_PLANET_STATUS_SIZE_V3_0: u32 = 320;
 pub const UC_PLANET_BODY_INFO_SIZE_V3_0: u32 = 40;
+pub const UC_PLANET_BODY_INFO_SIZE_V3_1: u32 = 72;
 pub const UC_PLANET_TILE_SIZE_V3_0: u32 = 144;
 
 

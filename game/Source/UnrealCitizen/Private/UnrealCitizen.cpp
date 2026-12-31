@@ -13,6 +13,7 @@
 #include "SCViewerSubsystem.h"
 #include "UCRpcRoutes.h"
 #include "ValleyLoad/UCValleyLoad.h"
+#include "Planet/UCPlanetRpc.h"
 #include "WalkSpike/UCWalkSpike.h"
 #include "Sim/UCSimGame.h"
 #include "UCScenario.h"
@@ -103,11 +104,13 @@ class FUnrealCitizenModule final : public FDefaultGameModuleImpl
         UCRpcRoutes::Register();
         UCWalkSpike::RegisterRpc(); // WP-N4 spike: its routes refuse unless uc.WalkSpike.Enable is 1
         UCValleyLoad::RegisterRpc();
+        UCPlanetRpc::Register();
         UCSimGame::Register();      // WP-N1b: the ucsim session's tick hooks (SCSimTickHooks) and /sim routes
     }
     void ShutdownModule() override
     {
         UCSimGame::Unregister();
+        UCPlanetRpc::Unregister();
         UCValleyLoad::UnregisterRpc();
         UCWalkSpike::UnregisterRpc();
         UCRpcRoutes::Unregister();

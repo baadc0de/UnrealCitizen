@@ -34,6 +34,7 @@ const MAGIC_PREFIX: &[u8; 7] = b"UCPMAP\0";
 const MAGIC_VERSION_BYTE: u8 = 1;
 const MAGIC: [u8; 8] = *b"UCPMAP\0\x01";
 const HASH_CONTEXT: &str = "UnrealCitizen planet cache v1";
+const ORBIT_KEY_CONTEXT: &str = "UnrealCitizen planet orbit key v1";
 /// Current container format version stored in the cache header.
 pub const FORMAT_VERSION: u32 = 1;
 /// Size in bytes of the fixed little-endian cache header.
@@ -137,6 +138,56 @@ pub fn expected_file_size(k: u8, orbit_level: u8) -> Option<u64> {
 /// Canonical cache file path for `body_id` under `folder`.
 pub fn file_path(folder: &Path, body_id: u8) -> PathBuf {
     folder.join(format!("body-{body_id:02x}.ucpmap"))
+}
+
+/// BLAKE3 identity digest over everything a body's painted orbit maps depend on: the bake cache key
+/// (generator version, paint version, seed, body parameters, painter sun latitude in Q22 radians, piece library
+/// digest) and the shared colour palette digest. Independent of the exported map level so 1,024² and 2,048² maps
+/// of the same body carry one key.
+pub fn orbit_key_for(
+    generator_version: u32,
+    paint_version: u32,
+    seed: u64,
+    body: Body,
+    sun_lat_q22: i32,
+    pieces_digest: [u8; 32],
+    palette_digest: [u8; 32],
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key(ORBIT_KEY_CONTEXT);
+    hasher.update(&generator_version.to_le_bytes());
+    hasher.update(&paint_version.to_le_bytes());
+    hasher.update(&seed.to_le_bytes());
+    hasher.update(&[body.id]);
+    hasher.update(&body.radius_m.to_le_bytes());
+    hasher.update(&body.sea_mm.to_le_bytes());
+    hasher.update(&body.relief_q16.to_le_bytes());
+    hasher.update(&sun_lat_q22.to_le_bytes());
+    hasher.update(&pieces_digest);
+    hasher.update(&palette_digest);
+    *hasher.finalize().as_bytes()
+}
+
+/// BLAKE3 identity digest of `planet`'s painted orbit maps under `painter`.
+pub fn orbit_key(planet: &Planet, painter: &Painter) -> [u8; 32] {
+    orbit_key_for(
+        GENERATOR_VERSION,
+        PAINT_VERSION,
+        planet.seed(),
+        planet.body(),
+        painter.sun_lat_q22(),
+        planet.pieces().digest(),
+        crate::paint::palette_digest(),
+    )
+}
+
+/// Lowercase 64-character hex form of [`orbit_key`], written to `key.txt` by `ground_maps`.
+pub fn orbit_key_hex(planet: &Planet, painter: &Painter) -> String {
+    let mut out = String::with_capacity(64);
+    for byte in orbit_key(planet, painter) {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
 }
 
 struct Header {
