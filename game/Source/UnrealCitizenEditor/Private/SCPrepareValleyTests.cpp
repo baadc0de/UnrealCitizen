@@ -35,13 +35,16 @@
 #include "Misc/Parse.h"
 #include "LevelEditorSubsystem.h"
 #include "Materials/MaterialInstanceConstant.h"
+#include "MeshDescription.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/Package.h"
+#include "UObject/SavePackage.h"
 #include "UObject/UObjectIterator.h"
+#include "../../UnrealCitizen/Private/ValleyLoad/UCValleyData.h"
 
 namespace
 {
@@ -291,7 +294,21 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
         Files.KitFolder = Fixtures() / TEXT("kit_min");
     }
     // The prep checks use one 2.5 m post to distinguish the surface from a flat grid.
-    else if (!TestTrue(TEXT("the fixtures"), CopyFiles(Folder, [](int32 X, int32 Y) { return X == 96 && Y == 100 ? 2500 : 0; }, Files))) return false;
+    else
+    {
+        if (!TestTrue(TEXT("the fixtures"), CopyFiles(Folder, [](int32 X, int32 Y) { return X == 96 && Y == 100 ? 2500 : 0; }, Files))) return false;
+        const FString Kit = Files.KitFolder / TEXT("kit.json"), Valley = Files.Folder / TEXT("valley.json");
+        FString KitJson, ValleyJson, Before, After;
+        if (!TestTrue(TEXT("the fixture kit has untagged cover"),
+            FFileHelper::LoadFileToString(KitJson, *Kit) &&
+            SCPrepareDeep::FileDigest(Kit, Before, Error) &&
+            KitJson.ReplaceInline(TEXT("\"mesh\": 0,"), TEXT("\"mesh\": 0, \"biome_tag\": 0,")) == 1 &&
+            FFileHelper::SaveStringToFile(KitJson, *Kit, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) &&
+            SCPrepareDeep::FileDigest(Kit, After, Error) &&
+            FFileHelper::LoadFileToString(ValleyJson, *Valley) &&
+            ValleyJson.ReplaceInline(*Before, *After) == 1 &&
+            FFileHelper::SaveStringToFile(ValleyJson, *Valley, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))) return false;
+    }
     if (!TestTrue(TEXT("a new level"), Levels->NewLevel(Level, false)) ||
         !TestTrue(TEXT("the level is filled: ") + Error,
                   SCPrepareValley::Fill(*GEditor->GetEditorWorldContext().World(), Files, TEXT("w6.valley"), Root, Shared, TEXT("b1"), -5.0, Error)))
@@ -300,6 +317,22 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
         return false;
     }
     if (bKeepFixture) return true;
+    // Saving a resident plant a second time must retain the source checked after reload.
+    for (TActorIterator<ASCVehicle> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+    {
+        TInlineComponentArray<UInstancedSkinnedMeshComponent*> Skinned(*It);
+        for (auto* C : Skinned)
+        {
+            auto* Mesh = Cast<USkeletalMesh>(C->GetSkinnedAsset());
+            if (!TestTrue(TEXT("resident plant has source geometry"), Mesh && Mesh->HasMeshDescription(0))) return false;
+            UPackage* Package = Mesh->GetPackage();
+            const FString File = FPackageName::LongPackageNameToFilename(Package->GetName(), FPackageName::GetAssetPackageExtension());
+            Package->MarkPackageDirty();
+            FSavePackageArgs Save;
+            Save.TopLevelFlags = RF_Public | RF_Standalone;
+            if (!TestTrue(TEXT("the resident plant saves again"), UPackage::SavePackage(Package, Mesh, *File, Save))) return false;
+        }
+    }
     TestEqual(TEXT("packages still loaded"), Unload(), 0);
     FVector Translation;
     FString Bay;
@@ -332,6 +365,9 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
             Instances += I->GetInstanceCount();
             Plants += I->GetWorldPositionOffsetDisableDistance() > 0 ? I->GetInstanceCount() : 0;
             Covers += I->ComponentHasTag(TEXT("SCCover")) ? I->GetInstanceCount() : 0;
+            if (I->ComponentHasTag(TEXT("SCCover")))
+                TestTrue(I->GetName() + TEXT(" has no wind on untagged cover"),
+                    I->GetWorldPositionOffsetDisableDistance() == 0 && !I->bEvaluateWorldPositionOffset);
             TestTrue(I->GetName() + TEXT(" has its floats"), I->NumCustomDataFloats == 4 && I->PerInstanceSMCustomData.Num() == 4 * I->GetInstanceCount() &&
                                                                  FMath::IsNearlyEqual(I->PerInstanceSMCustomData[0], 1.f) && FMath::IsNearlyEqual(I->PerInstanceSMCustomData[1], 128 / 255.f));
         }
@@ -375,7 +411,8 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
         TestTrue(C->GetName() + TEXT(" has saved mesh and wind provider"),
             IsSaved(C->GetSkinnedAsset()) && IsSaved(C->GetTransformProvider()));
         const auto* Mesh = Cast<USkeletalMesh>(C->GetSkinnedAsset());
-        TestTrue(C->GetName() + TEXT(" has persisted source geometry"), Mesh && Mesh->HasMeshDescription(0));
+        const FMeshDescription* Description = Mesh ? Mesh->GetMeshDescription(0) : nullptr;
+        TestTrue(C->GetName() + TEXT(" has persisted source geometry"), Description && Description->Triangles().Num() > 0);
         TestEqual(C->GetName() + TEXT(" does not block"), C->GetCollisionProfileName(), FName(TEXT("NoCollision")));
         for (int32 Slot = 0; Slot < C->GetNumMaterials(); ++Slot)
             TestTrue(FString::Printf(TEXT("%s has a saved material override in slot %d"), *C->GetName(), Slot),
@@ -397,8 +434,29 @@ bool FSCPrepareValleyLevelTest::RunTest(const FString&)
     }
     TestEqual(TEXT("every fixture tree is skinned"), Woody, 3);
     TestEqual(TEXT("one component shares the tree's poses across tiles"), WoodyComponents, 1);
+    FUCValleyData Load;
+    TMap<FIntVector, int32> TreesByTile;
+    if (!Load.Read(*World, Files.Folder, Error, &TreesByTile))
+    {
+        AddError(TEXT("the load test reads the prepared fixture: ") + Error);
+        return false;
+    }
+    TestEqual(TEXT("the load test reads three tiles with trees"), TreesByTile.Num(), 3);
+    TestEqual(TEXT("the core's east tile has one tree"), TreesByTile.FindRef(FIntVector(1, 0, 0)), 1);
+    TestEqual(TEXT("the core's west tile has one tree"), TreesByTile.FindRef(FIntVector(0, 1, 0)), 1);
+    TestEqual(TEXT("the ring tile has one tree"), TreesByTile.FindRef(FIntVector(3, 1, 1)), 1);
+    const auto* TreePart = Load.Parts.Find(FIntVector(2, 0, 0));
+    if (TestNotNull(TEXT("the load test's tree part"), TreePart))
+    {
+        if (TestEqual(TEXT("each load copy gets both core trees"), TreePart->Full.Transforms.Num(), 2))
+        {
+            TestTrue(TEXT("the east tree is read from the east tile"), TreePart->Full.Transforms[0].GetLocation().Equals(FVector(800, -500, 0), .1));
+            TestTrue(TEXT("the west tree is read from the west tile"), TreePart->Full.Transforms[1].GetLocation().Equals(FVector(-1400, 1200, 0), .1));
+        }
+        TestEqual(TEXT("the sparse load copy keeps both blocking trees"), TreePart->BlockersAndRocks.Transforms.Num(), 2);
+    }
     TestTrue(FString::Printf(TEXT("ground %d, contact %d, instances %d, plants %d, covers %d"), Ground, Contact, Instances, Plants, Covers),
-             Ground == 16 && Contact == 16 && Instances == 9 && Plants == 6 && Covers == 3);
+             Ground == 16 && Contact == 16 && Instances == 9 && Plants == 3 && Covers == 3);
     // The raised post is in the core's last tile, where it was put; the others are flat.
     for (const UStaticMeshComponent* C : Components)
         if (C->GetName().StartsWith(TEXT("Ground_")))

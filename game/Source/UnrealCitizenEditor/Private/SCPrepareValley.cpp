@@ -719,7 +719,7 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
                     if (Which.Value) To.ComponentTags.Add(TEXT("SCCover"));
                 };
                 const TOptional<SCFoliageWind::FCutoff>* Safe = nullptr;
-                if (What.bPlant)
+                if (What.bLiving)
                 {
                     const TPair<int32, const UStaticMesh*> Key(Which.Key, From->GetStaticMesh());
                     Safe = PlantWind.Find(Key);
@@ -773,13 +773,13 @@ ASCVehicle* SCPrepareValley::Place(UWorld& World, const FValley& Valley, const F
                 auto* To = AddComponent<UInstancedStaticMeshComponent>(*Place, ComponentName);
                 To->SetStaticMesh(From->GetStaticMesh());
                 CopyAppearance(*To);
-                if (Safe)
+                if (What.bPlant)
                 {
-                    const int32 Distance = bPrepareWind && What.bLiving ? SCPlantWind::CoverDistanceCm
-                        : *Safe ? (*Safe)->DistanceCm : WindDistance;
+                    const int32 Distance = !What.bLiving ? 0 : bPrepareWind ? SCPlantWind::CoverDistanceCm
+                        : Safe && *Safe ? (*Safe)->DistanceCm : WindDistance;
                     To->SetEvaluateWorldPositionOffset(Distance > 0);
                     To->SetWorldPositionOffsetDisableDistance(Distance);
-                    if (*Safe) To->ComponentTags.Add(TEXT("SCVoxelWind"));
+                    if (Safe && *Safe) To->ComponentTags.Add(TEXT("SCVoxelWind"));
                 }
                 TArray<FTransform> Transforms;
                 TArray<float> Custom;

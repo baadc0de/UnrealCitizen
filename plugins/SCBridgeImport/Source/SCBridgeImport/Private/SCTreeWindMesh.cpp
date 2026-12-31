@@ -10,6 +10,7 @@
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "MeshElementRemappings.h"
+#include "RenderUtils.h"
 #include "Rendering/NaniteResourceData.h"
 #include "Rendering/SkeletalMeshLODModel.h"
 #include "Rendering/SkeletalMeshModel.h"
@@ -151,13 +152,14 @@ USkeletalMesh* SCTreeWindFit::BuildMesh(UPackage& Package, const FString& Name, 
     Mesh->SetNegativeBoundsExtension(FVector(BoundAllowance));
     FMeshNaniteSettings Nanite = Static.GetStaticMesh()->GetNaniteSettings();
     Nanite.bEnabled = true;
-    const bool bNeedsVoxels = Derived.bVoxelizePlant && !LeafTurn;
+    const bool bNeedsVoxels = Derived.bVoxelizePlant && !LeafTurn && NaniteVoxelsSupported();
     if (LeafTurn)
     {
         Nanite.ShapePreservation = ENaniteShapePreservation::PreserveArea;
         Nanite.bExplicitTangents = true;
     }
-    else if (bNeedsVoxels) Nanite.ShapePreservation = ENaniteShapePreservation::Voxelize;
+    else if (Derived.bVoxelizePlant)
+        Nanite.ShapePreservation = bNeedsVoxels ? ENaniteShapePreservation::Voxelize : ENaniteShapePreservation::PreserveArea;
     Mesh->SetNaniteSettings(Nanite);
     Mesh->CreateMeshDescription(0, MoveTemp(Description));
     Derived = {};

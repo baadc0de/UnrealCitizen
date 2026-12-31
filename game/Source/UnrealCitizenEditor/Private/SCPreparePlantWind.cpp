@@ -129,7 +129,13 @@ bool SCPreparePlantWind::FAsset::Build(const FSCPackageSource& Source, const FSt
         Error = TEXT("could not save the plant mesh and wind clips into ") + PackagePath;
         return false;
     }
+    // Drop the decoded workspace. The committed bulk data is what a later save writes.
     Mesh->ClearMeshDescription(0);
+    if (!Mesh->HasMeshDescription(0))
+    {
+        Error = TEXT("the saved plant lost its resident source geometry: ") + PackagePath;
+        return false;
+    }
     UE_LOGF(LogTemp, Display, "SC_PREPARE wind mesh=%ls cover=%d height_cm=%.1f bones=%d asset_bytes=%lld mesh_bytes=%lld seconds=%.3f",
         *Glb, bCover, Fit.Height, BoneCount, IFileManager::Get().FileSize(*File), int64(Mesh->GetResourceSizeBytes(EResourceSizeMode::Exclusive)),
         FPlatformTime::Seconds() - Started);
@@ -212,7 +218,7 @@ bool SCPreparePlantWind::FAsset::Bind(UInstancedSkinnedMeshComponent& Component,
             }
     }
     Component.SetTransformProvider(Provider);
-    Component.SetAnimationMinScreenSize(.001f);
+    Component.SetAnimationMinScreenSize(SCPlantWind::AnimationMinScreenSize);
     Component.SetEvaluateWorldPositionOffset(!RigidLeafSlots.IsEmpty());
     if (!RigidLeafSlots.IsEmpty())
         Component.SetWorldPositionOffsetDisableDistance(1500 + FMath::CeilToInt(Mesh->GetBounds().SphereRadius));
