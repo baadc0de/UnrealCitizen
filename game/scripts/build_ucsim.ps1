@@ -60,7 +60,7 @@ try {
     # The build identity the game reports beside its corpus digests (/sim/corpus): compiler, target, profile, flags, source.
     $rustc = (& rustc -V).Trim()
     $rev = (& git rev-parse --short HEAD).Trim()
-    $dirty = if (& git status --porcelain -- crates/ucsim crates/uc-rules crates/uc-core crates/uc-protocol crates/uc-pack Cargo.lock Cargo.toml) { '+dirty' } else { '' }
+    $dirty = if (& git status --porcelain -- crates/ucsim crates/uc-rules crates/uc-core crates/uc-protocol crates/uc-pack crates/uc-planet Cargo.lock Cargo.toml) { '+dirty' } else { '' }
     Set-Content -Encoding ascii "$lib/ucsim.build.txt" "$rustc $triple $profile flags=$cpu features=none source=$rev$dirty"
     # UBT copies the DLL beside the game module only when it builds; refresh a stale copy so a launch without a rebuild
     # loads the new library.
