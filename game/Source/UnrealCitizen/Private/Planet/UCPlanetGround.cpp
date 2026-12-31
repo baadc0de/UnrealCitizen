@@ -8,6 +8,8 @@
 #include "Misc/PackageName.h"
 #include "Planet/UCPlanetOrbitKey.h"
 
+DEFINE_LOG_CATEGORY_STATIC(LogUCPlanetGround, Log, All);
+
 bool UUCPlanetOrbitKey::ParseHex(const FString& Raw, FString& OutCanonicalHex)
 {
     const FString Trimmed = Raw.TrimStartAndEnd();
@@ -40,6 +42,25 @@ bool ReadTextureKey(UTexture* Texture, FString& OutHex)
     return Data && UUCPlanetOrbitKey::ParseHex(Data->DigestHex, OutHex);
 }
 } // namespace
+
+bool HasCurrentPrepVersion(UMaterialInterface* Material, FString& OutDetail)
+{
+    if (!Material)
+    {
+        OutDetail = TEXT("planet ground material not loaded");
+        return false;
+    }
+    const auto* Ver = Cast<UUCPlanetGroundVersion>(Material->GetAssetUserDataOfClass(UUCPlanetGroundVersion::StaticClass()));
+    const int32 Found = Ver ? Ver->Version : 0;
+    if (Found != UCPlanetGroundFormat::CurrentVersion)
+    {
+        OutDetail = FString::Printf(
+            TEXT("prepared planet ground is format v%d (need v%d); run UnrealEditor-Cmd \"UnrealCitizen.uproject\" -run=SCPreparePlanetGround -Kit=<kit> -Orbit=<orbit>"),
+            Found, UCPlanetGroundFormat::CurrentVersion);
+        return false;
+    }
+    return true;
+}
 
 bool OrbitMapsMatchKey(UMaterialInterface* BodyMaterial, const FString& ExpectedKeyHex, FString& OutDetail)
 {
@@ -98,13 +119,13 @@ UMaterialInterface* CreateFallbackMaterial(UObject* Outer)
     return UMaterial::GetDefaultMaterial(MD_Surface);
 }
 
-UMaterialInterface* ResolveMaterial(UObject* Outer, const FString& ContentRoot, const FString& ExpectedKeyHex,
-                                    FString& OutKind, bool& OutOrbitMatched, FString& OutDetail)
+UMaterialInterface* ResolveLoadedMaterials(UObject* Outer, UMaterialInterface* NearMat, UMaterialInterface* BodyMat,
+                                           const FString& ContentRoot, const FString& ExpectedKeyHex,
+                                           FString& OutKind, bool& OutOrbitMatched, FString& OutDetail)
 {
     OutOrbitMatched = false;
+    OutDetail.Reset();
     const FString Root = ContentRoot.IsEmpty() ? FString(DefaultContentRoot) : ContentRoot;
-    UMaterialInterface* NearMat = TryLoadMaterialAsset(Root / TEXT("MI_SC_PlanetGround"), TEXT("MI_SC_PlanetGround"));
-    UMaterialInterface* BodyMat = TryLoadMaterialAsset(Root / TEXT("MI_SC_PlanetGroundBody"), TEXT("MI_SC_PlanetGroundBody"));
 
     if (!NearMat && !BodyMat)
     {
@@ -112,21 +133,47 @@ UMaterialInterface* ResolveMaterial(UObject* Outer, const FString& ContentRoot, 
         OutDetail = FString::Printf(TEXT("prepared folder %s absent"), *Root);
         return CreateFallbackMaterial(Outer);
     }
-    if (BodyMat && OrbitMapsMatchKey(BodyMat, ExpectedKeyHex, OutDetail))
+    FString BodyVerDetail, NearVerDetail;
+    const bool bBodyCurrent = BodyMat && HasCurrentPrepVersion(BodyMat, BodyVerDetail);
+    const bool bNearCurrent = NearMat && HasCurrentPrepVersion(NearMat, NearVerDetail);
+    if (bBodyCurrent && OrbitMapsMatchKey(BodyMat, ExpectedKeyHex, OutDetail))
     {
         OutKind = TEXT("planet_ground_body");
         OutOrbitMatched = true;
         return BodyMat;
     }
-    if (NearMat)
+    if (bNearCurrent)
     {
         OutKind = TEXT("planet_ground");
-        if (OutDetail.IsEmpty()) OutDetail = TEXT("MI_SC_PlanetGroundBody absent; using near ground only");
+        if (OutDetail.IsEmpty())
+            OutDetail = BodyMat && !bBodyCurrent ? BodyVerDetail : TEXT("MI_SC_PlanetGroundBody absent; using near ground only");
         return NearMat;
     }
-    // BodyMat existed alone without MI_SC_PlanetGround and did not match this body: refuse to wear another body's colours.
     OutKind = TEXT("fallback");
-    OutDetail = TEXT("orbit key did not match and MI_SC_PlanetGround is absent; ") + OutDetail;
+    if (!bNearCurrent && NearMat)
+    {
+        OutDetail = NearVerDetail;
+        UE_LOGF(LogUCPlanetGround, Warning, "%ls", *OutDetail);
+    }
+    else if (!bBodyCurrent && BodyMat)
+    {
+        OutDetail = BodyVerDetail;
+        UE_LOGF(LogUCPlanetGround, Warning, "%ls", *OutDetail);
+    }
+    else
+    {
+        // Current BodyMat existed alone without MI_SC_PlanetGround and did not match this body.
+        OutDetail = TEXT("orbit key did not match and MI_SC_PlanetGround is absent; ") + OutDetail;
+    }
     return CreateFallbackMaterial(Outer);
+}
+
+UMaterialInterface* ResolveMaterial(UObject* Outer, const FString& ContentRoot, const FString& ExpectedKeyHex,
+                                    FString& OutKind, bool& OutOrbitMatched, FString& OutDetail)
+{
+    const FString Root = ContentRoot.IsEmpty() ? FString(DefaultContentRoot) : ContentRoot;
+    UMaterialInterface* NearMat = TryLoadMaterialAsset(Root / TEXT("MI_SC_PlanetGround"), TEXT("MI_SC_PlanetGround"));
+    UMaterialInterface* BodyMat = TryLoadMaterialAsset(Root / TEXT("MI_SC_PlanetGroundBody"), TEXT("MI_SC_PlanetGroundBody"));
+    return ResolveLoadedMaterials(Outer, NearMat, BodyMat, Root, ExpectedKeyHex, OutKind, OutOrbitMatched, OutDetail);
 }
 } // namespace UCPlanetGround

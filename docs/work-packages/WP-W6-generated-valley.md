@@ -191,12 +191,14 @@ Packed: `Organic` with `ORGANIC_WIND_BENDING`; `Vegetation` with `PackedVertexDa
   and about 3% for poplar.
 - **Masters (G):** `M_SC_Vegetation` (also other families but `Organic` with a wind token, without table and
   transmission), `M_SC_Organic`, `M_SC_Ground`. One wind function, the game's parameter names; leaves two-sided;
-  `used_with_voxels` and instancing on. Ground: `Color1`–`4`, `Normal1`–`4`, `Smoothness1`–`4`, `Height1`–`4`,
-  `TileM1`–`4`, bound from `valley.json`'s `ground` in place of C's Illum master with layer 1.
-  The ground gives texture patches random quarter-turns. It trades fine detail for coarser repeats with distance,
-  using the same texture samples. Three scales of noise break the soil–rock boundary and fine height resolves
-  the near overlap. The smallest scatter cells thin where the baked forecast carries their colour. In the core,
-  overlapping crowns and metre-scale noise give the close forest floor its rough litter bed.
+  `used_with_voxels` and instancing on. Ground: packed `Texture2DArray` parameters (`GroundColorArray`,
+  `GroundNormalArray`, `GroundSmoothHeightArray`, `GroundMediumNormalArray`) with `LayerTile0`–`7`, `LayerFlags0`–`7`
+  and the shared `GroundLayerAtlas`, bound from `valley.json`'s `ground` in place of C's Illum master with layer 1.
+  The ground tiles layers on a periodic triangle grid with random rotations and offsets, height-sharpened joins, and
+  slope-blended two-plane rock projection; a medium normal array adds distant relief while close detail fades out.
+  Three scales of noise break the soil–rock boundary and fine height resolves the near overlap. The smallest scatter
+  cells thin where the baked forecast carries their colour. In the core, overlapping crowns and metre-scale noise give
+  the close forest floor its rough litter bed.
 
 ### S5 The level: C
 

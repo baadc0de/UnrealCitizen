@@ -367,6 +367,55 @@ bool FUCPlanetGroundMaterialTest::RunTest(const FString&)
         AttachOrbitKey(TexNormal, OtherSeedKey);
         TestFalse(TEXT("disagreeing BodyAlbedo and BodyNormal keys rejected"),
                   UCPlanetGround::OrbitMapsMatchKey(SynthBody, BaseKey, Detail));
+
+        // 1b. Preparation format version check: unversioned and older versions are refused in one line naming
+        //     SCPreparePlanetGround; CurrentVersion loads cleanly.
+        UMaterialInstanceDynamic* SynthNear = UMaterialInstanceDynamic::Create(GroundBase, GetTransientPackage());
+        AttachOrbitKey(TexNormal, BaseKey);
+        FString Kind;
+        bool bOrbitMatched = false;
+
+        TestFalse(TEXT("unversioned near material rejected"), UCPlanetGround::HasCurrentPrepVersion(SynthNear, Detail));
+        TestTrue(TEXT("unversioned refusal names SCPreparePlanetGround on one line"),
+                 Detail.Contains(TEXT("-run=SCPreparePlanetGround")) && !Detail.Contains(TEXT("\n")));
+
+        UMaterialInterface* Resolved = UCPlanetGround::ResolveLoadedMaterials(
+            GetTransientPackage(), SynthNear, SynthBody, TEXT("/Game/SC/Planet"), BaseKey, Kind, bOrbitMatched, Detail);
+        TestNotNull(TEXT("unversioned ResolveLoadedMaterials falls back"), Resolved);
+        TestEqual(TEXT("unversioned materials fall back instead of showing defaults"), Kind, FString(TEXT("fallback")));
+        TestFalse(TEXT("unversioned materials do not claim orbit match"), bOrbitMatched);
+        TestTrue(TEXT("unversioned ResolveLoadedMaterials detail names command"),
+                 Detail.Contains(TEXT("-run=SCPreparePlanetGround")) && !Detail.Contains(TEXT("\n")));
+
+        auto StampVersion = [](UMaterialInterface* Mat, int32 VerNum)
+        {
+            Mat->RemoveUserDataOfClass(UUCPlanetGroundVersion::StaticClass());
+            auto* Ver = NewObject<UUCPlanetGroundVersion>(Mat);
+            Ver->Version = VerNum;
+            Mat->AddAssetUserData(Ver);
+        };
+        StampVersion(SynthNear, UCPlanetGroundFormat::CurrentVersion - 1);
+        StampVersion(SynthBody, UCPlanetGroundFormat::CurrentVersion - 1);
+        TestFalse(TEXT("old format version rejected"), UCPlanetGround::HasCurrentPrepVersion(SynthNear, Detail));
+        UCPlanetGround::ResolveLoadedMaterials(
+            GetTransientPackage(), SynthNear, SynthBody, TEXT("/Game/SC/Planet"), BaseKey, Kind, bOrbitMatched, Detail);
+        TestEqual(TEXT("old format version falls back"), Kind, FString(TEXT("fallback")));
+        TestTrue(TEXT("old format refusal names command on one line"),
+                 Detail.Contains(TEXT("-run=SCPreparePlanetGround")) && !Detail.Contains(TEXT("\n")));
+
+        StampVersion(SynthNear, UCPlanetGroundFormat::CurrentVersion);
+        StampVersion(SynthBody, UCPlanetGroundFormat::CurrentVersion);
+        TestTrue(TEXT("current format version accepted"), UCPlanetGround::HasCurrentPrepVersion(SynthNear, Detail));
+        Resolved = UCPlanetGround::ResolveLoadedMaterials(
+            GetTransientPackage(), SynthNear, SynthBody, TEXT("/Game/SC/Planet"), BaseKey, Kind, bOrbitMatched, Detail);
+        TestEqual(TEXT("current format version with matching orbit loads body"), Resolved, static_cast<UMaterialInterface*>(SynthBody));
+        TestEqual(TEXT("current format version reports planet_ground_body"), Kind, FString(TEXT("planet_ground_body")));
+        TestTrue(TEXT("current format version reports orbit match"), bOrbitMatched);
+        Resolved = UCPlanetGround::ResolveLoadedMaterials(
+            GetTransientPackage(), SynthNear, SynthBody, TEXT("/Game/SC/Planet"), OtherSeedKey, Kind, bOrbitMatched, Detail);
+        TestEqual(TEXT("current format version without orbit match loads near"), Resolved, static_cast<UMaterialInterface*>(SynthNear));
+        TestEqual(TEXT("current format version reports planet_ground"), Kind, FString(TEXT("planet_ground")));
+        TestFalse(TEXT("mismatched orbit reports no orbit match"), bOrbitMatched);
     }
 
     // 2. Host material selection: corpus body refuses foreign orbit maps and selects MI_SC_PlanetGround when

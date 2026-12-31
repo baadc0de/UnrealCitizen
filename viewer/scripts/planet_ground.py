@@ -296,9 +296,13 @@ int nActiveLayers = (topW[0] > 1e-3 ? 1 : 0) + (topW[1] > 1e-3 ? 1 : 0) + (topW[
 int maxCells = nActiveLayers <= 1 ? 3 : 2;
 if (maxCells == 2)
 {
-    float s2 = max(cellW[0] + cellW[1], 1e-4);
-    cellW[0] /= s2;
-    cellW[1] /= s2;
+    // Subtract the dropped 3rd weight so the 2nd cell reaches 0 right where 2nd and 3rd swap rank.
+    float drop = cellW[2];
+    float w0 = max(cellW[0] - drop, 0.0);
+    float w1 = max(cellW[1] - drop, 0.0);
+    float s2 = w0 + w1;
+    if (s2 > 1e-6) { cellW[0] = w0 / s2; cellW[1] = w1 / s2; }
+    else { cellW[0] = 1.0; cellW[1] = 0.0; }
     cellW[2] = 0.0;
 }
 
@@ -341,16 +345,13 @@ for (int li = 0; li < 3; ++li)
         float slice = (float)topId[li];
         float tileM = layerTile[li];
         float invTile = 1.0 / tileM;
-        bool bBiplanar = (layerRock[li] > 0.5) && (slope > 0.13);
+        // Blend planar and 2-plane rock across ~26-33 deg (slope 0.10..0.16); outside the band read only one path.
+        float biplanarBlend = (layerRock[li] > 0.5) ? smoothstep(0.10, 0.16, slope) : 0.0;
 
-        float3 accCol = 0.0;
-        float2 accNxy = 0.0;
-        float accSmooth = 0.0;
-        float accHeight = 0.0;
-        float accW = 0.0;
-
+        float bpG = 0.5, bpB = 0.0, bpSmooth = 0.0, bpHeight = 0.5;
+        float2 bpNxy = 0.0;
         [branch]
-        if (bBiplanar)
+        if (biplanarBlend > 0.0)
         {
             // Slope-gated 2-plane biplanar projection (at most 2 taps); snap tile to divide Wrap cleanly.
             float bpTile = Wrap > 0.0 ? Wrap / max(1.0, round(Wrap / tileM)) : tileM;
@@ -397,13 +398,17 @@ for (int li = 0; li < 3; ++li)
                 float ws = w0 + w1;
                 if (ws > 1e-4) { pW[0] = w0 / ws; pW[1] = w1 / ws; }
             }
-            accCol = float3(0.0, pColG[0] * pW[0] + pColG[1] * pW[1], pColB[0] * pW[0] + pColB[1] * pW[1]);
-            accNxy = pNxy[0] * pW[0] + pNxy[1] * pW[1];
-            accSmooth = pSm[0] * pW[0] + pSm[1] * pW[1];
-            accHeight = pHt[0] * pW[0] + pHt[1] * pW[1];
-            accW = 1.0;
+            bpG = pColG[0] * pW[0] + pColG[1] * pW[1];
+            bpB = pColB[0] * pW[0] + pColB[1] * pW[1];
+            bpNxy = pNxy[0] * pW[0] + pNxy[1] * pW[1];
+            bpSmooth = pSm[0] * pW[0] + pSm[1] * pW[1];
+            bpHeight = pHt[0] * pW[0] + pHt[1] * pW[1];
         }
-        else
+
+        float plG = 0.5, plB = 0.0, plSmooth = 0.0, plHeight = 0.5;
+        float2 plNxy = 0.0;
+        [branch]
+        if (biplanarBlend < 1.0)
         {
             // Stochastic triangle-grid tiling (1 cell on ~60%, 2 on cell joins, 3 only on 1-layer centroid).
             float cG[3] = { 0.5, 0.5, 0.5 };
@@ -458,22 +463,19 @@ for (int li = 0; li < 3; ++li)
                 float ws = w0 + w1 + w2;
                 if (ws > 1e-4) { cW[0] = w0 / ws; cW[1] = w1 / ws; cW[2] = w2 / ws; }
             }
-            accCol = float3(0.0, cG[0] * cW[0] + cG[1] * cW[1] + cG[2] * cW[2],
-                                 cB[0] * cW[0] + cB[1] * cW[1] + cB[2] * cW[2]);
-            accNxy = cN[0] * cW[0] + cN[1] * cW[1] + cN[2] * cW[2];
-            accSmooth = cSm[0] * cW[0] + cSm[1] * cW[1] + cSm[2] * cW[2];
-            accHeight = cHt[0] * cW[0] + cHt[1] * cW[1] + cHt[2] * cW[2];
-            accW = 1.0;
+            plG = cG[0] * cW[0] + cG[1] * cW[1] + cG[2] * cW[2];
+            plB = cB[0] * cW[0] + cB[1] * cW[1] + cB[2] * cW[2];
+            plNxy = cN[0] * cW[0] + cN[1] * cW[1] + cN[2] * cW[2];
+            plSmooth = cSm[0] * cW[0] + cSm[1] * cW[1] + cSm[2] * cW[2];
+            plHeight = cHt[0] * cW[0] + cHt[1] * cW[1] + cHt[2] * cW[2];
         }
 
-        if (accW > 0.0)
-        {
-            lLight[li] = accCol.g;
-            lStone[li] = max(accCol.b * Grain, layerRock[li]);
-            lSmooth[li] = accSmooth;
-            lHeight[li] = accHeight;
-            lNorm[li] = float3(accNxy, sqrt(max(1e-6, 1.0 - dot(accNxy, accNxy))));
-        }
+        lLight[li] = lerp(plG, bpG, biplanarBlend);
+        lStone[li] = max(lerp(plB, bpB, biplanarBlend) * Grain, layerRock[li]);
+        lSmooth[li] = lerp(plSmooth, bpSmooth, biplanarBlend);
+        lHeight[li] = lerp(plHeight, bpHeight, biplanarBlend);
+        float2 accNxy = lerp(plNxy, bpNxy, biplanarBlend);
+        lNorm[li] = float3(accNxy, sqrt(max(1e-6, 1.0 - min(dot(accNxy, accNxy), 0.9999))));
     }
 }
 

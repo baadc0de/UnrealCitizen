@@ -120,6 +120,14 @@ void ConfigureOrbitArray(UTexture2DArray& Texture, const TArray64<uint8>& Pixels
     Texture.AddAssetUserData(KeyData);
 }
 
+void StampPrepVersion(UMaterialInterface& Material)
+{
+    Material.RemoveUserDataOfClass(UUCPlanetGroundVersion::StaticClass());
+    auto* Ver = NewObject<UUCPlanetGroundVersion>(&Material);
+    Ver->Version = UCPlanetGroundFormat::CurrentVersion;
+    Material.AddAssetUserData(Ver);
+}
+
 UTexture2DArray* OrbitArray(const FString& Name, const TArray64<uint8>& Pixels, int32 Edge, bool bColour, const FString& KeyHex, FString& Error)
 {
     auto* Texture = Asset<UTexture2DArray>(Name);
@@ -178,6 +186,7 @@ bool Prepare(const FString& Folder, const FString& Orbit, FString& Error)
     Scalar(TEXT("GroundWrapM"), float(SCTerrainTile::PeriodMm) / 1000.f);
     Scalar(TEXT("GroundMacroM"), 208.f);
     Scalar(TEXT("CoreHalfM"), 0.f);
+    StampPrepVersion(*Material);
     Material->PostEditChange();
     if (!Save(*Material, Error)) return false;
 
@@ -189,6 +198,7 @@ bool Prepare(const FString& Folder, const FString& Orbit, FString& Error)
     BodyEdit.SetScalarParameterValueEditorOnly(FMaterialParameterInfo(TEXT("BodyFadeEndM")), 300000.f * 1024.f / Edge);
     BodyEdit.SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("BodyAlbedo")), BodyColour);
     BodyEdit.SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("BodyNormal")), BodyNormal);
+    StampPrepVersion(*Body);
     Body->PostEditChange();
     return Save(*Body, Error);
 }
