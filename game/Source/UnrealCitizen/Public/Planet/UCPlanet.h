@@ -4,6 +4,7 @@
 // records' layouts and units are in ucsim.h.
 #pragma once
 #include "CoreMinimal.h"
+#include "Planet/UCPlanetPose.h"
 #include "Sim/UCSimSession.h"
 
 /** One planet handle, opened with the corpus flag or a piece folder. Open comes before the object is shared with
