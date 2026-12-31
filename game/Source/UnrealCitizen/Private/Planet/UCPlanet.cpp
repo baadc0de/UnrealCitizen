@@ -33,10 +33,8 @@ uint32 FUCPlanet::Cancel()
 
 uint32 FUCPlanet::Close()
 {
-    if (!Planet) return Closed;
-    Closed = UCSim::Call(UCSim::Api()->planet_close, Planet);
-    Planet = nullptr;
-    return Closed;
+    // Nothing is written here: a second close (the destructor's after an explicit one) is UC_INVALID from the library.
+    return UCSim::Call(UCSim::Api()->planet_close, Planet);
 }
 
 uint32 FUCPlanet::Body(uint32 Index, UcPlanetBodyInfo& Out)

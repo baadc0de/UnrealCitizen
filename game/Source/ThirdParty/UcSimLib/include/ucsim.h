@@ -68,28 +68,31 @@
  * Sky (UC_CAP_SKY, docs/07-sky-and-weather.md section 5): uc_create_at gives a session the tick its
  *  first state is labelled with. uc_sun and uc_local_sun need no session: the sun over a body
  *  (UcSkyBody) at a tick, and the hour, sunrise and sunset at a place on it, bit-equal everywhere.
- *  Planet (UC_CAP_PLANET, WP-W9-planet-in-unreal.md section 5.2): a handle that bakes the ground of seeded
- *  round bodies on its own threads and answers queries from any thread, with no session and no callback into the
- *  host: poll planet_status. planet_open validates the whole config, reads the piece library (a missing or wrong
- *  one is UC_INVALID) and returns at once; the bake (bodies one after another, then each body's six orbit maps)
- *  runs on the library's thread and its failure, or the answer to planet_cancel, shows up in
- *  UcPlanetStatus.result. A body's tiles, bound, height, body info and maps answer UC_NO_DATA until its maps are
- *  in, from any thread, also while later bodies still bake; each call validates the node's shape first
- *  (UC_INVALID), then the body's readiness, then the bounds that need the body's k. planet_height takes a unit
- *  direction in the body frame (its squared length within 2e-6 of 1); heights and positions are millimetres, above
- *  the reference sphere or in the tile's radial frame (UcPlanetTile.center_mm and axes). Orbit maps: planet_map
- *  serves the level the bake painted (10, or k - 6 on a small body), face by face as it goes in, and computes
- *  another level up to UC_PLANET_MAP_LEVEL_MAX on the calling thread; *required is the texel count, and a sizing
- *  call passes texels null with capacity 0 (UC_TOO_SMALL writes only *required). Lifetime: the handle is valid
- *  until planet_close returns. Every call that has entered before or during the close, a second close included,
- *  answers UC_INVALID; the close cancels, joins the bake (until pull request G it may wait for the body being
- *  baked) and frees the handle after the last call in flight has left. A handle whose close has returned is
- *  freed memory: pass it to nothing. planet_cancel is a no-op once the bake has finished. The corpus flag bakes
- *  the config's bodies with the embedded sample pieces (tests; the pieces folder must then be null); the 10 km
- *  corpus body is uc-planet's Planet::test_body(). Buffers: a tile is one UcPlanetTile record plus
- *  UC_PLANET_TILE_POSTS UcPlanetPost, row-major, the four border corners zero; every byte of a surface record is
- *  a share of 255 (soil, scree, rock, sand, cover, litter, moisture, warmth), the rock tint is in sRGB steps of
- *  the rock's red channel. The rules digest does not move by any of this.
+ *  Planet (UC_CAP_PLANET, WP-W9-planet-in-unreal.md section 5.2): a handle that bakes the ground of seeded round
+ *  bodies on its own threads and answers queries from any thread, with no session and no callback into the host:
+ *  poll planet_status. planet_open validates the whole config, reads the piece library (a missing or wrong one is
+ *  UC_INVALID) and returns at once; the bake (bodies one after another, then each body's six orbit maps) runs on
+ *  the library's thread and its failure, or the answer to planet_cancel, shows up in UcPlanetStatus.result. A
+ *  cancel stops the bake after the body, or the face of the orbit maps, that it is working on (until pull request
+ *  G makes that finer), and the result is UC_PLANET_CANCELLED, always when a body or a face was left out; once
+ *  everything is baked it changes nothing. A body's tiles, bound, height, body info and maps answer UC_NO_DATA
+ *  until its maps are in, from any thread, also while later bodies still bake; each call validates the node's
+ *  shape first (UC_INVALID), then the body's readiness, then the bounds that need the body's k. planet_height
+ *  takes a unit direction in the body frame (its squared length within 2e-6 of 1); heights and positions are
+ *  millimetres, above the reference sphere or in the tile's radial frame (UcPlanetTile.center_mm and axes). Orbit
+ *  maps: planet_map serves the level the bake painted (10, or k - 6 on a small body), face by face as it goes in,
+ *  and computes another level up to UC_PLANET_MAP_LEVEL_MAX on the calling thread; *required is the texel count,
+ *  and a sizing call passes texels null with capacity 0 (UC_TOO_SMALL writes only *required). Lifetime: a
+ *  UcPlanet* is a number, not an address, and no two planet_open calls of a process give the same one.
+ *  planet_close cancels, joins the bake (until pull request G it may wait for the body being baked), waits for
+ *  the calls in flight, which are answered as ever, and frees the planet. Every call with that handle that comes
+ *  after the close has begun, a second close included, is UC_INVALID: from any thread, for the life of the
+ *  process, also after the close has returned. The corpus flag bakes the config's bodies with the embedded sample
+ *  pieces (tests; the pieces folder must then be null); the 10 km corpus body is uc-planet's Planet::test_body().
+ *  Buffers: a tile is one UcPlanetTile record plus UC_PLANET_TILE_POSTS UcPlanetPost, row-major, the four border
+ *  corners zero; every byte of a surface record is a share of 255 (soil, scree, rock, sand, cover, litter,
+ *  moisture, warmth), the rock tint is in sRGB steps of the rock's red channel. The rules digest does not move by
+ *  any of this.
  * Nanosecond timestamps are session-local. Grant admission, due, effective and
  * expiry ticks use the common registrar clock. Observer reads use grant_read.
  */
@@ -725,9 +728,8 @@
 #define UC_PLANET_TILE_SIZE_V3_0 144
 
 /*
- One planet handle, opaque behind `*mut UcPlanet`. `entered` counts the calls that have passed the null check
- and not yet returned, `planet_close`'s own included: the close frees the box only when it is the only one left,
- so a call blocked on the lock cannot have the box freed under it.
+ One planet handle, opaque: the value of a `UcPlanet*` is a number the library hands out once and never again,
+ not an address. Nothing dereferences it, so a closed handle is refused, never followed.
  */
 typedef struct UcPlanet UcPlanet;
 
@@ -1519,9 +1521,9 @@ typedef struct UcPlanetConfig {
  callback ever runs from the library. `phase`: `UC_PLANET_PHASE_*`. `body`: the index of the body the bake is
  working on, `total` when none is (ready, cancelled, failed). `done`: bodies finished in the current phase;
  `total`: bodies named by the config. `result`: UC_OK while the bake runs, the failure's code if a body could not
- be baked, `UC_PLANET_CANCELLED` after `planet_cancel` (a cancel takes effect between two bodies until pull
- request G). `pieces_digest`: the piece library's; `map_digests`: each body's ground maps, index order, zeros
- until baked; `generator_version`: the crate's generator (the stored maps' key).
+ be baked, `UC_PLANET_CANCELLED` once a `planet_cancel` has stopped the bake. `pieces_digest`: the piece
+ library's; `map_digests`: each body's ground maps, index order, zeros until baked; `generator_version`: the
+ crate's generator (the stored maps' key).
  */
 typedef struct UCSIM_ALIGNED(8) UcPlanetStatus {
   uint32_t size;
@@ -2103,8 +2105,8 @@ uint32_t uc_grant_read(struct UcSession *session,
 /*
  UC_CAP_PLANET: open a handle that bakes the named bodies on its own threads and answers queries from any
  thread. Validates the whole config, reads the piece library (a missing or wrong one is UC_INVALID) and returns
- at once; the bake's progress is in `planet_status`. On failure the handle is null, except on UC_BAD_FP_MODE,
- which writes nothing.
+ at once; the bake's progress is in `planet_status`. The handle is a number that no other open of this process
+ gets, before or after. On failure the handle is null, except on UC_BAD_FP_MODE, which writes nothing.
 
  # Safety
  `config` must point to an aligned, initialized record readable for the call. `out` must point to separate,
@@ -2118,29 +2120,28 @@ uint32_t uc_planet_open(const struct UcPlanetConfig *config,
  library.
 
  # Safety
- `planet` is a live handle (ucsim.h); `out` is aligned storage for one `UcPlanetStatus` whose size is set.
+ `planet` is any value (ucsim.h); `out` is aligned storage for one `UcPlanetStatus` whose size is set.
  */
 uint32_t uc_planet_status(struct UcPlanet *planet,
                           struct UcPlanetStatus *out);
 
 /*
- UC_CAP_PLANET: stop the bake at the next body boundary. Until pull request G a cancel takes effect between two
- bodies; the bodies already baked stay answerable, and `planet_status` reports `UC_PLANET_CANCELLED`. A no-op
- once the bake has finished; UC_INVALID on a closed handle.
+ UC_CAP_PLANET: stop the bake after the body, or the face of the orbit maps, that it is working on (until pull
+ request G makes that finer); what is already baked stays answerable. `planet_status` then reports
+ `UC_PLANET_CANCELLED`, always when a body or a face was left out. A no-op once everything is baked.
 
  # Safety
- `planet` is a live handle (ucsim.h).
+ `planet` is any value (ucsim.h).
  */
 uint32_t uc_planet_cancel(struct UcPlanet *planet);
 
 /*
- UC_CAP_PLANET: take the handle down. Cancels the bake, joins it (until pull request G a close may wait for the
- body being baked), then frees the handle after the last call in flight has left: calls and closes that enter
- before or during the close answer UC_INVALID. A handle whose close has returned is freed memory: pass it to
- nothing (ucsim.h names the horizon).
+ UC_CAP_PLANET: close the handle: cancel the bake, join it (until pull request G that may wait for the body being
+ baked), wait for the calls in flight, free the planet. Every call with this handle that comes
+ after the close has begun, a second close included, is UC_INVALID, from any thread, for the life of the process.
 
  # Safety
- Pass a live handle exactly once, and call nothing with it after this returns.
+ `planet` is any value (ucsim.h).
  */
 uint32_t uc_planet_close(struct UcPlanet *planet);
 
@@ -2149,7 +2150,7 @@ uint32_t uc_planet_close(struct UcPlanet *planet);
  config row. UC_INVALID for an index out of range; UC_NO_DATA until the body's maps are in.
 
  # Safety
- `planet` is a live handle (ucsim.h); `out` is aligned storage for one `UcPlanetBodyInfo` whose size is set.
+ `planet` is any value (ucsim.h); `out` is aligned storage for one `UcPlanetBodyInfo` whose size is set.
  */
 uint32_t uc_planet_body(struct UcPlanet *planet,
                         uint32_t body,
@@ -2163,7 +2164,7 @@ uint32_t uc_planet_body(struct UcPlanet *planet,
  and paint rule, bit for bit.
 
  # Safety
- `planet` is a live handle (ucsim.h). `tile` is aligned storage for one `UcPlanetTile` whose size is set; `posts`
+ `planet` is any value (ucsim.h). `tile` is aligned storage for one `UcPlanetTile` whose size is set; `posts`
  is aligned storage for `UC_PLANET_TILE_POSTS` posts. Both are exclusively writable for this call alone.
  */
 uint32_t uc_planet_tile(struct UcPlanet *planet,
@@ -2180,7 +2181,7 @@ uint32_t uc_planet_tile(struct UcPlanet *planet,
  reference sphere. The node's shape first (UC_INVALID), then the body's readiness (UC_NO_DATA), then the level.
 
  # Safety
- `planet` is a live handle (ucsim.h); `out` is aligned, writable storage for two i32.
+ `planet` is any value (ucsim.h); `out` is aligned, writable storage for two i32.
  */
 uint32_t uc_planet_bound(struct UcPlanet *planet,
                          uint32_t body,
@@ -2197,7 +2198,7 @@ uint32_t uc_planet_bound(struct UcPlanet *planet,
  maps are in.
 
  # Safety
- `planet` is a live handle (ucsim.h); `direction` is aligned and readable for three f64; `out` is aligned,
+ `planet` is any value (ucsim.h); `direction` is aligned and readable for three f64; `out` is aligned,
  writable storage for one i32.
  */
 uint32_t uc_planet_height(struct UcPlanet *planet,
@@ -2213,7 +2214,7 @@ uint32_t uc_planet_height(struct UcPlanet *planet,
  Nothing is written on a wrong body, face or level.
 
  # Safety
- `planet` is a live handle (ucsim.h). `required` is aligned, writable storage for one u32; for nonzero
+ `planet` is any value (ucsim.h). `required` is aligned, writable storage for one u32; for nonzero
  `capacity`, `texels` is aligned, exclusively writable storage for that many texels.
  */
 uint32_t uc_planet_map(struct UcPlanet *planet,

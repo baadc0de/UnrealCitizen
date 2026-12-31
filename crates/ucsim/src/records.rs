@@ -1055,9 +1055,9 @@ pub struct UcPlanetBody {
 /// callback ever runs from the library. `phase`: `UC_PLANET_PHASE_*`. `body`: the index of the body the bake is
 /// working on, `total` when none is (ready, cancelled, failed). `done`: bodies finished in the current phase;
 /// `total`: bodies named by the config. `result`: UC_OK while the bake runs, the failure's code if a body could not
-/// be baked, `UC_PLANET_CANCELLED` after `planet_cancel` (a cancel takes effect between two bodies until pull
-/// request G). `pieces_digest`: the piece library's; `map_digests`: each body's ground maps, index order, zeros
-/// until baked; `generator_version`: the crate's generator (the stored maps' key).
+/// be baked, `UC_PLANET_CANCELLED` once a `planet_cancel` has stopped the bake. `pieces_digest`: the piece
+/// library's; `map_digests`: each body's ground maps, index order, zeros until baked; `generator_version`: the
+/// crate's generator (the stored maps' key).
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcPlanetStatus {

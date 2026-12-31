@@ -2,21 +2,23 @@
 //! the whole config, reads the piece library and returns at once, and the bake runs on the library's own thread —
 //! bodies one after another, then each body's six orbit maps. The other slots answer from any thread, without a
 //! session and without a callback into the host. `ucsim.h` carries the contract: which call refuses what, the
-//! buffers' layouts and units, and how far a stale handle is recognised.
+//! buffers' layouts and units, and that a closed handle is recognised for the life of the process.
 use crate::records::*;
 use std::{
+    collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
     },
-    thread::{Builder, JoinHandle},
+    thread::{Builder, JoinHandle, sleep},
+    time::Duration,
 };
 use uc_planet::paint::{PaintMap, Painter};
 use uc_planet::{Body, GENERATOR_VERSION, Node, Planet, Pieces};
 
-use crate::{CallResult, Sizes, aligned, fpmode, guard, input, output, prefix, record, write, write_record};
+use crate::{CallResult, Sizes, aligned, guard, input, output, prefix, record, write, write_record};
 
 /// A lock whose data survives a panic elsewhere: the slots hold Arcs and plain values, and a panic between two
 /// writes leaves them consistent.
@@ -24,16 +26,20 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One planet handle, opaque behind `*mut UcPlanet`. `entered` counts the calls that have passed the null check
-/// and not yet returned, `planet_close`'s own included: the close frees the box only when it is the only one left,
-/// so a call blocked on the lock cannot have the box freed under it.
-pub struct UcPlanet {
-    entered: AtomicUsize,
-    shared: Mutex<Option<Arc<Shared>>>,
+/// One planet handle, opaque: the value of a `UcPlanet*` is a number the library hands out once and never again,
+/// not an address. Nothing dereferences it, so a closed handle is refused, never followed.
+pub struct UcPlanet;
+
+/// The open handles of the process, by number. The lock is held only to look a number up, to put one in or to take
+/// one out: never while a bake, a join, a query or a drop of the shared state runs.
+struct Handles {
+    last: usize,
+    open: BTreeMap<usize, Arc<Shared>>,
 }
 
-/// Everything the calls share. The Arc's count is the calls in flight: `planet_close` drops its own clone, and the
-/// last call to leave frees the bake's state with it.
+static HANDLES: Mutex<Handles> = Mutex::new(Handles { last: 0, open: BTreeMap::new() });
+
+/// Everything the calls share. Each call works on its own clone of the Arc; a close waits until its own is the last.
 struct Shared {
     seed: u64,
     threads: usize,
@@ -65,9 +71,10 @@ struct Baked {
 }
 
 impl Shared {
-    /// The bake thread: bodies one after another, then each body's orbit maps, then ready. A cancel takes effect
-    /// between two bodies until pull request G (WP-W9 §5.2); every failure lands in `result`, and the handle stays
-    /// answerable. Unwinds end here: the entry points' guard is not on this thread.
+    /// The bake thread: bodies one after another, then each body's orbit maps, then ready. A cancel is seen before
+    /// each body and each face of the orbit maps, and after the last one (until pull request G makes it finer,
+    /// WP-W9 §5.2); every failure lands in `result`, and the handle stays answerable. Unwinds end here: the entry
+    /// points' guard is not on this thread.
     fn bake(self: &Arc<Self>) {
         if catch_unwind(AssertUnwindSafe(|| self.bake_bodies())).is_err() {
             self.stop(UC_PANIC);
@@ -118,15 +125,15 @@ impl Shared {
         self.phase.store(UC_PLANET_PHASE_ORBIT, SeqCst);
         self.done.store(0, SeqCst);
         for index in 0..self.bodies.len() {
-            if self.cancel.load(SeqCst) {
-                self.stop(UC_PLANET_CANCELLED);
-                return;
-            }
             self.body.store(index as u32, SeqCst);
             let baked = lock(&self.baked)[index]
                 .clone()
                 .expect("the maps phase baked every body");
             for face in 0..6u8 {
+                if self.cancel.load(SeqCst) {
+                    self.stop(UC_PLANET_CANCELLED);
+                    return;
+                }
                 // A panic painting one face ends the bake in `result` (the handle stays answerable for the rest).
                 let map = match catch_unwind(AssertUnwindSafe(|| {
                     baked.planet.map(face, baked.orbit_level, &self.painter, self.threads)
@@ -144,6 +151,11 @@ impl Shared {
                 lock(&baked.orbit)[usize::from(face)] = Some(Arc::new(map));
             }
             self.done.store(index as u32 + 1, SeqCst);
+        }
+        // Nobody reads it after this: a cancel that comes later changes nothing.
+        if self.cancel.load(SeqCst) {
+            self.stop(UC_PLANET_CANCELLED);
+            return;
         }
         self.phase.store(UC_PLANET_PHASE_READY, SeqCst);
         self.body.store(self.bodies.len() as u32, SeqCst);
@@ -254,33 +266,19 @@ fn open_shared(cfg: UcPlanetConfig) -> Result<Shared, u32> {
     })
 }
 
-/// Every slot but `planet_close`: check the floating-point mode, count this call on the handle, take the shared
-/// state under the handle's lock (a closed handle answers UC_INVALID) and end any unwind here.
-fn planet_call(handle: *mut UcPlanet, call: impl FnOnce(&Arc<Shared>) -> CallResult) -> u32 {
-    if let Err(code) = fpmode::check() {
-        return code;
-    }
-    // SAFETY: the caller passes a live handle (ucsim.h); the box lives until planet_close has seen every entered
-    // call out, this one included.
-    let Some(h) = (unsafe { handle.as_ref() }) else { return UC_INVALID };
-    h.entered.fetch_add(1, SeqCst);
-    let shared = lock(&h.shared).clone();
-    let result = match &shared {
-        Some(shared) => catch_unwind(AssertUnwindSafe(|| call(shared))),
-        None => Ok(Err(UC_INVALID)),
-    };
-    h.entered.fetch_sub(1, SeqCst);
-    match result {
-        Ok(Ok(())) => UC_OK,
-        Ok(Err(code)) => code,
-        Err(_) => UC_PANIC,
-    }
+/// Every slot that takes a handle, but `planet_close`: the call works on its own clone of what the number names,
+/// with the table's lock let go. A number that names nothing (closed, null) is UC_INVALID.
+fn planet_call(handle: *mut UcPlanet, call: impl FnOnce(&Shared) -> CallResult) -> u32 {
+    guard(|| {
+        let shared = lock(&HANDLES).open.get(&handle.addr()).cloned().ok_or(UC_INVALID)?;
+        call(&shared)
+    })
 }
 
 /// UC_CAP_PLANET: open a handle that bakes the named bodies on its own threads and answers queries from any
 /// thread. Validates the whole config, reads the piece library (a missing or wrong one is UC_INVALID) and returns
-/// at once; the bake's progress is in `planet_status`. On failure the handle is null, except on UC_BAD_FP_MODE,
-/// which writes nothing.
+/// at once; the bake's progress is in `planet_status`. The handle is a number that no other open of this process
+/// gets, before or after. On failure the handle is null, except on UC_BAD_FP_MODE, which writes nothing.
 ///
 /// # Safety
 /// `config` must point to an aligned, initialized record readable for the call. `out` must point to separate,
@@ -298,13 +296,14 @@ pub unsafe extern "C" fn uc_planet_open(config: *const UcPlanetConfig, out: *mut
             })
             .map_err(|_| UC_INVALID)?;
         *lock(&shared.bake) = Some(bake);
-        write(
-            out,
-            Box::into_raw(Box::new(UcPlanet {
-                entered: AtomicUsize::new(0),
-                shared: Mutex::new(Some(shared)),
-            })),
-        )
+        let number = {
+            let mut handles = lock(&HANDLES);
+            handles.last += 1;
+            let number = handles.last;
+            handles.open.insert(number, shared);
+            number
+        };
+        write(out, ptr::without_provenance_mut(number))
     })
 }
 
@@ -312,18 +311,18 @@ pub unsafe extern "C" fn uc_planet_open(config: *const UcPlanetConfig, out: *mut
 /// library.
 ///
 /// # Safety
-/// `planet` is a live handle (ucsim.h); `out` is aligned storage for one `UcPlanetStatus` whose size is set.
+/// `planet` is any value (ucsim.h); `out` is aligned storage for one `UcPlanetStatus` whose size is set.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_planet_status(planet: *mut UcPlanet, out: *mut UcPlanetStatus) -> u32 {
     planet_call(planet, |shared| unsafe { write_record(out, shared.status()) })
 }
 
-/// UC_CAP_PLANET: stop the bake at the next body boundary. Until pull request G a cancel takes effect between two
-/// bodies; the bodies already baked stay answerable, and `planet_status` reports `UC_PLANET_CANCELLED`. A no-op
-/// once the bake has finished; UC_INVALID on a closed handle.
+/// UC_CAP_PLANET: stop the bake after the body, or the face of the orbit maps, that it is working on (until pull
+/// request G makes that finer); what is already baked stays answerable. `planet_status` then reports
+/// `UC_PLANET_CANCELLED`, always when a body or a face was left out. A no-op once everything is baked.
 ///
 /// # Safety
-/// `planet` is a live handle (ucsim.h).
+/// `planet` is any value (ucsim.h).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_planet_cancel(planet: *mut UcPlanet) -> u32 {
     planet_call(planet, |shared| {
@@ -332,46 +331,35 @@ pub unsafe extern "C" fn uc_planet_cancel(planet: *mut UcPlanet) -> u32 {
     })
 }
 
-/// UC_CAP_PLANET: take the handle down. Cancels the bake, joins it (until pull request G a close may wait for the
-/// body being baked), then frees the handle after the last call in flight has left: calls and closes that enter
-/// before or during the close answer UC_INVALID. A handle whose close has returned is freed memory: pass it to
-/// nothing (ucsim.h names the horizon).
+/// UC_CAP_PLANET: close the handle: cancel the bake, join it (until pull request G that may wait for the body being
+/// baked), wait for the calls in flight, free the planet. Every call with this handle that comes
+/// after the close has begun, a second close included, is UC_INVALID, from any thread, for the life of the process.
 ///
 /// # Safety
-/// Pass a live handle exactly once, and call nothing with it after this returns.
+/// `planet` is any value (ucsim.h).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_planet_close(planet: *mut UcPlanet) -> u32 {
-    if let Err(code) = fpmode::check() {
-        return code;
-    }
-    // SAFETY: as the contract above; the box lives until this call frees it, after every entered call has left.
-    let Some(h) = (unsafe { planet.as_ref() }) else { return UC_INVALID };
-    h.entered.fetch_add(1, SeqCst);
-    let Some(shared) = lock(&h.shared).take() else {
-        // A second close, while the first waits or after it: the first has not freed the box while this waits.
-        h.entered.fetch_sub(1, SeqCst);
-        return UC_INVALID;
-    };
-    shared.cancel.store(true, SeqCst);
-    if let Some(bake) = lock(&shared.bake).take() {
-        let _ = bake.join();
-    }
-    // The calls in flight hold Arc clones and leave on their own; this waits for the entered count to fall to this
-    // call alone, then the box, and with the last clone the bake's state, are freed.
-    while h.entered.load(SeqCst) > 1 {
-        std::thread::yield_now();
-    }
-    h.entered.fetch_sub(1, SeqCst);
-    drop(shared);
-    drop(unsafe { Box::from_raw(planet) });
-    UC_OK
+    guard(|| {
+        let shared = lock(&HANDLES).open.remove(&planet.addr()).ok_or(UC_INVALID)?;
+        shared.cancel.store(true, SeqCst);
+        let bake = lock(&shared.bake).take();
+        if let Some(bake) = bake {
+            let _ = bake.join();
+        }
+        // The number is out of the table, so nobody takes a new clone: the count only falls, and at one the calls
+        // in flight have left. They may still paint a whole map: sleep, not spin.
+        while Arc::strong_count(&shared) > 1 {
+            sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    })
 }
 
 /// UC_CAP_PLANET: one baked body (`UcPlanetBodyInfo`): its lattice level k, the tile levels it serves and its
 /// config row. UC_INVALID for an index out of range; UC_NO_DATA until the body's maps are in.
 ///
 /// # Safety
-/// `planet` is a live handle (ucsim.h); `out` is aligned storage for one `UcPlanetBodyInfo` whose size is set.
+/// `planet` is any value (ucsim.h); `out` is aligned storage for one `UcPlanetBodyInfo` whose size is set.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_planet_body(
     planet: *mut UcPlanet,
@@ -405,7 +393,7 @@ pub unsafe extern "C" fn uc_planet_body(
 /// and paint rule, bit for bit.
 ///
 /// # Safety
-/// `planet` is a live handle (ucsim.h). `tile` is aligned storage for one `UcPlanetTile` whose size is set; `posts`
+/// `planet` is any value (ucsim.h). `tile` is aligned storage for one `UcPlanetTile` whose size is set; `posts`
 /// is aligned storage for `UC_PLANET_TILE_POSTS` posts. Both are exclusively writable for this call alone.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_planet_tile(
@@ -471,7 +459,7 @@ pub unsafe extern "C" fn uc_planet_tile(
 /// reference sphere. The node's shape first (UC_INVALID), then the body's readiness (UC_NO_DATA), then the level.
 ///
 /// # Safety
-/// `planet` is a live handle (ucsim.h); `out` is aligned, writable storage for two i32.
+/// `planet` is any value (ucsim.h); `out` is aligned, writable storage for two i32.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_planet_bound(
     planet: *mut UcPlanet,
@@ -505,7 +493,7 @@ pub unsafe extern "C" fn uc_planet_bound(
 /// maps are in.
 ///
 /// # Safety
-/// `planet` is a live handle (ucsim.h); `direction` is aligned and readable for three f64; `out` is aligned,
+/// `planet` is any value (ucsim.h); `direction` is aligned and readable for three f64; `out` is aligned,
 /// writable storage for one i32.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_planet_height(
@@ -534,7 +522,7 @@ pub unsafe extern "C" fn uc_planet_height(
 /// Nothing is written on a wrong body, face or level.
 ///
 /// # Safety
-/// `planet` is a live handle (ucsim.h). `required` is aligned, writable storage for one u32; for nonzero
+/// `planet` is any value (ucsim.h). `required` is aligned, writable storage for one u32; for nonzero
 /// `capacity`, `texels` is aligned, exclusively writable storage for that many texels.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_planet_map(

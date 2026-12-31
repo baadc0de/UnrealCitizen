@@ -6,7 +6,9 @@
 #include "CoreMinimal.h"
 #include "Sim/UCSimSession.h"
 
-/** One planet handle: opened with the corpus flag or a piece folder, closed once. */
+/** One planet handle, opened with the corpus flag or a piece folder. Open comes before the object is shared with
+ *  other threads: it writes the handle, and nothing does after it. Then every method runs on any thread, Close too,
+ *  also beside each other; the destructor, as always, after the last of them. */
 class UNREALCITIZEN_API FUCPlanet
 {
 public:
@@ -18,12 +20,11 @@ public:
     FUCPlanet& operator=(const FUCPlanet&) = delete;
     /** The bake's progress; poll from any thread (no callback ever runs from the library). */
     uint32 Status(UcPlanetStatus& Out);
-    /** Stop the bake at the next body boundary; a no-op once it has finished. */
+    /** Stop the bake at the next body or face boundary; a no-op once everything is baked. */
     uint32 Cancel();
-    /** Close once: cancels, joins the bake, frees after the last call in flight has left. Idempotent: a second
-     *  close reports the first's code. */
+    /** Cancels, joins the bake, waits for the calls in flight and frees the planet. Every call that comes after it,
+     *  a second Close included, answers UC_INVALID and does nothing. */
     uint32 Close();
-    bool IsClosed() const { return Planet == nullptr; }
     /** One baked body: its lattice level k and the tile levels it serves. */
     uint32 Body(uint32 Index, UcPlanetBodyInfo& Out);
     /** One tile into the record and UC_PLANET_TILE_POSTS posts (row-major, border corners zero). */
@@ -37,6 +38,5 @@ public:
 
 private:
     FUCPlanet(UcPlanet* In) : Planet(In) {}
-    UcPlanet* Planet = nullptr;
-    uint32 Closed = UC_INVALID;
+    UcPlanet* const Planet;
 };

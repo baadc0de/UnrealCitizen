@@ -74,10 +74,10 @@ bool FUCPlanetTileTest::RunTest(const FString&)
     double NotUnit[3] = {2.0, 0.0, 0.0};
     TestEqual(TEXT("not a unit vector"), Planet->Height(0, NotUnit, HeightMm), uint32(UC_INVALID));
 
-    // Close once; the wrapper reports the first close's code from then on.
+    // The library knows a closed handle: a second close and a call after it are answers.
     TestEqual(TEXT("close"), Planet->Close(), uint32(UC_OK));
-    TestTrue(TEXT("closed"), Planet->IsClosed());
-    TestEqual(TEXT("a second close reports the first"), Planet->Close(), uint32(UC_OK));
+    TestEqual(TEXT("a second close"), Planet->Close(), uint32(UC_INVALID));
+    TestEqual(TEXT("a status after the close"), Planet->Status(St), uint32(UC_INVALID));
     return true;
 }
 #endif

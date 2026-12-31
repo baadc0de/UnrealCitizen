@@ -118,7 +118,7 @@ New `crates/ucsim/src/planet.rs`; `ucsim` gains the dependency on `uc-planet`. T
 |---|---|
 | `planet_open(config)` → handle | config: seed, bodies (id, radius, sea, relief), piece folder, cache folder, threads, the corpus flag, the star's latitude for the paint rule. Returns at once; bakes on its own threads, one body after another, then the orbit maps. From pull request G it loads stored maps instead |
 | `planet_status` | phase (maps, orbit maps, ready), body, done, total, result code, digests, generator version. Polled; no callback ever runs from Rust into Unreal |
-| `planet_cancel`, `planet_close` | close cancels, then joins. Until pull request G a cancel takes effect between two bodies, and a close may wait for a bake. The handle counts the calls in flight and frees after the last |
+| `planet_cancel`, `planet_close` | close cancels, joins, and frees after the calls in flight. Until pull request G a cancel takes effect between two bodies or two faces of the orbit maps, and a close may wait for a bake. A handle is a number that is never used twice, so a closed one is refused for the life of the process |
 | `planet_body` | k, radius, sea level, level count |
 | `planet_tile` | section 5.1, into the caller's buffers; any thread; as soon as the body's maps are in |
 | `planet_bound`, `planet_height` | least and greatest height of a node; the height under a direction, for the camera's floor and the 1 cm gate |

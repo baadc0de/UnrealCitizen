@@ -1,8 +1,9 @@
 //! The planet handle through the C ABI (WP-W9 §5.2, `UC_CAP_PLANET`): the corpus body's ground through the
 //! interface equals the crate's bit for bit — its tile, bound, height and orbit maps; every wrong input is an
 //! answer, not a panic; the bake runs beside the caller, its status moves from maps to ready, a cancel and a close
-//! during it come back; four threads ask while a fifth closes. The corpus body is `Planet::test_body()`'s (10 km,
-//! the embedded sample pieces), opened with the corpus flag.
+//! during it come back, the orbit maps included; four threads ask while a fifth closes; a closed handle is refused
+//! for the life of the process. The corpus body is `Planet::test_body()`'s (10 km, the embedded sample pieces),
+//! opened with the corpus flag.
 use std::{
     mem::MaybeUninit,
     ptr, thread,
@@ -371,8 +372,8 @@ fn a_cancel_and_a_close_during_a_bake_come_back() {
 fn four_threads_ask_while_a_fifth_closes() {
     let planet = open_corpus(&[[0, 10_000, 0, 65_536]]);
     wait_ready(planet, 60);
-    // Each thread asks one finest tile; the calls in flight drain before the close frees the handle. A raw
-    // pointer is not Send: it crosses as an address and becomes a pointer again on the far side.
+    // Each thread asks one finest tile; the close waits for the calls in flight. A raw pointer is not Send: it
+    // crosses as an address and becomes a pointer again on the far side.
     let results: Vec<u32> = thread::scope(|scope| {
         let asks: Vec<_> = (0..4u32)
             .map(|t| {
@@ -393,24 +394,67 @@ fn four_threads_ask_while_a_fifth_closes() {
 }
 
 #[test]
-fn a_second_close_and_calls_during_a_close_are_refused() {
-    let planet = open_corpus(&[[0, 10_000, 0, 65_536]]);
-    wait_ready(planet, 60);
-    // A long call in flight — an orbit map of a level the bake did not paint, computed on the calling thread —
-    // holds the close in its wait, where a second close and a status call find the handle dead but in memory.
-    let held = {
-        let address = planet as usize;
-        thread::spawn(move || map(address as *mut UcPlanet, 0, 0, 10).0)
+fn a_closed_handle_is_refused_for_the_life_of_the_process() {
+    let refused = |planet| {
+        assert_eq!(unsafe { uc_planet_status(planet, &mut UcPlanetStatus::default()) }, UC_INVALID);
+        assert_eq!(unsafe { uc_planet_body(planet, 0, &mut UcPlanetBodyInfo::default()) }, UC_INVALID);
+        assert_eq!(tile(planet, 0, 0, 0, 0, 0).0, UC_INVALID);
+        assert_eq!(unsafe { uc_planet_cancel(planet) }, UC_INVALID);
+        assert_eq!(unsafe { uc_planet_close(planet) }, UC_INVALID);
     };
-    thread::sleep(Duration::from_millis(200));
-    let closer = {
-        let address = planet as usize;
-        thread::spawn(move || unsafe { uc_planet_close(address as *mut UcPlanet) })
-    };
-    thread::sleep(Duration::from_millis(50));
-    assert_eq!(unsafe { uc_planet_close(planet) }, UC_INVALID);
-    let mut out = UcPlanetStatus::default();
-    assert_eq!(unsafe { uc_planet_status(planet, &mut out) }, UC_INVALID);
-    assert_eq!(closer.join().unwrap(), UC_OK);
-    assert!(matches!(held.join().unwrap(), UC_OK | UC_INVALID));
+    let first = open_corpus(&[[0, 10_000, 0, 65_536]]);
+    // Two closes at once: one of them has it, whichever comes first.
+    let mut closes = thread::scope(|scope| {
+        let address = first as usize;
+        [(); 2]
+            .map(|()| scope.spawn(move || unsafe { uc_planet_close(address as *mut UcPlanet) }))
+            .map(|close| close.join().unwrap())
+    });
+    closes.sort();
+    assert_eq!(closes, [UC_OK, UC_INVALID]);
+    refused(first);
+    // A later open gives another handle, and does not bring the old one back.
+    let second = open_corpus(&[[0, 10_000, 0, 65_536]]);
+    assert_ne!(first, second);
+    refused(first);
+    assert_eq!(status(second).result, UC_OK);
+    assert_eq!(unsafe { uc_planet_close(second) }, UC_OK);
+}
+
+#[test]
+fn a_cancel_during_the_last_bodys_orbit_maps_is_answered() {
+    // Whether a face is in tells where the bake is, without a clock: a cancel that comes back after face `seen` is in
+    // and before face `missing` is was given while the bake worked between the two. One that came too late (the
+    // machine is busy) is tried again with a new handle.
+    let level = 8; // what the bake paints on the corpus body: k - 6
+    let is_in = |planet, face| map(planet, 0, face, level).0 == UC_OK;
+    for (seen, missing) in [(0, 4), (4, 5)] {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            assert!(Instant::now() < until, "no cancel came between the faces {seen} and {missing}");
+            let planet = open_corpus(&[[0, 10_000, 0, 65_536]]);
+            while !is_in(planet, seen) {
+                assert!(Instant::now() < until, "face {seen} never came: {:?}", status(planet));
+                thread::yield_now();
+            }
+            assert_eq!(unsafe { uc_planet_cancel(planet) }, UC_OK);
+            let hit = !is_in(planet, missing);
+            let mut out = status(planet);
+            while out.phase != UC_PLANET_PHASE_READY && out.result == UC_OK {
+                assert!(Instant::now() < until, "the bake did not end: {out:?}");
+                thread::yield_now();
+                out = status(planet);
+            }
+            if hit {
+                assert_eq!((out.phase, out.result), (UC_PLANET_PHASE_ORBIT, UC_PLANET_CANCELLED));
+                // Before face 4 was in, face 5 had not begun: it is left out. The body's own maps stay.
+                assert!(missing == 5 || !is_in(planet, 5), "the bake went on after the cancel");
+                assert_eq!(tile(planet, 0, 0, 0, 0, 0).0, UC_OK);
+            }
+            assert_eq!(unsafe { uc_planet_close(planet) }, UC_OK);
+            if hit {
+                break;
+            }
+        }
+    }
 }
