@@ -1,11 +1,26 @@
 #include "Planet/UCPlanetSea.h"
 #include "Planet/SCPlanetLattice.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshResources.h"
 
 namespace
 {
 constexpr int32 SeaSlot = 1;
+constexpr int32 SkirtSlot = 2;
+}
+
+UMaterialInstanceDynamic* UCPlanetSea::CreateMaterial(UObject& Owner)
+{
+    UMaterialInterface* Master = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_PlanetSea.M_SC_PlanetSea"));
+    return Master ? UMaterialInstanceDynamic::Create(Master, &Owner) : nullptr;
+}
+
+float UCPlanetSea::PhaseAtTick(uint64 Tick)
+{
+    // The shader rounds each frequency to whole cycles in these 64 seconds.
+    constexpr uint64 PeriodTicks = 64 * 60;
+    return float(Tick % PeriodTicks) / float(PeriodTicks);
 }
 
 void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost> Posts, double RadiusM, int32 SeaMm,
@@ -43,6 +58,10 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
     check(Sea.GetValue() == SeaSlot);
     Attributes.GetPolygonGroupMaterialSlotNames()[Sea] = TEXT("Slot_1");
     Out.MaterialNames.Add(TEXT("Sea"));
+    const FPolygonGroupID Skirt = Mesh.CreatePolygonGroup();
+    check(Skirt.GetValue() == SkirtSlot);
+    Attributes.GetPolygonGroupMaterialSlotNames()[Skirt] = TEXT("Slot_2");
+    Out.MaterialNames.Add(TEXT("SeaSkirt"));
     auto Positions = Attributes.GetVertexPositions();
     auto Normals = Attributes.GetVertexInstanceNormals();
     auto Tangents = Attributes.GetVertexInstanceTangents();
@@ -107,14 +126,14 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
         const int32 Next = (I + 1) % Edge.Num();
         const FVertexInstanceID A = Grid[Edge[I].Y * Side + Edge[I].X];
         const FVertexInstanceID B = Grid[Edge[Next].Y * Side + Edge[Next].X];
-        Mesh.CreateTriangle(Sea, {A, B, Bottom[I]});
-        Mesh.CreateTriangle(Sea, {B, Bottom[Next], Bottom[I]});
+        Mesh.CreateTriangle(Skirt, {A, B, Bottom[I]});
+        Mesh.CreateTriangle(Skirt, {B, Bottom[Next], Bottom[I]});
     }
 }
 
 void UCPlanetSea::SetSectionFlags(FSCPlainMeshData& Mesh)
 {
-    // The sea receives terrain shadows. Its LOD skirts must not shade neighbouring water.
+    // The flat surface closes the horizon. Only the skirts stay out of shadow maps.
     for (FStaticMeshSection& Section : Mesh.Render->LODResources[0].Sections)
-        if (Section.MaterialIndex == SeaSlot) Section.bCastShadow = false;
+        if (Section.MaterialIndex == SkirtSlot) Section.bCastShadow = false;
 }

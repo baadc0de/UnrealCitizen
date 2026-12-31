@@ -37,6 +37,7 @@ const float4 waves[15] = {
     float4(170, 768, -146, .027), float4(-185, 1098, 338, .021)
 };
 const float3 wind = float3(.453, .731, -.511);
+const float periodSeconds = 64.0;
 const int cells[3] = { 8, 64, 512 };
 // Envelopes drift at half the representative deep-water phase speed of each band.
 const float groupSpeed[3] = { 3.06, 1.25, .40 };
@@ -65,8 +66,14 @@ float foam = 0;
     float4 packet = .5;
     [branch] if (packetDetail > 0)
     {
-        float3 drift = wind * (Time * groupSpeed[band] / 256.0);
-        packet = lerp(.5, noise.Sample(origin * cells[band], (p - drift) * cells[band]), packetDetail);
+        float3 travel = wind * (periodSeconds * groupSpeed[band] / 256.0);
+        float3 sampleAt = (p - WavePhase * travel) * cells[band];
+        int3 cell = origin * cells[band];
+        float4 pattern = noise.Sample(cell, sampleAt);
+        // Wrap the travelling packets with a smooth crossfade. The noise never repeats in space.
+        [branch] if (WavePhase > .875)
+            pattern = lerp(pattern, noise.Sample(cell, sampleAt + cells[band] * travel), smoothstep(.875, 1, WavePhase));
+        packet = lerp(.5, pattern, packetDetail);
     }
     float damping = smoothstep(.04, shallowDepth[band], Depth);
 
@@ -83,9 +90,9 @@ float foam = 0;
         variance += .5 * amplitude * amplitude * squaredProjection * (1 - visible * visible);
         [branch] if (visible > 0)
         {
-            // f² = g |k| / (2π) in cycles per second, with k in cycles per metre.
-            float frequency = sqrt(1.5607765 * length(k) / 256.0);
-            float phase = frac(dot(w.xyz, p)) + 1.85 * (packet[wave & 3] - .5) - frac(Time * frequency);
+            // Round each carrier's deep-water frequency to whole cycles per period.
+            float cycles = round(periodSeconds * sqrt(1.5607765 * length(w.xyz) / 256.0));
+            float phase = frac(dot(w.xyz, p)) + 1.85 * (packet[wave & 3] - .5) - frac(WavePhase * cycles);
             slope += k * (rsqrt(dot(w.xyz, w.xyz)) * amplitude * visible * cos(6.2831853 * phase));
         }
     }

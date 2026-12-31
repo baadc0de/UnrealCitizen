@@ -61,6 +61,49 @@ private:
     static FName Tag() { return TEXT("SCSky"); }
 };
 
+/** A process-wide lookup serves every body view, so it must reach the farthest active view. */
+class FSCBodyAerialDepth
+{
+public:
+    static TSharedRef<FSCBodyAerialDepth> Hold()
+    {
+        static TWeakPtr<FSCBodyAerialDepth> Held;
+        TSharedPtr<FSCBodyAerialDepth> Now = Held.Pin();
+        if (!Now) Held = Now = MakeShared<FSCBodyAerialDepth>();
+        return Now.ToSharedRef();
+    }
+
+    FSCBodyAerialDepth()
+    {
+        if (const IConsoleVariable* Depth = AerialDepth()) BaselineKm = Depth->GetFloat();
+    }
+
+    void Set(const FSCSky& Sky, float HorizonKm)
+    {
+        const float RequestKm = BaselineKm > 0.f && HorizonKm > BaselineKm ? 8.f * FMath::CeilToFloat(HorizonKm / 8.f) : 0.f;
+        if (Requests.FindRef(&Sky) == RequestKm) return;
+        if (RequestKm > 0.f) Requests.Add(&Sky, RequestKm);
+        else Requests.Remove(&Sky);
+
+        float FarthestKm = 0.f;
+        for (const auto& Entry : Requests) FarthestKm = FMath::Max(FarthestKm, Entry.Value);
+        if (FarthestKm == AppliedKm) return;
+        if (IConsoleVariable* Depth = AerialDepth())
+        {
+            if (FarthestKm > 0.f)
+                Depth->Set(FarthestKm, EConsoleVariableFlags(ECVF_SetByTemp | ECVF_Set_ReplaceExistingTag), BodyAerialDepthTag);
+            else
+                Depth->Unset(ECVF_SetByTemp, BodyAerialDepthTag);
+        }
+        AppliedKm = FarthestKm;
+    }
+
+private:
+    TMap<const FSCSky*, float> Requests;
+    float BaselineKm = 0.f;
+    float AppliedKm = 0.f;
+};
+
 void FSCSky::Install(UWorld& World)
 {
     Install(World, nullptr);
@@ -199,8 +242,7 @@ void FSCSky::Apply(const FSCSkyState& State)
 void FSCSky::InstallBody(UWorld& World, const FSCSkyBody& Body, const FVector& CameraCm)
 {
     Install(World, &CameraCm);
-    if (IConsoleVariable* Depth = AerialDepth(); Depth && AerialDepthKm == 0.f)
-        BaseAerialDepthKm = Depth->GetFloat();
+    if (!BodyAerialDepth) BodyAerialDepth = FSCBodyAerialDepth::Hold();
     SetBody(Body);
     if (ASkyLight* A = SkyLight.Get(); A && A->GetActorLocation() != CameraCm) A->SetActorLocation(CameraCm);
 }
@@ -236,24 +278,12 @@ void FSCSky::ApplyBody(const FVector& CameraCm, const FVector& WantedSun, float 
     TurnSun(WantedSun);
     if (ADirectionalLight* A = Sun.Get(); A && A->GetLightComponent()->Intensity != Lux)
         A->GetLightComponent()->SetIntensity(Lux);
-    if (const ASkyAtmosphere* A = Air.Get(); A && BaseAerialDepthKm > 0.f)
+    if (const ASkyAtmosphere* A = Air.Get(); A && BodyAerialDepth)
     {
         const double RadiusKm = A->GetComponent()->BottomRadius;
         const double CameraRadiusKm = FVector::Distance(CameraCm, A->GetActorLocation()) * 1e-5;
         const double HorizonKm = FMath::Sqrt(FMath::Max(0.0, FMath::Square(CameraRadiusKm) - FMath::Square(RadiusKm)));
-        // Keep the lookup deep enough to reach the limb. Round the depth so it stays stable as the camera moves.
-        const float NextDepthKm = HorizonKm <= BaseAerialDepthKm ? 0.f : float(8 * FMath::CeilToInt(HorizonKm / 8.0));
-        if (NextDepthKm != AerialDepthKm)
-        {
-            if (IConsoleVariable* Depth = AerialDepth())
-            {
-                if (NextDepthKm > 0.f)
-                    Depth->Set(NextDepthKm, EConsoleVariableFlags(ECVF_SetByTemp | ECVF_Set_ReplaceExistingTag), BodyAerialDepthTag);
-                else
-                    Depth->Unset(ECVF_SetByTemp, BodyAerialDepthTag);
-            }
-            AerialDepthKm = NextDepthKm;
-        }
+        BodyAerialDepth->Set(*this, float(HorizonKm));
     }
 }
 
@@ -272,9 +302,11 @@ void FSCSky::Remove()
 {
     RemoveRays(true);
     RemoveClouds();
-    if (AerialDepthKm > 0.f)
-        if (IConsoleVariable* Depth = AerialDepth()) Depth->Unset(ECVF_SetByTemp, BodyAerialDepthTag);
-    AerialDepthKm = BaseAerialDepthKm = 0.f;
+    if (BodyAerialDepth)
+    {
+        BodyAerialDepth->Set(*this, 0.f);
+        BodyAerialDepth.Reset();
+    }
     const UWorld* World = Installed.Get();
     // A world that is going takes its actors along.
     if (World && !World->bIsTearingDown)

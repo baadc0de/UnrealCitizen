@@ -182,13 +182,13 @@ Run the `view` example with `--paint` for the hills, orbit and four comparison p
 
 ### 5.6 Sea
 
-One level per body. A tile whose lowest post is under the sea gets a second section on the sea sphere. A tile wholly under it by more than a metre draws the sea alone. The opaque deferred material reads signed depth from vertex colour. Swell, wind waves and ripples follow deep-water dispersion. Body-space noise breaks up their crests across tiles, levels and faces. Waves smaller than two pixels contribute slope variance to roughness, and shallow water calms the waves and lays broken foam over wet sand. Sea skirts overlap neighbouring tiles and keep the wave phase of the surface above. The orbit maps include water colour by depth and radial normals. Budget 0.4 and 0.6 ms (§10).
+One level per body. Airless bodies are dry, and `/planet/load` accepts `draw_sea: false` for a dry body with air. A tile whose lowest post is under the sea gets a surface section that casts shadows and an overlapping skirt that keeps the surface phase. A tile wholly under the sea by more than a metre draws the sea alone. The opaque deferred material reads signed depth from vertex colour. Swell, wind waves and ripples follow deep-water dispersion rounded to whole cycles in a 64-second period. The session tick sets one shared phase. Body-space noise breaks up the crests, waves smaller than two pixels contribute slope variance to roughness, and shallow water calms the waves and lays broken foam over wet sand. The wet body's orbit maps include water colour by depth and radial normals. Dry bodies use the terrain palette at every distance. Budget 0.4 and 0.6 ms (§10).
 
 ### 5.7 Sky and sun (docs/07 sections 5, 8, 10)
 
 `SCSky` owns the round body's sun, air and sky light. The planet host supplies the generated body's air profile and the body-frame sun from `uc_sun`. The `/planet/sun` route can set a fixed direction or local elevation and azimuth for pictures.
 
-- The atmosphere is centred on the body, with its bottom sphere 200 m under the sea. An airless body keeps its sun and zero-density air so that the ground still shadows.
+- The atmosphere is centred on the body, with its bottom sphere 200 m below the sea or, on a dry body, 200 m below the lowest ground. An airless body keeps its sun and zero-density air so that the ground still shadows.
 - The sky light is carried to the camera before the first frame and in every frame: at the centre the engine would normalize a zero vector [P `SkyAtmosphereCommonData.cpp`]. Lower hemisphere not black.
 - The sun: per-pixel air transmittance on, never dimmed, turned in steps of 0.1° (`SCSky::Step`). Its direction is `uc_sun`'s body-frame vector as it is; `UCSky` gets a call that returns it before the valley's compass.
 - `TransmittanceMinLightElevationAngle` 90 from the first day: with the star over the equator the pole sees the sun at 0° all day, and fog, glass and water would have a sunset colour everywhere [C]. Aerial perspective depth by altitude.

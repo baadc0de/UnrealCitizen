@@ -2095,7 +2095,7 @@ def ground_master():
 
 
 def planet_sea_master():
-    g = Graph("M_SC_PlanetSea", unreal.BlendMode.BLEND_OPAQUE)
+    g = Graph("M_SC_PlanetSea", unreal.BlendMode.BLEND_OPAQUE, two_sided=True, nanite=True)
     f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
     f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
     vertex = g.node(unreal.MaterialExpressionVertexColor)
@@ -2106,7 +2106,7 @@ def planet_sea_master():
     uv = lambda index: (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=index), "")
     surface = g.custom(SEA_SURFACE, unreal.CustomMaterialOutputType.CMOT_FLOAT4,
                        XY=uv(0), ZCell=uv(1), CellXY=uv(2), Depth=depth, Metres=g.mul(distance, g.const(.01)),
-                       Time=(g.node(unreal.MaterialExpressionTime), ""),
+                       WavePhase=g.scalar("WavePhase", 0.0, "Sea"),
                        TangentX=g.transform(g.const3((1, 0, 0)), "TANGENT", "WORLD"),
                        TangentY=g.transform(g.const3((0, 1, 0)), "TANGENT", "WORLD"))
     colour = g.custom("""

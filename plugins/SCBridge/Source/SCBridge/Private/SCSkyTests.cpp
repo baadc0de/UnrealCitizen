@@ -170,6 +170,34 @@ bool FSCSkyBodyTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkySharedAerialTest, "SCBridge.Sky.SharedAerialDepth", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSkySharedAerialTest::RunTest(const FString&)
+{
+    IConsoleVariable* Depth = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SkyAtmosphere.AerialPerspectiveLUT.Depth"));
+    if (!TestNotNull(TEXT("the renderer exposes aerial depth"), Depth)) return false;
+    const float Baseline = Depth->GetFloat();
+    FTestWorld First, Second;
+    FSCSky Far, Near;
+    FSCSkyBody Body;
+    Body.BottomRadiusKm = 1000.f;
+    Body.HeightKm = 60.f;
+    const FVector Ground(100000000, 0, 0), LowOrbit((Body.BottomRadiusKm + Baseline) * 150000., 0, 0);
+    const FVector HighOrbit((Body.BottomRadiusKm + Baseline) * 200000., 0, 0);
+    Far.InstallBody(*First.World, Body, HighOrbit);
+    Far.ApplyBody(HighOrbit, FVector::UpVector, FSCSky::SunLux);
+    const float HighDepth = Depth->GetFloat();
+    Near.InstallBody(*Second.World, Body, LowOrbit);
+    Near.ApplyBody(LowOrbit, FVector::UpVector, FSCSky::SunLux);
+    TestEqual(TEXT("the highest active view keeps its depth"), Depth->GetFloat(), HighDepth);
+    Far.ApplyBody(Ground, FVector::UpVector, FSCSky::SunLux);
+    TestTrue(TEXT("the second view's depth survives the first view descending"), Depth->GetFloat() > Baseline && Depth->GetFloat() < HighDepth);
+    Far.Remove();
+    TestTrue(TEXT("removing the first sky preserves the second request"), Depth->GetFloat() > Baseline);
+    Near.Remove();
+    TestEqual(TEXT("the last body restores the original depth"), Depth->GetFloat(), Baseline);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkyCloudTest, "SCBridge.Sky.Clouds", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCSkyCloudTest::RunTest(const FString&)
 {

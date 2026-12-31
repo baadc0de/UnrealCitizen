@@ -119,6 +119,7 @@ struct SCBRIDGE_API FSCKeepResult
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FSCOnLoadFinished, const FSCLoadReport&, Report);
 DECLARE_MULTICAST_DELEGATE_OneParam(FSCOnComponentFocused, USceneComponent*);
+DECLARE_MULTICAST_DELEGATE(FSCOnEnvironmentRequested);
 /** Editor-host "Keep": save the current vehicle's transient objects as assets. Bound by SCBridgeEditor only. */
 DECLARE_DELEGATE_RetVal_TwoParams(FSCKeepResult, FSCKeepHandler, ASCVehicle*, const FString& /*Entity*/);
 
@@ -222,6 +223,7 @@ public:
     void SetSun(float Height, float Heading, bool bSave);
     void SetWeather(ESCSkyWeather Weather, bool bLow, bool bSave, TOptional<double> CloudTime = {});
     bool IsOutdoors() const { return Outdoors.IsValid(); }
+    bool IsOutdoorsOrPending() const;
     bool IsSpace() const { return bSpace; }
     /** The space sun's illuminance (lux; viewer choice, `sc.Space.Sun`, a scenario's `sun_lux`). */
     void SetSpaceSunLux(float Lux);
@@ -360,6 +362,8 @@ public:
 
     UPROPERTY(BlueprintAssignable, Category = "SC|Viewer") FSCOnLoadFinished OnLoadFinished;
     FSCOnComponentFocused OnComponentFocused;
+    /** Before the current environment is changed or removed. */
+    FSCOnEnvironmentRequested OnEnvironmentRequested;
     /** The local player's viewer pawn (null headless or when another pawn/view target is active). */
     ASCViewerPawn* GetViewerPawn() const;
     UFUNCTION(BlueprintPure, Category = "SC|Viewer") ASCFirstPersonCharacter* GetFirstPerson() const;

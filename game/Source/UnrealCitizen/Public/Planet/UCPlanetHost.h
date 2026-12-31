@@ -17,6 +17,7 @@
 class ACameraActor;
 class APostProcessVolume;
 class UMaterialInterface;
+class UMaterialInstanceDynamic;
 class UStaticMesh;
 class UStaticMeshComponent;
 
@@ -36,8 +37,9 @@ struct UNREALCITIZEN_API FUCPlanetLoadParams
     double SunLatRad = 0.18;
     bool bCorpus = false;
     bool bAirless = false;
-    /** Ground conformance still samples the seabed. */
+    /** Water can be omitted from an atmospheric body. Airless bodies are always dry. */
     bool bDrawSea = true;
+    bool DrawsSea() const { return bDrawSea && !bAirless && RadiusM + SeaMm * 0.001 > 1.0; }
 };
 
 /** Sun and atmosphere parameters (/planet/sun). */
@@ -154,7 +156,11 @@ private:
     struct FWorkerState;
 
     void InstallScene();
-    void UpdateSunRotation();
+    void EndForEnvironmentChange();
+    uint64 ClockTick() const;
+    void UpdateSunRotation(uint64 Tick);
+    void RefreshAir();
+    void ResolveGroundMaterial(FString& Detail);
     void ApplyPoseNow();
     double CurrentWallSeconds() const;
     double QueryGroundHeightM(const FVector& UnitDir) const;
@@ -164,6 +170,7 @@ private:
     void RecordTileFailure(const FSCPlanetNode& Node, double NowWallS);
     void RunSelection(TSet<FSCPlanetNode>& OutBuiltNodeSet);
     void DestroyTileEntry(FBuiltTile& Entry);
+    void ClearTiles();
 
     TSharedPtr<FWorkerState> Workers;
     TArray<UE::Tasks::FTask> ActiveTasks;
@@ -225,8 +232,8 @@ private:
     double SunAzimuthDeg = 100.0;
     FVector SunToDirection = FVector::UpVector;
     float SunLux = 100000.f;
-    bool bAirless = false;
     bool bSceneInstalled = false;
+    FDelegateHandle EnvironmentRequestedHandle;
 
     // Timing & measurement
     double PoseStartWallS = 0.0;
@@ -236,7 +243,7 @@ private:
     int32 FrameMsCursor = 0;
 
     UPROPERTY(Transient) TObjectPtr<UMaterialInterface> GroundMaterial;
-    UPROPERTY(Transient) TObjectPtr<UMaterialInterface> SeaMaterial;
+    UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> SeaMaterial;
     TWeakObjectPtr<ACameraActor> CameraActor;
     TWeakObjectPtr<AActor> OldViewTarget;
     TArray<TWeakObjectPtr<AActor>> SpawnedActors;

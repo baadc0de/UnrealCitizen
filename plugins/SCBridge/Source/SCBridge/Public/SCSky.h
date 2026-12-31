@@ -114,8 +114,7 @@ private:
     TSharedPtr<class FSCFogRayCVars> FogRayCVars;
     TWeakObjectPtr<UWorld> Installed;
     bool bBodySky = false;
-    float BaseAerialDepthKm = 0.f;
-    float AerialDepthKm = 0.f;
+    TSharedPtr<class FSCBodyAerialDepth> BodyAerialDepth;
     TWeakObjectPtr<ADirectionalLight> Sun;
     TWeakObjectPtr<ASkyLight> SkyLight;
     TWeakObjectPtr<ASkyAtmosphere> Air;

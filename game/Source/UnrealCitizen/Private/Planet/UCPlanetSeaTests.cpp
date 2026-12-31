@@ -1,6 +1,8 @@
 #include "Planet/UCPlanetTileMesh.h"
 #include "Planet/UCPlanetSea.h"
 #include "Planet/SCPlanetLattice.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/AutomationTest.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshResources.h"
@@ -47,7 +49,7 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     FString Error;
     if (!TestTrue(TEXT("build a tile crossing a sea at 1 m"), UCPlanetTileMesh::Describe(Tile, Posts, RadiusM, Mesh, Placement, Error, 1000)))
         return false;
-    if (!TestEqual(TEXT("ground and sea sections"), Mesh.MaterialNames.Num(), 2)) return false;
+    if (!TestEqual(TEXT("ground, sea surface and sea skirt slots"), Mesh.MaterialNames.Num(), 3)) return false;
 
     const FStaticMeshConstAttributes Attributes(Mesh.Description);
     const auto Colours = Attributes.GetVertexInstanceColors();
@@ -67,9 +69,11 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     if (!TestNotNull(TEXT("build a plain shore mesh"), Plain.Get())) return false;
     UCPlanetSea::SetSectionFlags(*Plain);
     const auto& Sections = Plain->Render->LODResources[0].Sections;
-    if (!TestEqual(TEXT("plain shore renders both sections"), Sections.Num(), 2)) return false;
+    if (!TestEqual(TEXT("plain shore renders all three sections"), Sections.Num(), 3)) return false;
     TestTrue(TEXT("land casts shadows onto water"), Sections[0].bCastShadow);
-    TestFalse(TEXT("sea skirts cast no shadows onto water"), Sections[1].bCastShadow);
+    TestTrue(TEXT("the sea surface casts its horizon shadow"), Sections[1].bCastShadow);
+    TestEqual(TEXT("the casting sea surface has only grid triangles"), Sections[1].NumTriangles, uint32(2 * Quads * Quads));
+    TestFalse(TEXT("sea skirts cast no shadows onto water"), Sections[2].bCastShadow);
 
     Tile.height_range_mm[0] = Tile.height_range_mm[1] = -1000;
     for (UcPlanetPost& Post : Posts) Post.height_mm = -1000;
@@ -77,9 +81,37 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
         return false;
     TestEqual(TEXT("submerged tile's draw bound reaches the sea surface"), Placement.MaxHeightM, 1.0);
     for (FTriangleID Id : Mesh.Description.Triangles().GetElementIDs())
-        if (!TestEqual(TEXT("a submerged tile draws only sea"), Mesh.Description.GetTrianglePolygonGroup(Id).GetValue(), 1))
+        if (!TestTrue(TEXT("a submerged tile has no ground triangles"), Mesh.Description.GetTrianglePolygonGroup(Id).GetValue() != 0))
             return false;
+    const TUniquePtr<FSCPlainMeshData> Ocean = FSCMeshes::BuildPlain(Mesh, Error);
+    if (!TestNotNull(TEXT("build a plain open ocean tile"), Ocean.Get())) return false;
+    UCPlanetSea::SetSectionFlags(*Ocean);
+    const auto& OceanSections = Ocean->Render->LODResources[0].Sections;
+    TestEqual(TEXT("ocean draws surface and skirt only"), OceanSections.Num(), 2);
+    if (OceanSections.Num() == 2)
+    {
+        TestTrue(TEXT("open water still casts its horizon shadow"), OceanSections[0].bCastShadow);
+        TestFalse(TEXT("its skirts remain out of shadow maps"), OceanSections[1].bCastShadow);
+    }
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetSeaClockTest, "UnrealCitizen.Planet.SeaClock",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FUCPlanetSeaClockTest::RunTest(const FString&)
+{
+    constexpr uint64 Period = 64 * 60;
+    constexpr uint64 Late = (uint64(1) << 42) * Period;
+    TestEqual(TEXT("the same tick gives the same phase after many periods"), UCPlanetSea::PhaseAtTick(Late + 11), UCPlanetSea::PhaseAtTick(11));
+    TestNearlyEqual(TEXT("one tick advances the late clock by one phase step"),
+                    UCPlanetSea::PhaseAtTick(Late + 12) - UCPlanetSea::PhaseAtTick(Late + 11), 1.f / Period, 1e-8f);
+    TestEqual(TEXT("a full period wraps to zero"), UCPlanetSea::PhaseAtTick(Late), 0.f);
+    UMaterialInstanceDynamic* Sea = UCPlanetSea::CreateMaterial(*GetTransientPackage());
+    if (!TestNotNull(TEXT("load the sea master"), Sea)) return false;
+    TestTrue(TEXT("the saved sea master supports Nanite"), Sea->GetMaterial()->GetUsageByFlag(MATUSAGE_Nanite));
+    float Phase = -1.f;
+    TestTrue(TEXT("the sea master has a shared phase scalar"), Sea->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("WavePhase")), Phase));
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetSeaPhaseTest, "UnrealCitizen.Planet.SeaPhase",

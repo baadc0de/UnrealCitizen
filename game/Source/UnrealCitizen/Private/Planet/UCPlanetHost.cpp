@@ -191,21 +191,12 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
         return false;
     }
 
-    if (USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(this); Viewer && Viewer->IsOutdoors())
+    USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(this);
+    if (Viewer && Viewer->IsOutdoorsOrPending())
     {
         OutError = TEXT("Leave Outdoors before loading a round body.");
         return false;
     }
-    if (Params.bDrawSea)
-    {
-        SeaMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_PlanetSea.M_SC_PlanetSea"));
-        if (!SeaMaterial)
-        {
-            OutError = TEXT("The SCBridge planet sea material is missing.");
-            return false;
-        }
-    }
-
     FString PiecesFull;
     if (Params.bCorpus)
     {
@@ -278,8 +269,14 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
         return false;
     }
 
+    SeaMaterial = Params.DrawsSea() ? UCPlanetSea::CreateMaterial(*this) : nullptr;
+    if (Params.DrawsSea() && !SeaMaterial)
+    {
+        OutError = TEXT("The SCBridge planet sea material is missing.");
+        return false;
+    }
+
     LoadParams = Params;
-    bAirless = Params.bAirless;
     SkyBody = UCSky::GeneratedAir(Params.RadiusM, Params.SeaMm, Params.bAirless);
     SunBody = UCSky::GeneratedSpin(FMath::Clamp(Params.SunLatRad, -UE_HALF_PI, UE_HALF_PI));
     SunStartTick = UCSim::StartLabel();
@@ -293,7 +290,7 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     BodyInfo = UCSim::Record<UcPlanetBodyInfo>();
     SelectionBody = FSCPlanetBody();
     SelectionBody.RadiusM = double(Params.RadiusM);
-    if (Params.bDrawSea)
+    if (Params.DrawsSea())
         SelectionBody.FallbackBound.MaxM = FMath::Max(SelectionBody.FallbackBound.MaxM, double(Params.SeaMm) * 0.001);
     BoundCache.Reset();
     LastSelection = FSCPlanetSelection();
@@ -322,6 +319,7 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     GroundMaterialKind = TEXT("pending");
     OrbitKeyHex.Empty();
     bOrbitMapsMatched = false;
+    if (Viewer) EnvironmentRequestedHandle = Viewer->OnEnvironmentRequested.AddUObject(this, &AUCPlanetHost::EndForEnvironmentChange);
     InstallScene();
 
     // Default orbit view at (0, 0), altitude = body radius, looking straight down.
@@ -344,8 +342,9 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     bPosePending = true;
     ApplyPoseNow();
     SkyBody.CentreCm = GetActorLocation();
+    RefreshAir();
     Sky.InstallBody(*GetWorld(), SkyBody, CurrentPose.WorldTransformCm().GetLocation());
-    UpdateSunRotation();
+    UpdateSunRotation(ClockTick());
 
     UE_LOGF(LogUCPlanetHost, Display, "PLANET_LOAD radius_m=%u seed=%llu corpus=%d airless=%d relief=%.3f",
             Params.RadiusM, Params.Seed, Params.bCorpus ? 1 : 0, Params.bAirless ? 1 : 0, Params.Relief);
@@ -455,13 +454,23 @@ void AUCPlanetHost::InstallScene()
     }
 }
 
-void AUCPlanetHost::UpdateSunRotation()
+void AUCPlanetHost::EndForEnvironmentChange()
+{
+    Unload();
+    Destroy();
+}
+
+uint64 AUCPlanetHost::ClockTick() const
+{
+    if (const UUCSimSubsystem* Sim = UUCSimSubsystem::Get(this); Sim && Sim->HasSession() && Sim->View().Serial > 0)
+        return uint64(Sim->View().Tick);
+    return SunStartTick + uint64(SunElapsedS * 60.0);
+}
+
+void AUCPlanetHost::UpdateSunRotation(uint64 Tick)
 {
     if (!bSunOverride)
     {
-        uint64 Tick = SunStartTick + uint64(SunElapsedS * 60.0);
-        if (const UUCSimSubsystem* Sim = UUCSimSubsystem::Get(this); Sim && Sim->HasSession() && Sim->View().Serial > 0)
-            Tick = uint64(Sim->View().Tick);
         UCSky::BodyToSun(SunBody, Tick, SunToDirection);
     }
     else if (bSunRelativeToPose)
@@ -479,6 +488,40 @@ void AUCPlanetHost::UpdateSunRotation()
     }
     if (const ACameraActor* Camera = CameraActor.Get())
         Sky.ApplyBody(Camera->GetActorLocation(), SunToDirection, SunLux);
+}
+
+void AUCPlanetHost::RefreshAir()
+{
+    double FloorM = LoadParams.SeaMm * 0.001;
+    if (!LoadParams.DrawsSea())
+    {
+        FloorM = SelectionBody.FallbackBound.MinM;
+        if (bBakeReady)
+        {
+            double LowestM = TNumericLimits<double>::Max();
+            for (uint8 Face = 0; Face < SCPlanetLattice::FaceCount; ++Face)
+            {
+                int32 RootMm[2];
+                if (Workers->Planet->Bound(0, Face, 0, 0, 0, RootMm) != UC_OK)
+                {
+                    LowestM = FloorM;
+                    break;
+                }
+                LowestM = FMath::Min(LowestM, RootMm[0] * 0.001);
+            }
+            FloorM = LowestM;
+        }
+    }
+    SkyBody.BottomRadiusKm = float(FMath::Max(0.1, (SelectionBody.RadiusM + FloorM - 200.0) * 0.001));
+    SkyBody.bAirless = LoadParams.bAirless;
+    Sky.SetBody(SkyBody);
+}
+
+void AUCPlanetHost::ResolveGroundMaterial(FString& Detail)
+{
+    // The prepared orbit colours contain water, so a dry body uses the terrain palette at every distance.
+    GroundMaterial = UCPlanetGround::ResolveMaterial(this, GroundContentRoot, LoadParams.DrawsSea() ? OrbitKeyHex : FString(),
+                                                    GroundMaterialKind, bOrbitMapsMatched, Detail);
 }
 
 double AUCPlanetHost::CurrentWallSeconds() const
@@ -562,7 +605,7 @@ void AUCPlanetHost::ApplyPoseNow()
             if (PC->GetViewTarget() != Cam) PC->SetViewTarget(Cam);
         }
     }
-    UpdateSunRotation();
+    UpdateSunRotation(ClockTick());
     if (bBakeReady)
     {
         bPosePending = false;
@@ -623,6 +666,18 @@ bool AUCPlanetHost::SetSun(const FUCPlanetSunParams& Params, FString& OutError)
         OutError = TEXT("lux must be a finite non-negative number.");
         return false;
     }
+    FUCPlanetLoadParams Proposed = LoadParams;
+    if (Params.bHasAirless) Proposed.bAirless = Params.bAirless;
+    UMaterialInstanceDynamic* NewSea = SeaMaterial.Get();
+    if (Proposed.DrawsSea() && !NewSea)
+    {
+        NewSea = UCPlanetSea::CreateMaterial(*this);
+        if (!NewSea)
+        {
+            OutError = TEXT("The SCBridge planet sea material is missing.");
+            return false;
+        }
+    }
     if (Params.bHasDirection)
     {
         if (Params.Direction.ContainsNaN() || Params.Direction.SizeSquared() < 1e-12)
@@ -652,14 +707,30 @@ bool AUCPlanetHost::SetSun(const FUCPlanetSunParams& Params, FString& OutError)
         if (Params.bHasAzimuth) SunAzimuthDeg = Params.AzimuthDeg;
     }
     if (Params.bHasLux) SunLux = Params.Lux;
-    if (Params.bHasAirless)
+    if (Proposed.bAirless != LoadParams.bAirless)
     {
-        bAirless = Params.bAirless;
-        LoadParams.bAirless = bAirless;
-        SkyBody.bAirless = bAirless;
-        Sky.SetBody(SkyBody);
+        const bool bSeaChanged = Proposed.DrawsSea() != LoadParams.DrawsSea();
+        LoadParams.bAirless = Proposed.bAirless;
+        if (bSeaChanged)
+        {
+            if (!ActiveTasks.IsEmpty()) UE::Tasks::Wait(ActiveTasks);
+            ActiveTasks.Reset();
+            Workers->Completed.Reset();
+            ClearTiles();
+            SeaMaterial = LoadParams.DrawsSea() ? NewSea : nullptr;
+            SelectionBody.FallbackBound = FSCPlanetBody().FallbackBound;
+            if (LoadParams.DrawsSea())
+                SelectionBody.FallbackBound.MaxM = FMath::Max(SelectionBody.FallbackBound.MaxM, LoadParams.SeaMm * 0.001);
+            if (bBakeReady)
+            {
+                FString Detail;
+                ResolveGroundMaterial(Detail);
+                ApplyPoseNow();
+            }
+        }
+        RefreshAir();
     }
-    UpdateSunRotation();
+    UpdateSunRotation(ClockTick());
     return true;
 }
 
@@ -709,7 +780,7 @@ void AUCPlanetHost::RunSelection(TSet<FSCPlanetNode>& OutBuiltNodeSet)
     FUCPlanetBoundsAdapter BoundsAdapter;
     BoundsAdapter.Planet = Workers->Planet.Get();
     BoundsAdapter.BodyIndex = 0;
-    if (LoadParams.bDrawSea) BoundsAdapter.SeaLevelM = double(LoadParams.SeaMm) * 0.001;
+    if (LoadParams.DrawsSea()) BoundsAdapter.SeaLevelM = double(LoadParams.SeaMm) * 0.001;
 
     TMap<FSCPlanetNode, FSCPlanetHeightBound> BuiltRanges;
     BuiltRanges.Reserve(Built.Num());
@@ -768,6 +839,20 @@ void AUCPlanetHost::DestroyTileEntry(FBuiltTile& Entry)
     Entry.Mesh.Reset();
 }
 
+void AUCPlanetHost::ClearTiles()
+{
+    for (TPair<FSCPlanetNode, FBuiltTile>& Pair : Built) DestroyTileEntry(Pair.Value);
+    Built.Reset();
+    Drawn.Reset();
+    InFlight.Reset();
+    PendingInstall.Reset();
+    FailedTiles.Reset();
+    GivenUpTileCount = 0;
+    BoundCache.Reset();
+    LastSelection = FSCPlanetSelection();
+    bNeedSelection = true;
+}
+
 void AUCPlanetHost::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
@@ -787,7 +872,9 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
         ++FrameMsCursor;
     }
 
-    UpdateSunRotation();
+    const uint64 Tick = ClockTick();
+    UpdateSunRotation(Tick);
+    if (SeaMaterial) SeaMaterial->SetScalarParameterValue(TEXT("WavePhase"), UCPlanetSea::PhaseAtTick(Tick));
 
     // 1. Poll background bake status until ready or failed.
     if (!bBakeReady && !bBakeFailed)
@@ -823,9 +910,9 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
         SelectionBody.PlainRateTilesPerSec = 30.0;
         OrbitKeyHex = (BodyInfo.size >= UC_PLANET_BODY_INFO_SIZE_V3_1) ? DigestHex(BodyInfo.orbit_key) : FString();
         FString GroundDetail;
-        GroundMaterial = UCPlanetGround::ResolveMaterial(
-            this, GroundContentRoot, OrbitKeyHex, GroundMaterialKind, bOrbitMapsMatched, GroundDetail);
+        ResolveGroundMaterial(GroundDetail);
         bBakeReady = true;
+        RefreshAir();
         ApplyPoseNow();
         UE_LOGF(LogUCPlanetHost, Display, "PLANET_READY radius_m=%u k=%u levels=%u ground=%ls (%ls)",
                 BodyInfo.radius_m, BodyInfo.k, BodyInfo.levels, *GroundMaterialKind, *GroundDetail);
@@ -902,7 +989,7 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
 
             FSCMeshBuildStats Stats;
             FString InstallErr;
-            UMaterialInterface* Materials[] = {GroundMaterial.Get(), SeaMaterial.Get()};
+            UMaterialInterface* Materials[] = {GroundMaterial.Get(), SeaMaterial.Get(), SeaMaterial.Get()};
             UStaticMesh* Mesh = FSCMeshes::InstallPlain(*Item.PlainData, this, NAME_None,
                 MakeArrayView(Materials, Item.PlainData->MaterialSlots), Stats, InstallErr);
             if (!Mesh)
@@ -986,7 +1073,7 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
         const bool bForceFail = TileFailFilterForTest && TileFailFilterForTest(Req);
         TSharedPtr<FWorkerState> State = Workers;
         const double BodyRadiusM = SelectionBody.RadiusM;
-        const TOptional<int32> SeaMm = LoadParams.bDrawSea ? TOptional<int32>(LoadParams.SeaMm) : TOptional<int32>();
+        const TOptional<int32> SeaMm = LoadParams.DrawsSea() ? TOptional<int32>(LoadParams.SeaMm) : TOptional<int32>();
         UE::Tasks::FTask Task = UE::Tasks::Launch(UE_SOURCE_LOCATION, [State, BodyRadiusM, SeaMm, Req, bForceFail] {
             FCompletedTile Result;
             Result.Node = Req;
@@ -1122,7 +1209,8 @@ TSharedRef<FJsonObject> AUCPlanetHost::StatusJson() const
     BodyObj->SetNumberField(TEXT("radius_m"), double(LoadParams.RadiusM));
     BodyObj->SetNumberField(TEXT("sea_mm"), double(LoadParams.SeaMm));
     BodyObj->SetNumberField(TEXT("relief"), LoadParams.Relief);
-    BodyObj->SetBoolField(TEXT("airless"), bAirless);
+    BodyObj->SetBoolField(TEXT("airless"), LoadParams.bAirless);
+    BodyObj->SetBoolField(TEXT("draw_sea"), LoadParams.DrawsSea());
     BodyObj->SetNumberField(TEXT("k"), double(BodyInfo.k));
     BodyObj->SetNumberField(TEXT("levels"), double(BodyInfo.levels));
     O->SetObjectField(TEXT("body"), BodyObj);
@@ -1167,6 +1255,11 @@ TSharedRef<FJsonObject> AUCPlanetHost::StatusJson() const
 
 void AUCPlanetHost::Unload()
 {
+    if (EnvironmentRequestedHandle.IsValid())
+    {
+        if (USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(this)) Viewer->OnEnvironmentRequested.Remove(EnvironmentRequestedHandle);
+        EnvironmentRequestedHandle.Reset();
+    }
     if (Workers.IsValid())
     {
         Workers->bCancelled.store(true);
@@ -1193,15 +1286,7 @@ void AUCPlanetHost::Unload()
         ActiveTasks.Reset();
     }
 
-    for (TPair<FSCPlanetNode, FBuiltTile>& Pair : Built) DestroyTileEntry(Pair.Value);
-    Built.Reset();
-    Drawn.Reset();
-    InFlight.Reset();
-    PendingInstall.Reset();
-    FailedTiles.Reset();
-    GivenUpTileCount = 0;
-    BoundCache.Reset();
-    LastSelection = FSCPlanetSelection();
+    ClearTiles();
     bBakeReady = false;
     bBakeFailed = false;
     LoadGeneration = 0;
