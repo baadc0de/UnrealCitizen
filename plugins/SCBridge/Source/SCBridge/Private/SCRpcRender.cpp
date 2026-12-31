@@ -3,6 +3,7 @@
 #include "SCRenderPath.h"
 #include "SCLook.h"
 #include "SCSkyShelter.h"
+#include "Camera/CameraActor.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -434,7 +435,9 @@ bool FSCRpcRender::CaptureFrame(bool bWrite, FString& Error)
     if (!PC || !PC->PlayerCameraManager || !PC->GetLocalPlayer()) { Error = TEXT("render world or player camera disappeared"); return false; }
     FMinimalViewInfo View = PC->PlayerCameraManager->GetCameraCacheView();
     auto* Viewer = World->GetGameInstance()->GetSubsystem<USCViewerSubsystem>();
-    if (Viewer && Viewer->GetCameraMode() != ESCCameraMode::FirstPerson)
+    if (ACameraActor* Camera = Cast<ACameraActor>(PC->GetViewTarget()))
+        Camera->GetCameraComponent()->GetCameraView(0, View);
+    else if (Viewer && Viewer->GetCameraMode() != ESCCameraMode::FirstPerson)
         if (const auto* Pawn = Viewer->GetViewerPawn()) Pawn->Camera->GetCameraView(0, View);
     if (CapturePose.IsSet())
     {

@@ -1,12 +1,13 @@
 // WP-W9 §5.1, §5.3, §5.8 (J2): uc-planet tile -> FSCTerrainTile -> FSCDerivedMesh + binary64 root-relative placement.
 #include "Planet/UCPlanetTileMesh.h"
+#include "Planet/UCPlanetSea.h"
 #include "Planet/SCPlanetLattice.h"
 #include "SCTerrainTile.h"
 
 namespace UCPlanetTileMesh
 {
 bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, double BodyRadiusM,
-              FSCDerivedMesh& OutMesh, FUCPlanetTilePlacement& OutPlacement, FString& OutError)
+              FSCDerivedMesh& OutMesh, FUCPlanetTilePlacement& OutPlacement, FString& OutError, TOptional<int32> SeaMm)
 {
     constexpr int32 Quads = int32(UC_PLANET_TILE_SIDE) - 3; // 64
     if (Posts.Num() != int32(UC_PLANET_TILE_POSTS) || BodyRadiusM <= 0.0 || UcTile.face >= 6 || UcTile.level > SCPlanetLattice::MaxLevel)
@@ -40,6 +41,15 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
     OutPlacement.MinHeightM = double(UcTile.height_range_mm[0]) * 0.001;
     OutPlacement.MaxHeightM = double(UcTile.height_range_mm[1]) * 0.001;
 
+    const bool bSea = SeaMm.IsSet() && UcTile.height_range_mm[0] < *SeaMm && BodyRadiusM + *SeaMm * 0.001 > 1.0;
+    if (bSea && int64(UcTile.height_range_mm[1]) < int64(*SeaMm) - 1000)
+    {
+        OutPlacement.MinHeightM = OutPlacement.MaxHeightM = double(*SeaMm) * 0.001;
+        OutMesh = FSCDerivedMesh();
+        UCPlanetSea::Append(UcTile, Posts, BodyRadiusM, *SeaMm, OutPlacement.RelativeTransform, OutMesh);
+        return true;
+    }
+
     FSCTerrainTile Tile;
     Tile.Quads = Quads;
     Tile.StepMm = StepMm;
@@ -65,6 +75,11 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
     }
 
     if (!SCTerrainTile::Describe(Tile, OutMesh, OutError)) return false;
+    if (bSea)
+    {
+        OutPlacement.MaxHeightM = FMath::Max(OutPlacement.MaxHeightM, double(*SeaMm) * 0.001);
+        UCPlanetSea::Append(UcTile, Posts, BodyRadiusM, *SeaMm, OutPlacement.RelativeTransform, OutMesh);
+    }
     OutMesh.bEnableNanite = false;
     return true;
 }
