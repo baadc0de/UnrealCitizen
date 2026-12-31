@@ -2,6 +2,7 @@
 #include "SCOutdoors.h"
 #include "SCViewerSettings.h"
 #include "Components/BoxComponent.h"
+#include "Components/PostProcessComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -18,6 +19,7 @@ namespace
 struct FSquare { double SizeM, BelowCm; };
 constexpr FSquare Squares[] = {{400, 0}, {4000, 3}, {40000, 15}, {300000, 80}};
 constexpr const TCHAR* Weathers[] = {TEXT("clear"), TEXT("broken"), TEXT("deck"), TEXT("storm")};
+constexpr float WeatherExposureBias[] = {0, 0, -0.65f, -1.65f};
 }
 
 bool FSCOutdoors::IsListed()
@@ -75,6 +77,12 @@ void FSCOutdoors::Enter(UWorld& World, double FloorZ)
     Solid->SetCollisionProfileName(TEXT("BlockAll"));
     Solid->SetCanEverAffectNavigation(false);
     Add(Solid, FVector(0, 0, FloorZ - Depth / 2));
+    auto* Exposure = NewObject<UPostProcessComponent>(Actor, TEXT("WeatherExposure"), RF_Transient);
+    Exposure->bUnbound = true;
+    Exposure->bEnabled = false;
+    Exposure->Priority = 100;
+    Exposure->Settings.bOverride_AutoExposureBias = true;
+    Add(Exposure, FVector(0, 0, FloorZ));
     UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")); // one metre
     UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_Outdoors.M_SC_Outdoors"));
     for (const FSquare& S : Squares)
@@ -109,6 +117,14 @@ void FSCOutdoors::SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double>
     SkyState.Clouds.bDrift = !CloudTime.IsSet();
     SkyState.Clouds.WindKm = CloudTime.Get(0) * FVector2D(0.014, 0.005);
     Sky.Apply(SkyState);
+    if (AActor* Actor = Ground.Get())
+        if (auto* Exposure = Actor->FindComponentByClass<UPostProcessComponent>())
+        {
+            // Keep the meter and its adaptation. Reserve darker tones for overcast weather.
+            const float Bias = WeatherExposureBias[uint8(Weather)];
+            Exposure->Settings.AutoExposureBias = USCViewerSettings::Get()->ExposureBias + Bias;
+            Exposure->bEnabled = Bias != 0;
+        }
 }
 
 void FSCOutdoors::Leave()

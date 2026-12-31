@@ -5,6 +5,7 @@
 #include "SCVehicle.h"
 #include "SCViewerSettings.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/PostProcessComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/VolumetricCloudComponent.h"
@@ -221,10 +222,17 @@ bool FSCOutdoorsTest::RunTest(const FString&)
         FSCOutdoors Place;
         Place.Enter(*Test.World, -5);
         TestEqual(TEXT("one of each"), Test.Skies(), FIntVector(1, 1, 1));
-        TestNotNull(TEXT("ground"), Place.GetGround());
+        AActor* Ground = Place.GetGround();
+        if (!TestNotNull(TEXT("ground"), Ground)) return false;
         FHitResult Hit;
         TestTrue(TEXT("the ground carries"), Test.World->LineTraceSingleByChannel(Hit, FVector(5000, 700, 300), FVector(5000, 700, -300), ECC_Pawn));
         TestEqual(TEXT("at the floor's height"), Hit.ImpactPoint.Z, -5.0, 0.01);
+        auto* Exposure = Ground->FindComponentByClass<UPostProcessComponent>();
+        if (!TestNotNull(TEXT("Outdoors owns the weather exposure"), Exposure)) return false;
+        Place.SetWeather(ESCSkyWeather::Storm, false);
+        TestTrue(TEXT("storm preserves darker tones"), Exposure->bEnabled && Exposure->Settings.AutoExposureBias < USCViewerSettings::Get()->ExposureBias);
+        Place.SetWeather(ESCSkyWeather::Clear, false);
+        TestFalse(TEXT("clear uses the viewer's exposure"), Exposure->bEnabled);
     }
     TestEqual(TEXT("leaving takes all of it along"), Test.Count<AActor>(), Before);
 
