@@ -1,0 +1,836 @@
+// FSCSkyShelter: snapped top-down orthographic sky-openness height capture, exterior/canopy M_SC_Glass
+// capture-only depth proxies, MPC_SCWeather parameter push and the sc.Weather.ShelterView debug overlay (WP-Y6 PR 1).
+#include "SCSkyShelter.h"
+#include "SCLook.h"
+#include "SCMaterialBuilder.h"
+#include "SCMeshes.h"
+#include "SCRigComponent.h"
+#include "SCSky.h"
+#include "SCVehicle.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/PostProcessComponent.h"
+#include "Components/PrimitiveComponent.h"
+#include "Components/SceneCaptureComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "HAL/IConsoleManager.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialInterface.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
+#include "Math/RotationMatrix.h"
+#include "ShowFlags/LightingShowFlags.h"
+#include "ShowFlags/PostProcessShowFlags.h"
+#include "ShowFlags/PrimitiveShowFlags.h"
+
+#if WITH_EDITOR
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "MaterialDomain.h"
+#include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionCollectionParameter.h"
+#include "Materials/MaterialExpressionComponentMask.h"
+#include "Materials/MaterialExpressionCustom.h"
+#include "Materials/MaterialExpressionSceneTexture.h"
+#include "Materials/MaterialExpressionSubstrate.h"
+#include "Materials/MaterialExpressionSubtract.h"
+#include "Materials/MaterialExpressionTextureObject.h"
+#include "Materials/MaterialExpressionWorldPosition.h"
+#include "Misc/PackageName.h"
+#include "UObject/SavePackage.h"
+#endif
+
+DEFINE_LOG_CATEGORY_STATIC(LogSCSkyShelter, Log, All);
+
+namespace
+{
+TAutoConsoleVariable<int32> CVarShelterView(
+    TEXT("sc.Weather.ShelterView"), 0,
+    TEXT("Overlay the sky-openness shelter map over the scene (1 = sheltered red, open cyan; 0 = off)."),
+    ECVF_Default);
+
+TAutoConsoleVariable<int32> CVarShelterEveryFrame(
+    TEXT("sc.Weather.ShelterCaptureEveryFrame"), 0,
+    TEXT("Diagnostics only: force shelter depth capture every frame for ProfileGPU timing (0 = event-driven default)."),
+    ECVF_Default);
+
+// Scalar and vector names in MPC_SCWeather (shared across WP-Y6 PRs 1..4).
+constexpr const TCHAR* ScalarNames[] = {
+    TEXT("ShelterActive"), TEXT("ShelterInvWidth"), TEXT("ShelterTopOffset"), TEXT("ShelterSpan"), TEXT("ShelterBias"),
+    TEXT("Wetness"), TEXT("RainIntensity"), TEXT("SnowAmount"), TEXT("SnowIntensity"), TEXT("WeatherTime"),
+};
+constexpr const TCHAR* VectorNames[] = {
+    TEXT("ShelterOriginHi"), TEXT("ShelterOriginLo"), TEXT("ShelterRight"), TEXT("ShelterForward"), TEXT("ShelterUp"),
+    TEXT("WeatherWind"),
+};
+
+// Game-thread list of live canopy depth proxies so other scene captures exclude them in O(proxies).
+TArray<TWeakObjectPtr<UPrimitiveComponent>> GLiveShelterProxies;
+
+void RegisterShelterProxy(UPrimitiveComponent* Proxy)
+{
+    GLiveShelterProxies.RemoveAllSwap([](const TWeakObjectPtr<UPrimitiveComponent>& P) { return !P.IsValid(); });
+    if (Proxy) GLiveShelterProxies.AddUnique(Proxy);
+}
+
+void UnregisterShelterProxy(UPrimitiveComponent* Proxy)
+{
+    GLiveShelterProxies.RemoveAllSwap([Proxy](const TWeakObjectPtr<UPrimitiveComponent>& P) { return !P.IsValid() || P.Get() == Proxy; });
+}
+
+UMaterialParameterCollection* LoadWeatherMpc()
+{
+    return LoadObject<UMaterialParameterCollection>(nullptr, FSCSkyShelter::MpcPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+}
+
+UTextureRenderTarget2D* LoadShelterRenderTarget()
+{
+    return LoadObject<UTextureRenderTarget2D>(nullptr, FSCSkyShelter::RenderTargetPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+}
+
+UMaterialInterface* LoadShelterDebugMaterial()
+{
+    return LoadObject<UMaterialInterface>(nullptr, FSCSkyShelter::DebugMaterialPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+}
+
+uint64 HashCombine64(uint64 A, uint64 B)
+{
+    A ^= B + 0x9e3779b97f4a7c15ULL + (A << 6) + (A >> 2);
+    return A;
+}
+
+uint64 QuantizeTexel(double V)
+{
+    return uint64(FMath::FloorToInt64(V / FSCSkyShelter::TexelCm + 0.5));
+}
+
+bool SphereOverlapsWindow(const FBoxSphereBounds& Bounds, const FSCSkyShelterBasis& Window)
+{
+    const FVector Rel = Bounds.Origin - Window.Origin;
+    const double R = double(Bounds.SphereRadius);
+    const double HalfW = double(Window.WidthCm) * 0.5 + R;
+    if (FMath::Abs(Rel | Window.Right) > HalfW || FMath::Abs(Rel | Window.Forward) > HalfW) return false;
+    const double H = Rel | Window.Up;
+    return H + R >= double(Window.TopOffsetCm - Window.SpanCm) && H - R <= double(Window.TopOffsetCm);
+}
+
+bool IsExteriorGlassComponent(const UStaticMeshComponent* Comp)
+{
+    if (!Comp || !Comp->IsRegistered() || !Comp->IsVisible() || !Comp->GetStaticMesh()) return false;
+    if (Comp->bVisibleInSceneCaptureOnly) return false; // skip our own proxies
+    if (Comp->Bounds.SphereRadius < FSCSkyShelter::MinCanopyRadiusCm) return false;
+    const FLightingChannels& C = Comp->LightingChannels;
+    const bool bExterior = C.bChannel0 && !C.bChannel1 && !C.bChannel2;
+    const int32 NumMats = Comp->GetNumMaterials();
+    for (int32 M = 0; M < NumMats; ++M)
+    {
+        const UMaterialInterface* MI = Comp->GetMaterial(M);
+        if (!FSCMaterialBuilder::IsGlassMaster(MI)) continue;
+        // Exterior glass (channel 0) and authored canopy glass (SpecularColor.R == 0, which FSCLightAreas
+        // often assigns to the cockpit room channel) both keep rain off until opened.
+        if (bExterior || SCLook::SelectGlassProfile(MI, false) == SCLook::EGlassProfile::Canopy) return true;
+    }
+    return false;
+}
+
+#if WITH_EDITOR
+// RelPos arrives pre-subtracted via two LWC MaterialExpressionSubtract nodes (WorldPos - ShelterOriginHi - ShelterOriginLo)
+// so coordinates at 10,000 km retain sub-millimetre float32 accuracy before entering the custom node.
+constexpr const TCHAR* ShelterDebugHlsl = TEXT(R"(
+float3 col = SceneColor.rgb;
+if (ShelterActive < 0.5 || SceneDepth.r > 200000.0) return col;
+float2 uv = float2(dot(RelPos, ShelterRight.xyz), dot(RelPos, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
+if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return col;
+float border = (uv.x < 0.004 || uv.x > 0.996 || uv.y < 0.004 || uv.y > 0.996) ? 1.0 : 0.0;
+float d = Texture2DSampleLevel(ShelterTex, ShelterTexSampler, uv, 0).r;
+float h = dot(RelPos, ShelterUp.xyz);
+float shelterH = ShelterTopOffset - d;
+float sheltered = (d > 0.0 && h < shelterH - ShelterBias) ? 1.0 : 0.0;
+float3 tint = sheltered > 0.5 ? float3(0.95, 0.22, 0.12) : float3(0.12, 0.72, 0.92);
+float alpha = sheltered > 0.5 ? 0.52 : 0.16;
+float3 outCol = lerp(col, tint, alpha);
+return lerp(outCol, float3(1.0, 0.92, 0.25), border * 0.85);
+)");
+
+bool SavePluginAsset(UObject* Asset)
+{
+    if (!Asset) return false;
+    UPackage* Package = Asset->GetOutermost();
+    const FString File = FPackageName::LongPackageNameToFilename(Package->GetName(), FPackageName::GetAssetPackageExtension());
+    FSavePackageArgs Args;
+    Args.TopLevelFlags = RF_Public | RF_Standalone;
+    if (UPackage::SavePackage(Package, Asset, *File, Args))
+    {
+        UE_LOGF(LogSCSkyShelter, Display, "WEATHER_ASSET saved=%ls", *File);
+        return true;
+    }
+    UE_LOGF(LogSCSkyShelter, Error, "WEATHER_ASSET failed=%ls", *File);
+    return false;
+}
+
+template <typename T> T* FindOrCreatePluginAsset(const TCHAR* Name)
+{
+    const FString PkgPath = FString(TEXT("/SCBridge/Materials/")) + Name;
+    const FString ObjPath = PkgPath + TEXT(".") + Name;
+    if (T* Existing = LoadObject<T>(nullptr, *ObjPath, nullptr, LOAD_NoWarn | LOAD_Quiet)) return Existing;
+    T* Created = NewObject<T>(CreatePackage(*PkgPath), Name, RF_Public | RF_Standalone);
+    FAssetRegistryModule::AssetCreated(Created);
+    return Created;
+}
+
+void BakeWeatherAssets()
+{
+    // 1. MPC_SCWeather
+    UMaterialParameterCollection* Mpc = FindOrCreatePluginAsset<UMaterialParameterCollection>(TEXT("MPC_SCWeather"));
+    Mpc->PreEditChange(nullptr);
+    TMap<FName, FGuid> ExistingIds;
+    for (const FCollectionScalarParameter& P : Mpc->ScalarParameters) ExistingIds.Add(P.ParameterName, P.Id);
+    for (const FCollectionVectorParameter& P : Mpc->VectorParameters) ExistingIds.Add(P.ParameterName, P.Id);
+    Mpc->ScalarParameters.Reset();
+    for (const TCHAR* Name : ScalarNames)
+    {
+        FCollectionScalarParameter P;
+        P.ParameterName = Name;
+        P.DefaultValue = 0.f;
+        P.Id = ExistingIds.Contains(P.ParameterName) ? ExistingIds[P.ParameterName] : FGuid::NewGuid();
+        Mpc->ScalarParameters.Add(P);
+    }
+    Mpc->VectorParameters.Reset();
+    for (const TCHAR* Name : VectorNames)
+    {
+        FCollectionVectorParameter P;
+        P.ParameterName = Name;
+        P.DefaultValue = FLinearColor(0.f, 0.f, 0.f, 0.f);
+        P.Id = ExistingIds.Contains(P.ParameterName) ? ExistingIds[P.ParameterName] : FGuid::NewGuid();
+        Mpc->VectorParameters.Add(P);
+    }
+    Mpc->PostEditChange();
+    if (!SavePluginAsset(Mpc)) return;
+
+    // 2. RT_SC_SkyShelter (512x512 R32f, nearest, clamped, non-sRGB; linear SceneDepth in cm)
+    UTextureRenderTarget2D* RT = FindOrCreatePluginAsset<UTextureRenderTarget2D>(TEXT("RT_SC_SkyShelter"));
+    RT->PreEditChange(nullptr);
+    RT->RenderTargetFormat = RTF_R32f;
+    RT->ClearColor = FLinearColor(FSCSkyShelter::DefaultSpanCm, 0.f, 0.f, 0.f);
+    RT->bAutoGenerateMips = false;
+    RT->SRGB = false;
+    RT->Filter = TF_Nearest;
+    RT->AddressX = TA_Clamp;
+    RT->AddressY = TA_Clamp;
+    RT->InitCustomFormat(FSCSkyShelter::Resolution, FSCSkyShelter::Resolution, PF_R32_FLOAT, true);
+    RT->PostEditChange();
+    if (!SavePluginAsset(RT)) return;
+
+    // 3. M_SC_ShelterDebug (MD_PostProcess, BL_SceneColorAfterTonemapping)
+    UMaterial* Mat = FindOrCreatePluginAsset<UMaterial>(TEXT("M_SC_ShelterDebug"));
+    Mat->PreEditChange(nullptr);
+    Mat->MaterialDomain = MD_PostProcess;
+    Mat->BlendableLocation = BL_SceneColorAfterTonemapping;
+    UMaterialEditorOnlyData* Ed = Mat->GetEditorOnlyData();
+    Ed->ExpressionCollection.Expressions.Reset();
+
+    auto AddExpr = [Mat, Ed]<typename T>() -> T* {
+        T* E = NewObject<T>(Mat);
+        Ed->ExpressionCollection.Expressions.Add(E);
+        return E;
+    };
+    auto AddMpc = [&](const TCHAR* ParamName) -> UMaterialExpressionCollectionParameter* {
+        auto* E = AddExpr.template operator()<UMaterialExpressionCollectionParameter>();
+        E->Collection = Mpc;
+        E->ParameterName = ParamName;
+        for (const FCollectionScalarParameter& P : Mpc->ScalarParameters)
+            if (P.ParameterName == E->ParameterName) E->ParameterId = P.Id;
+        for (const FCollectionVectorParameter& P : Mpc->VectorParameters)
+            if (P.ParameterName == E->ParameterName) E->ParameterId = P.Id;
+        return E;
+    };
+    auto MaskRgb = [&](UMaterialExpression* Src) -> UMaterialExpressionComponentMask* {
+        auto* M = AddExpr.template operator()<UMaterialExpressionComponentMask>();
+        M->R = 1; M->G = 1; M->B = 1; M->A = 0;
+        M->Input.Expression = Src;
+        return M;
+    };
+
+    auto* SceneColor = AddExpr.template operator()<UMaterialExpressionSceneTexture>();
+    SceneColor->SceneTextureId = PPI_PostProcessInput0;
+    auto* SceneDepth = AddExpr.template operator()<UMaterialExpressionSceneTexture>();
+    SceneDepth->SceneTextureId = PPI_SceneDepth;
+    auto* WorldPos = AddExpr.template operator()<UMaterialExpressionWorldPosition>();
+    auto* SubHi = AddExpr.template operator()<UMaterialExpressionSubtract>();
+    SubHi->A.Expression = WorldPos;
+    SubHi->B.Expression = MaskRgb(AddMpc(TEXT("ShelterOriginHi")));
+    auto* RelPos = AddExpr.template operator()<UMaterialExpressionSubtract>();
+    RelPos->A.Expression = SubHi;
+    RelPos->B.Expression = MaskRgb(AddMpc(TEXT("ShelterOriginLo")));
+
+    auto* ShelterTex = AddExpr.template operator()<UMaterialExpressionTextureObject>();
+    ShelterTex->Texture = RT;
+    ShelterTex->SamplerType = SAMPLERTYPE_LinearColor;
+
+    auto* Custom = AddExpr.template operator()<UMaterialExpressionCustom>();
+    Custom->Description = TEXT("SCShelterDebug");
+    Custom->OutputType = CMOT_Float3;
+    Custom->Code = ShelterDebugHlsl;
+    Custom->Inputs.Reset();
+    auto Wire = [Custom](const TCHAR* Name, UMaterialExpression* Expr) {
+        FCustomInput In;
+        In.InputName = Name;
+        In.Input.Expression = Expr;
+        Custom->Inputs.Add(MoveTemp(In));
+    };
+    Wire(TEXT("SceneColor"), SceneColor);
+    Wire(TEXT("SceneDepth"), SceneDepth);
+    Wire(TEXT("RelPos"), RelPos);
+    Wire(TEXT("ShelterTex"), ShelterTex);
+    Wire(TEXT("ShelterActive"), AddMpc(TEXT("ShelterActive")));
+    Wire(TEXT("ShelterInvWidth"), AddMpc(TEXT("ShelterInvWidth")));
+    Wire(TEXT("ShelterTopOffset"), AddMpc(TEXT("ShelterTopOffset")));
+    Wire(TEXT("ShelterBias"), AddMpc(TEXT("ShelterBias")));
+    Wire(TEXT("ShelterRight"), AddMpc(TEXT("ShelterRight")));
+    Wire(TEXT("ShelterForward"), AddMpc(TEXT("ShelterForward")));
+    Wire(TEXT("ShelterUp"), AddMpc(TEXT("ShelterUp")));
+
+    auto* PostOut = AddExpr.template operator()<UMaterialExpressionSubstratePostProcess>();
+    PostOut->Color.Expression = Custom;
+    Ed->FrontMaterial.Expression = PostOut;
+    Mat->PostEditChange();
+    if (!SavePluginAsset(Mat)) return;
+
+    UE_LOGF(LogSCSkyShelter, Display, "SC_WEATHER_ASSETS_OK");
+}
+
+FAutoConsoleCommand GBakeWeatherAssetsCmd(
+    TEXT("sc.Weather.BakeAssets"),
+    TEXT("Save /SCBridge/Materials/MPC_SCWeather, RT_SC_SkyShelter and M_SC_ShelterDebug for cooking."),
+    FConsoleCommandDelegate::CreateStatic(&BakeWeatherAssets));
+#endif // WITH_EDITOR
+} // namespace
+
+FSCSkyShelterBasis FSCSkyShelterBasis::Make(const FVector& InUp, const FVector& SnappedOrigin, float InWidthCm,
+                                            float InTopOffsetCm, float InSpanCm, float InBiasCm)
+{
+    FSCSkyShelterBasis B;
+    B.Up = InUp.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+    // Deterministic tangent basis: when Up == (0,0,1), choose Ref = (0,1,0) so Right = Ref x Up = (1,0,0), Forward = Up x Right = (0,1,0).
+    const FVector Ref = FMath::Abs(B.Up.Y) < 0.9 ? FVector::YAxisVector : FVector::XAxisVector;
+    B.Right = FVector::CrossProduct(Ref, B.Up).GetSafeNormal();
+    B.Forward = FVector::CrossProduct(B.Up, B.Right).GetSafeNormal();
+    B.Origin = SnappedOrigin;
+    B.WidthCm = FMath::Max(InWidthCm, 100.f);
+    B.TopOffsetCm = InTopOffsetCm;
+    B.SpanCm = FMath::Max(InSpanCm, 100.f);
+    B.BiasCm = InBiasCm;
+    return B;
+}
+
+FVector FSCSkyShelterBasis::Snap(const FVector& Position, const FVector& Right, const FVector& Forward, const FVector& Up,
+                                 double LateralStepCm, double VerticalStepCm)
+{
+    const double R = FMath::FloorToDouble((Position | Right) / LateralStepCm + 0.5) * LateralStepCm;
+    const double F = FMath::FloorToDouble((Position | Forward) / LateralStepCm + 0.5) * LateralStepCm;
+    const double U = FMath::FloorToDouble((Position | Up) / VerticalStepCm + 0.5) * VerticalStepCm;
+    return Right * R + Forward * F + Up * U;
+}
+
+void FSCSkyShelterBasis::SplitOrigin(const FVector& InOrigin, FVector3f& OutHi, FVector3f& OutLo)
+{
+    const FVector Coarse(FMath::FloorToDouble(InOrigin.X / OriginGridCm) * OriginGridCm,
+                         FMath::FloorToDouble(InOrigin.Y / OriginGridCm) * OriginGridCm,
+                         FMath::FloorToDouble(InOrigin.Z / OriginGridCm) * OriginGridCm);
+    const FVector Rest = InOrigin - Coarse;
+    OutHi = FVector3f(float(Coarse.X), float(Coarse.Y), float(Coarse.Z));
+    OutLo = FVector3f(float(Rest.X), float(Rest.Y), float(Rest.Z));
+}
+
+FRotator FSCSkyShelterBasis::CameraRotation() const
+{
+    // Camera +X (look direction) = -Up, camera +Y (screen right) = +Right, camera +Z (screen up) = (-Up) x Right = -Forward.
+    // Because texture V=0 is at NDC +Y (screen up), +V maps strictly to +Forward and +U maps strictly to +Right.
+    return FRotationMatrix::MakeFromXY(-Up, Right).Rotator();
+}
+
+bool FSCSkyShelterBasis::Project(const FVector& WorldPoint, FVector2D& OutUV, double& OutHeightCm) const
+{
+    const FVector Rel = WorldPoint - Origin;
+    const double InvWidth = 1.0 / double(WidthCm);
+    OutUV.X = (Rel | Right) * InvWidth + 0.5;
+    OutUV.Y = (Rel | Forward) * InvWidth + 0.5;
+    OutHeightCm = Rel | Up;
+    return OutUV.X >= 0.0 && OutUV.X <= 1.0 && OutUV.Y >= 0.0 && OutUV.Y <= 1.0;
+}
+
+void FSCSkyShelter::ZeroParameters(UWorld* World)
+{
+    UMaterialParameterCollection* Mpc = LoadWeatherMpc();
+    UMaterialParameterCollectionInstance* Inst = World && Mpc ? World->GetParameterCollectionInstance(Mpc) : nullptr;
+    if (!Inst) return;
+    for (const TCHAR* Name : ScalarNames) Inst->SetScalarParameterValue(Name, 0.f);
+    for (const TCHAR* Name : VectorNames) Inst->SetVectorParameterValue(Name, FLinearColor(0.f, 0.f, 0.f, 0.f));
+}
+
+void FSCSkyShelter::ExcludeProxies(USceneCaptureComponent* OtherCapture)
+{
+    if (!OtherCapture) return;
+    UWorld* World = OtherCapture->GetWorld();
+    OtherCapture->HiddenComponents.RemoveAllSwap([](const TWeakObjectPtr<UPrimitiveComponent>& C) { return !C.IsValid(); });
+    GLiveShelterProxies.RemoveAllSwap([](const TWeakObjectPtr<UPrimitiveComponent>& P) { return !P.IsValid(); });
+    for (const TWeakObjectPtr<UPrimitiveComponent>& Proxy : GLiveShelterProxies)
+    {
+        if (UPrimitiveComponent* Comp = Proxy.Get(); Comp && (!World || Comp->GetWorld() == World))
+            OtherCapture->HideComponent(Comp);
+    }
+}
+
+bool FSCSkyShelter::ShouldCapture() const
+{
+    const bool bDebugView = CVarShelterView.GetValueOnGameThread() != 0;
+    if (bDebugView) return true;
+    return bSkyOn && WeatherState.bNeedsShelter && !WeatherState.bLow;
+}
+
+void FSCSkyShelter::Apply(UWorld& World, const FSCSkyState& State)
+{
+    const bool bWorldChanged = Installed.Get() != &World;
+    if (bWorldChanged) Remove();
+    Installed = &World;
+    bSkyOn = State.bOn;
+    WeatherState = State.Weather;
+    const FVector NewUp = State.Up.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+    if ((NewUp | WantedUp) < 0.9999) bForceRecapture = true;
+    WantedUp = NewUp;
+
+    if (!DebugToggleHandle.IsValid())
+    {
+        if (IConsoleVariable* Var = CVarShelterView.AsVariable())
+            DebugToggleHandle = Var->OnChangedDelegate().AddLambda([this](IConsoleVariable*) { RefreshDebugView(); });
+    }
+
+    const bool bShowDebug = CVarShelterView.GetValueOnGameThread() != 0;
+    if (!ShouldCapture())
+    {
+        DestroyCaptureActor();
+        DestroyGlassProxies();
+        ApplyDebugOverlay(World, false);
+        bCaptureActive = false;
+        bHasCapturedOnce = false;
+        ZeroParameters(&World);
+        return;
+    }
+
+    EnsureCaptureActor(World);
+    ApplyDebugOverlay(World, bShowDebug);
+    if (bHasView || bForceRecapture || !bHasCapturedOnce) UpdateView(LastViewPosition);
+}
+
+void FSCSkyShelter::RefreshDebugView()
+{
+    UWorld* World = Installed.Get();
+    if (!World || World->bIsTearingDown) return;
+    const bool bShowDebug = CVarShelterView.GetValueOnGameThread() != 0;
+    if (!ShouldCapture())
+    {
+        DestroyCaptureActor();
+        DestroyGlassProxies();
+        ApplyDebugOverlay(*World, false);
+        bCaptureActive = false;
+        bHasCapturedOnce = false;
+        ZeroParameters(World);
+        return;
+    }
+    EnsureCaptureActor(*World);
+    ApplyDebugOverlay(*World, bShowDebug);
+    bForceRecapture = true;
+    UpdateView(LastViewPosition);
+}
+
+void FSCSkyShelter::EnsureCaptureActor(UWorld& World)
+{
+    if (CaptureActor.IsValid() && Capture.IsValid() && RenderTarget.IsValid()) return;
+    DestroyCaptureActor();
+
+    UTextureRenderTarget2D* RT = LoadShelterRenderTarget();
+    if (!RT)
+    {
+        RT = NewObject<UTextureRenderTarget2D>(&World, NAME_None, RF_Transient);
+        RT->RenderTargetFormat = RTF_R32f;
+        RT->ClearColor = FLinearColor(DefaultSpanCm, 0.f, 0.f, 0.f);
+        RT->Filter = TF_Nearest;
+        RT->AddressX = TA_Clamp;
+        RT->AddressY = TA_Clamp;
+        RT->bAutoGenerateMips = false;
+        RT->SRGB = false;
+        RT->InitCustomFormat(Resolution, Resolution, PF_R32_FLOAT, true);
+        RT->UpdateResourceImmediate(true);
+    }
+    RenderTarget = RT;
+
+    FActorSpawnParameters Params;
+    Params.ObjectFlags |= RF_Transient;
+    Params.OverrideLevel = World.PersistentLevel;
+    AActor* Actor = World.SpawnActor<AActor>(Params);
+    if (!Actor) return;
+    CaptureActor = Actor;
+
+    auto* Root = NewObject<USceneComponent>(Actor, TEXT("ShelterRoot"), RF_Transient);
+    Actor->SetRootComponent(Root);
+    Root->RegisterComponent();
+
+    // Standalone unlit orthographic SceneDepth capture (bRenderInMainRenderer = false).
+    // Running outside the main view's FDeferredShadingSceneRenderer avoids UE6's StochasticLighting
+    // TileClassificationMarkGBuffer null dereference on CustomRenderPass re-capture across camera cuts.
+    auto* Cap = NewObject<USceneCaptureComponent2D>(Actor, TEXT("ShelterCapture"), RF_Transient);
+    Cap->SetupAttachment(Root);
+    Cap->ProjectionType = ECameraProjectionMode::Orthographic;
+    Cap->OrthoWidth = DefaultWidthCm;
+    Cap->bAutoCalculateOrthoPlanes = false;
+    Cap->bOverride_CustomNearClippingPlane = true;
+    Cap->CustomNearClippingPlane = 0.f;
+    Cap->MaxViewDistanceOverride = DefaultSpanCm;
+    Cap->CaptureSource = ESceneCaptureSource::SCS_SceneDepth;
+    Cap->bRenderInMainRenderer = false;
+    Cap->bCaptureEveryFrame = false;
+    Cap->bCaptureOnMovement = false;
+    Cap->bAlwaysPersistRenderingState = false;
+    Cap->bUseRayTracingIfEnabled = false;
+    Cap->TextureTarget = RT;
+    Cap->ProfilingEventName = TEXT("SCSkyShelter");
+    Cap->RegisterComponent();
+
+    // OnRegister resets ShowFlags from archetype; strip every pass that does not contribute opaque depth.
+    Cap->ShowFlags.DisableFeaturesForUnlit(false);
+    auto& Prim = Cap->ShowFlags.AsMutable<FPrimitiveShowFlags>();
+    Prim.SetDecals(false);
+    Prim.SetTranslucency(false);
+    Prim.SetParticles(false);
+    Prim.SetTextRender(false);
+    Prim.SetPaper2DSprites(false);
+    Prim.SetHair(false);
+    Prim.SetWidgetComponents(false);
+    Prim.SetMediaPlanes(false);
+    Prim.SetInstancedGrass(false);
+    auto& Light = Cap->ShowFlags.AsMutable<FLightingShowFlags>();
+    Light.SetLighting(false);
+    Light.SetDeferredLighting(false);
+    Light.SetDeferredAtmospherePass(false);
+    Light.SetDynamicShadows(false);
+    Light.SetFog(false);
+    Light.SetVolumetricFog(false);
+    Light.SetCloud(false);
+    Light.SetSkyLighting(false);
+    Light.SetGlobalIllumination(false);
+    Light.SetAmbientOcclusion(false);
+    Light.SetScreenSpaceAO(false);
+    Light.SetDistanceFieldAO(false);
+    Light.SetReflectionEnvironment(false);
+    Light.SetScreenSpaceReflections(false);
+    Light.SetLumenGlobalIllumination(false);
+    Light.SetLumenReflections(false);
+    Light.SetMegaLights(false);
+    Light.SetPointLights(false);
+    Light.SetSpotLights(false);
+    Light.SetRectLights(false);
+    auto& PP = Cap->ShowFlags.AsMutable<FPostProcessShowFlags>();
+    PP.SetPostProcessing(false);
+    PP.SetAntiAliasing(false);
+    PP.SetTemporalAA(false);
+    PP.SetMotionBlur(false);
+    PP.SetSeparateTranslucency(false);
+    PP.SetBloom(false);
+    PP.SetEyeAdaptation(false);
+    PP.SetDepthOfField(false);
+
+    Actor->AddInstanceComponent(Cap);
+    Capture = Cap;
+    bForceRecapture = true;
+    UE_LOGF(LogSCSkyShelter, Display, "SKY_SHELTER installed rt=%ls main_renderer=0", *RT->GetPathName());
+}
+
+void FSCSkyShelter::DestroyCaptureActor()
+{
+    if (AActor* Actor = CaptureActor.Get(); Actor && Actor->GetWorld() && !Actor->GetWorld()->bIsTearingDown)
+        Actor->Destroy();
+    CaptureActor.Reset();
+    Capture.Reset();
+    DebugOverlay.Reset();
+    RenderTarget.Reset();
+}
+
+void FSCSkyShelter::SyncGlassProxies(UWorld& World)
+{
+    // Remove proxies whose source canopy disappeared, hid, or stopped qualifying.
+    TArray<TWeakObjectPtr<UStaticMeshComponent>> Stale;
+    for (const auto& [Source, Proxy] : GlassProxies)
+    {
+        if (!Source.IsValid() || !Proxy.IsValid() || !IsExteriorGlassComponent(Source.Get()))
+            Stale.Add(Source);
+    }
+    for (const TWeakObjectPtr<UStaticMeshComponent>& Key : Stale)
+    {
+        if (TWeakObjectPtr<UStaticMeshComponent>* Found = GlassProxies.Find(Key); Found && Found->IsValid())
+        {
+            UnregisterShelterProxy(Found->Get());
+            Found->Get()->DestroyComponent();
+        }
+        GlassProxies.Remove(Key);
+    }
+
+    const int32 PrevCount = GlassProxies.Num();
+    UMaterialInterface* OpaqueMat = nullptr;
+    for (TActorIterator<ASCVehicle> It(&World); It; ++It)
+    {
+        ASCVehicle* Vehicle = *It;
+        if (!IsValid(Vehicle) || Vehicle->IsHidden()) continue;
+        TInlineComponentArray<UStaticMeshComponent*> Meshes(Vehicle);
+        for (UStaticMeshComponent* Comp : Meshes)
+        {
+            if (!IsExteriorGlassComponent(Comp) || GlassProxies.Contains(Comp)) continue;
+            if (!OpaqueMat)
+            {
+                OpaqueMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/MI_SC_Fallback_TwoSided.MI_SC_Fallback_TwoSided"),
+                                                           nullptr, LOAD_NoWarn | LOAD_Quiet);
+                if (!OpaqueMat)
+                    OpaqueMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+            }
+            if (!OpaqueMat) return;
+            UStaticMeshComponent* Proxy = nullptr;
+            if (const auto* ISM = Cast<UInstancedStaticMeshComponent>(Comp))
+            {
+                auto* ProxyISM = NewObject<UInstancedStaticMeshComponent>(Vehicle, NAME_None, RF_Transient);
+                ProxyISM->SetStaticMesh(Comp->GetStaticMesh());
+                const int32 NumInst = ISM->GetInstanceCount();
+                for (int32 I = 0; I < NumInst; ++I)
+                {
+                    FTransform InstT;
+                    if (ISM->GetInstanceTransform(I, InstT, false)) ProxyISM->AddInstance(InstT, false);
+                }
+                Proxy = ProxyISM;
+            }
+            else
+            {
+                Proxy = NewObject<UStaticMeshComponent>(Vehicle, NAME_None, RF_Transient);
+                Proxy->SetStaticMesh(Comp->GetStaticMesh());
+            }
+            // Isolate proxies completely from lighting, Lumen, distance fields, ray tracing, reflections and shadows.
+            Proxy->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Proxy->SetCastShadow(false);
+            Proxy->bCastDynamicShadow = false;
+            Proxy->bCastStaticShadow = false;
+            Proxy->bCastContactShadow = false;
+            Proxy->bAffectDynamicIndirectLighting = false;
+            Proxy->bAffectIndirectLightingWhileHidden = false;
+            Proxy->bAffectDistanceFieldLighting = false;
+            Proxy->bVisibleInRayTracing = false;
+            Proxy->bVisibleInReflectionCaptures = false;
+            Proxy->bVisibleInRealTimeSkyCaptures = false;
+            Proxy->SetVisibleInSceneCaptureOnly(true);
+            const int32 NumMats = Comp->GetNumMaterials();
+            for (int32 M = 0; M < NumMats; ++M)
+            {
+                UMaterialInterface* SlotMat = Comp->GetMaterial(M);
+                Proxy->SetMaterial(M, FSCMaterialBuilder::IsGlassMaster(SlotMat) ? OpaqueMat : SlotMat);
+            }
+            // Attached with identity relative transform so animated canopies move their depth proxy in lockstep.
+            Proxy->SetupAttachment(Comp);
+            Proxy->SetRelativeTransform(FTransform::Identity);
+            Proxy->RegisterComponent();
+            GlassProxies.Add(Comp, Proxy);
+            RegisterShelterProxy(Proxy);
+        }
+    }
+    if (GlassProxies.Num() != PrevCount)
+        UE_LOGF(LogSCSkyShelter, Display, "SKY_SHELTER glass_proxies=%d", GlassProxies.Num());
+}
+
+void FSCSkyShelter::DestroyGlassProxies()
+{
+    for (auto& [Source, Proxy] : GlassProxies)
+    {
+        if (Proxy.IsValid())
+        {
+            UnregisterShelterProxy(Proxy.Get());
+            Proxy->DestroyComponent();
+        }
+    }
+    GlassProxies.Reset();
+}
+
+uint64 FSCSkyShelter::ComputeVehicleFingerprint(UWorld& World, const FSCSkyShelterBasis& Window) const
+{
+    uint64 Hash = 14695981039346656037ULL;
+    for (TActorIterator<ASCVehicle> It(&World); It; ++It)
+    {
+        const ASCVehicle* Vehicle = *It;
+        if (!IsValid(Vehicle) || Vehicle->IsHidden()) continue;
+        // Hash only visible non-proxy primitives overlapping the capture window, quantized to whole texels.
+        TInlineComponentArray<UPrimitiveComponent*> Prims(Vehicle);
+        for (const UPrimitiveComponent* P : Prims)
+        {
+            if (!FSCMeshes::IsInspectionComponent(P) || !P->IsRegistered() || !P->IsVisible() || P->bVisibleInSceneCaptureOnly) continue;
+            if (!SphereOverlapsWindow(P->Bounds, Window)) continue;
+            Hash = HashCombine64(Hash, uint64(P->GetUniqueID()));
+            if (const auto* Rig = Cast<USCRigComponent>(P))
+                Hash = HashCombine64(Hash, Rig->PoseEvaluations);
+            Hash = HashCombine64(Hash, QuantizeTexel(P->Bounds.Origin.X));
+            Hash = HashCombine64(Hash, QuantizeTexel(P->Bounds.Origin.Y));
+            Hash = HashCombine64(Hash, QuantizeTexel(P->Bounds.Origin.Z));
+            Hash = HashCombine64(Hash, QuantizeTexel(P->Bounds.BoxExtent.X));
+            Hash = HashCombine64(Hash, QuantizeTexel(P->Bounds.BoxExtent.Y));
+            Hash = HashCombine64(Hash, QuantizeTexel(P->Bounds.BoxExtent.Z));
+        }
+    }
+    return Hash;
+}
+
+void FSCSkyShelter::UpdateView(const FVector& ViewPosition, double NowSec)
+{
+    LastViewPosition = ViewPosition;
+    bHasView = true;
+
+    UWorld* World = Installed.Get();
+    if (!World || World->bIsTearingDown || !ShouldCapture()) return;
+
+    EnsureCaptureActor(*World);
+    USceneCaptureComponent2D* Cap = Capture.Get();
+    if (!Cap) return;
+
+    const double TimeSec = NowSec >= 0.0 ? NowSec : World->GetTimeSeconds();
+    const FSCSkyShelterBasis Frame =
+        FSCSkyShelterBasis::Make(WantedUp, FVector::ZeroVector, DefaultWidthCm, DefaultTopOffsetCm, DefaultSpanCm, DefaultBiasCm);
+    const FVector Snapped = FSCSkyShelterBasis::Snap(ViewPosition, Frame.Right, Frame.Forward, Frame.Up, SnapStepCm, VerticalSnapCm);
+    const FSCSkyShelterBasis Window =
+        FSCSkyShelterBasis::Make(WantedUp, Snapped, DefaultWidthCm, DefaultTopOffsetCm, DefaultSpanCm, DefaultBiasCm);
+    const uint64 VehicleHash = ComputeVehicleFingerprint(*World, Window);
+
+    const bool bMovedCell = !bHasCapturedOnce || !Snapped.Equals(Basis.Origin, 1.0);
+    const bool bUpChanged = !bHasCapturedOnce || (Window.Up | Basis.Up) < 0.9999;
+    const bool bVehiclesChanged = !bHasCapturedOnce || VehicleHash != LastVehicleHash;
+    const double SinceLast = TimeSec - LastCaptureTimeSec;
+    const bool bImmediate = bForceRecapture || bMovedCell || bUpChanged;
+    const bool bMoverDue = bVehiclesChanged && SinceLast >= MinRecaptureIntervalSec;
+    // Periodic refresh while wet catches non-vehicle movers (place doors, removed roofs) without actor registration.
+    const bool bPeriodicDue = bHasCapturedOnce && SinceLast >= MaxRefreshIntervalSec;
+    const bool bEveryFrame = CVarShelterEveryFrame.GetValueOnGameThread() != 0;
+    Cap->bCaptureEveryFrame = bEveryFrame;
+
+    if (bVehiclesChanged || !bHasCapturedOnce) SyncGlassProxies(*World);
+
+    if (bImmediate || bMoverDue || bPeriodicDue || bEveryFrame)
+    {
+        LastVehicleHash = VehicleHash;
+        TriggerCapture(*World, Snapped, Window.Up, TimeSec);
+    }
+    else
+    {
+        // Keep non-shelter weather parameters live even on idle frames where no depth recapture is needed.
+        PushParameters(*World, true);
+    }
+}
+
+void FSCSkyShelter::TriggerCapture(UWorld& World, const FVector& SnappedOrigin, const FVector& Up, double NowSec)
+{
+    USceneCaptureComponent2D* Cap = Capture.Get();
+    if (!Cap) return;
+
+    Basis = FSCSkyShelterBasis::Make(Up, SnappedOrigin, DefaultWidthCm, DefaultTopOffsetCm, DefaultSpanCm, DefaultBiasCm);
+    Cap->SetWorldLocationAndRotation(Basis.CameraLocation(), Basis.CameraRotation());
+    if (!Cap->bCaptureEveryFrame) Cap->CaptureSceneDeferred();
+
+    ++CaptureCount;
+    LastCaptureTimeSec = NowSec;
+    bCaptureActive = true;
+    bHasCapturedOnce = true;
+    bForceRecapture = false;
+    PushParameters(World, true);
+    UE_LOGF(LogSCSkyShelter, Verbose, "SKY_SHELTER capture=%d origin=(%.0f,%.0f,%.0f) up=(%.2f,%.2f,%.2f) proxies=%d",
+            CaptureCount, Basis.Origin.X, Basis.Origin.Y, Basis.Origin.Z, Basis.Up.X, Basis.Up.Y, Basis.Up.Z, GlassProxies.Num());
+}
+
+void FSCSkyShelter::PushParameters(UWorld& World, bool bActive) const
+{
+    UMaterialParameterCollection* Mpc = LoadWeatherMpc();
+    UMaterialParameterCollectionInstance* Inst = Mpc ? World.GetParameterCollectionInstance(Mpc) : nullptr;
+    if (!Inst) return;
+
+    if (!bActive)
+    {
+        ZeroParameters(&World);
+        return;
+    }
+    FVector3f OriginHi, OriginLo;
+    FSCSkyShelterBasis::SplitOrigin(Basis.Origin, OriginHi, OriginLo);
+
+    Inst->SetScalarParameterValue(TEXT("ShelterActive"), 1.f);
+    Inst->SetScalarParameterValue(TEXT("ShelterInvWidth"), 1.f / Basis.WidthCm);
+    Inst->SetScalarParameterValue(TEXT("ShelterTopOffset"), Basis.TopOffsetCm);
+    Inst->SetScalarParameterValue(TEXT("ShelterSpan"), Basis.SpanCm);
+    Inst->SetScalarParameterValue(TEXT("ShelterBias"), Basis.BiasCm);
+    Inst->SetScalarParameterValue(TEXT("Wetness"), WeatherState.Wetness);
+    Inst->SetScalarParameterValue(TEXT("RainIntensity"), WeatherState.RainIntensity);
+    Inst->SetScalarParameterValue(TEXT("SnowAmount"), WeatherState.SnowAmount);
+    Inst->SetScalarParameterValue(TEXT("SnowIntensity"), WeatherState.SnowIntensity);
+    Inst->SetScalarParameterValue(TEXT("WeatherTime"), WeatherState.WeatherTime);
+
+    Inst->SetVectorParameterValue(TEXT("ShelterOriginHi"), FLinearColor(OriginHi.X, OriginHi.Y, OriginHi.Z, 0.f));
+    Inst->SetVectorParameterValue(TEXT("ShelterOriginLo"), FLinearColor(OriginLo.X, OriginLo.Y, OriginLo.Z, 0.f));
+    Inst->SetVectorParameterValue(TEXT("ShelterRight"), FLinearColor(float(Basis.Right.X), float(Basis.Right.Y), float(Basis.Right.Z), 0.f));
+    Inst->SetVectorParameterValue(TEXT("ShelterForward"), FLinearColor(float(Basis.Forward.X), float(Basis.Forward.Y), float(Basis.Forward.Z), 0.f));
+    Inst->SetVectorParameterValue(TEXT("ShelterUp"), FLinearColor(float(Basis.Up.X), float(Basis.Up.Y), float(Basis.Up.Z), 0.f));
+    Inst->SetVectorParameterValue(TEXT("WeatherWind"), FLinearColor(float(WeatherState.WindCmS.X), float(WeatherState.WindCmS.Y), float(WeatherState.WindCmS.Z), 0.f));
+}
+
+void FSCSkyShelter::ApplyDebugOverlay(UWorld& World, bool bShow)
+{
+    if (!bShow)
+    {
+        if (UPostProcessComponent* PP = DebugOverlay.Get())
+        {
+            PP->bEnabled = false;
+            PP->DestroyComponent();
+        }
+        DebugOverlay.Reset();
+        return;
+    }
+
+    AActor* Actor = CaptureActor.Get();
+    UMaterialInterface* DebugMat = LoadShelterDebugMaterial();
+    if (!Actor || !DebugMat) return;
+
+    UPostProcessComponent* PP = DebugOverlay.Get();
+    if (!PP)
+    {
+        PP = NewObject<UPostProcessComponent>(Actor, TEXT("ShelterDebugOverlay"), RF_Transient);
+        PP->bUnbound = true;
+        PP->Priority = 200;
+        PP->Settings.AddBlendable(DebugMat, 1.f);
+        PP->SetupAttachment(Actor->GetRootComponent());
+        PP->RegisterComponent();
+        Actor->AddInstanceComponent(PP);
+        DebugOverlay = PP;
+    }
+    PP->bEnabled = true;
+}
+
+void FSCSkyShelter::Remove()
+{
+    if (DebugToggleHandle.IsValid())
+    {
+        if (IConsoleVariable* Var = CVarShelterView.AsVariable()) Var->OnChangedDelegate().Remove(DebugToggleHandle);
+        DebugToggleHandle.Reset();
+    }
+    DestroyGlassProxies();
+    DestroyCaptureActor();
+    if (UWorld* World = Installed.Get(); World && !World->bIsTearingDown) ZeroParameters(World);
+    Installed.Reset();
+    WeatherState = {};
+    WantedUp = FVector::UpVector;
+    LastVehicleHash = 0;
+    LastCaptureTimeSec = -1e9;
+    bSkyOn = false;
+    bHasView = false;
+    bCaptureActive = false;
+    bForceRecapture = false;
+    bHasCapturedOnce = false;
+}

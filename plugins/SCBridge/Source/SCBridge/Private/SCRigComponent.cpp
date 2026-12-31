@@ -98,6 +98,7 @@ void USCRigComponent::RefreshBoneTransforms(FActorComponentTickFunction*)
         if (USkinnedMeshComponent* F = Follower.Get()) F->UpdateBounds();
     MarkRenderTransformDirty();
     MarkRenderDynamicDataDirty();
+    ++PoseEvaluations;
 }
 const TArray<FTransform>& USCRigComponent::InverseBindPose() const
 {
