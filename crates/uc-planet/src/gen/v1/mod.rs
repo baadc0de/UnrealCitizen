@@ -26,6 +26,16 @@ pub(crate) const PIECE_SPACING: usize = 4;
 const SMALL_SCALE_SHIFT: u32 = 3;
 /// Width of a piece in Q16 sheet posts.
 const PIECE_WIDTH: i64 = 144 << 16;
+/// Half width of a piece in Q16 sheet posts.
+const PIECE_HALF: i64 = PIECE_WIDTH / 2;
+/// Side length cap of the piece-metric LUT (64x64 = 32 KB fits in L1 cache).
+const PIECE_METRIC_MAX_SIDE: usize = 64;
+const PIECE_METRIC_LEN: usize = PIECE_METRIC_MAX_SIDE * PIECE_METRIC_MAX_SIDE;
+/// Fixed-point shift for piece tangent-plane metric matrices.
+const PIECE_METRIC_SHIFT: u32 = 14;
+/// Scale `s` in `M = G^(1/2) / s`: 1.06 keeps `72 * |M|_inf <= 78.65 < 80` sheet posts
+/// everywhere on the face, staying strictly inside the sheet and `reaches()` padding.
+const PIECE_METRIC_SCALE: f64 = 1.06;
 /// Piece strength in Q6 at the gentle end of the map's slope law.
 const GENTLE_STRENGTH_Q6: i64 = 16;
 /// The high point of a piece has half its height at this many millimetres.
@@ -94,12 +104,29 @@ struct PieceCandidates {
     keys: Vec<i16>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct PieceHit {
+    li: i64,
+    lj: i64,
+    weight: i64,
+    piece: u32,
+    /// Across-edge slant in Q16 when `edge_side < 4`.
+    edge_slant: i32,
+    metric: u16,
+    /// 0..=3 for a piece gathered across side `edge_side` of face `f`; 4 for an interior piece.
+    edge_side: u8,
+}
+
 struct SheetSample {
     rows: [[i16; 4]; 4],
-    fx: i64,
-    fy: i64,
-    turn: usize,
     weight: i64,
+    fx: i32,
+    fy: i32,
+    edge_slant: i32,
+    metric: [i16; 3],
+    hop: FaceEdge,
+    turn: u8,
+    edge_side: u8,
 }
 
 pub(crate) struct Ground {
@@ -108,8 +135,16 @@ pub(crate) struct Ground {
     texels: usize,
     /// Row width including the ghost ring.
     stride: usize,
-    /// Length in metres of two texels for the small-piece slope law.
+    /// Length in metres of two face-centre texels (`pi * R / texels`) for the spherical slope law.
     slope_run_m: i64,
+    /// Side length of the symmetric piece-metric LUTs (`(texels / PIECE_SPACING).min(64)`).
+    metric_side: usize,
+    /// Right-shift from big-cell coordinates to piece-metric LUT index.
+    big_metric_shift: u32,
+    /// Orthonormal ground map `M = G^(1/2) / s` at cell centres, Q14 (`[m00, m01, m11, 0]`).
+    piece_metric: Box<[[i16; 4]; PIECE_METRIC_LEN]>,
+    /// Inverse map `M^-1 = s * G^(-1/2)` at cell centres, Q14 (`[im00, im01, im11, 0]`).
+    piece_inv_metric: Box<[[i16; 4]; PIECE_METRIC_LEN]>,
     map: Vec<Texel>,
     rain: Vec<u8>,
     choice: Vec<u32>,
@@ -322,6 +357,45 @@ fn hops() -> [[FaceEdge; 4]; 6] {
     out
 }
 
+/// Symmetric square root `M = G^(1/2) / s` and its inverse `M^-1 = s * G^(-1/2)` (Q14)
+/// at `side x side` cell centres on a cube face, mapping slanted texel steps to orthonormal
+/// ground distances on the sphere.
+fn build_piece_metrics(
+    side: usize,
+) -> (
+    Box<[[i16; 4]; PIECE_METRIC_LEN]>,
+    Box<[[i16; 4]; PIECE_METRIC_LEN]>,
+) {
+    let q = (1u32 << PIECE_METRIC_SHIFT) as f64;
+    let mut forward = Box::new([[0i16; 4]; PIECE_METRIC_LEN]);
+    let mut inverse = Box::new([[0i16; 4]; PIECE_METRIC_LEN]);
+    let tan_at = |k: usize| {
+        let s = (2 * k + 1) as f64 / side as f64 - 1.0;
+        libm::tan(std::f64::consts::FRAC_PI_4 * s)
+    };
+    for iy in 0..side {
+        let v = tan_at(iy);
+        let vv = 1.0 + v * v;
+        for ix in 0..side {
+            let u = tan_at(ix);
+            let uu = 1.0 + u * u;
+            let w = uu + vv - 1.0;
+            let c = uu * vv / (w * w);
+            let (a, b, d) = (c * uu, -c * u * v, c * vv);
+            let sdet = libm::sqrt(a * d - b * b);
+            let tau = libm::sqrt(a + d + 2.0 * sdet) * PIECE_METRIC_SCALE;
+            let (m00, m01, m11) = ((a + sdet) / tau, b / tau, (d + sdet) / tau);
+            let mdet = m00 * m11 - m01 * m01;
+            let (im00, im01, im11) = (m11 / mdet, -m01 / mdet, m00 / mdet);
+            let pack = |x: f64| libm::round(x * q) as i16;
+            let idx = iy * side + ix;
+            forward[idx] = [pack(m00), pack(m01), pack(m11), 0];
+            inverse[idx] = [pack(im00), pack(im01), pack(im11), 0];
+        }
+    }
+    (forward, inverse)
+}
+
 impl Ground {
     fn new(seed: u64, body: Body, texels: usize, stride: usize, pieces: Arc<Pieces>) -> Self {
         let lines = maps::tab_of(texels);
@@ -332,8 +406,14 @@ impl Ground {
         let seed = body_seed(seed, body.id);
         // Ground noise occupies the stream block after the map streams.
         let stream = |salt| stream(seed, 1, salt);
-        // Calibrate the slope law to the same effective two-texel span at any radius.
-        let slope_run_m = 1498 * i64::from(body.radius_m) * 2048 / (1_000_000 * texels as i64);
+        // Two face-centre texels (`2 * R * pi / (2 * texels)`) so `G^-1` yields exact spherical slope.
+        let slope_run_m =
+            (libm::round(std::f64::consts::PI * f64::from(body.radius_m) / texels as f64) as i64)
+                .max(1);
+        let cells = texels / PIECE_SPACING;
+        let metric_side = cells.min(PIECE_METRIC_MAX_SIDE);
+        let big_metric_shift = (cells / metric_side).ilog2();
+        let (piece_metric, piece_inv_metric) = build_piece_metrics(metric_side);
         let guess = (0..4096i64)
             .map(|k| {
                 lines
@@ -347,6 +427,10 @@ impl Ground {
             texels,
             stride,
             slope_run_m,
+            metric_side,
+            big_metric_shift,
+            piece_metric,
+            piece_inv_metric,
             map: Vec::new(),
             rain: Vec::new(),
             choice: Vec::new(),
@@ -725,17 +809,42 @@ impl Ground {
                     let (f, cy) = (row / cells, (row % cells) as i64);
                     (0..cells as i64)
                         .map(|cx| {
+                            let [im00, im01, im11, _] =
+                                self.piece_inv_metric[self.metric_index::<false>(cx, cy)];
+                            let (ic, jc) = (
+                                (4 * cx + 2) << PIECE_METRIC_SHIFT,
+                                (4 * cy + 2) << PIECE_METRIC_SHIFT,
+                            );
+                            let lo = -(1i64 << PIECE_METRIC_SHIFT);
+                            let hi = (self.texels as i64 + 1) << PIECE_METRIC_SHIFT;
+                            let one = 1i64 << PIECE_METRIC_SHIFT;
+                            let max_cell = self.texels as i64;
                             let mut key = [0i64; 49];
                             for b in 0..7 {
+                                let dy = b as i64 - 3;
                                 for a in 0..7 {
-                                    key[b * 7 + a] = i64::from(
-                                        self.map[self.index(
-                                            f,
-                                            4 * cx - 1 + a as i64,
-                                            4 * cy - 1 + b as i64,
-                                        )]
-                                        .h,
+                                    let dx = a as i64 - 3;
+                                    let x = (ic + i64::from(im00) * dx + i64::from(im01) * dy)
+                                        .clamp(lo, hi);
+                                    let y = (jc + i64::from(im01) * dx + i64::from(im11) * dy)
+                                        .clamp(lo, hi);
+                                    let (xi, yi) = (
+                                        (x >> PIECE_METRIC_SHIFT).min(max_cell),
+                                        (y >> PIECE_METRIC_SHIFT).min(max_cell),
                                     );
+                                    let (fx, fy) = (
+                                        x - (xi << PIECE_METRIC_SHIFT),
+                                        y - (yi << PIECE_METRIC_SHIFT),
+                                    );
+                                    let h = |ox, oy| {
+                                        i64::from(self.map[self.index(f, xi + ox, yi + oy)].h)
+                                    };
+                                    let h0 =
+                                        (h(0, 0) * (one - fx) + h(1, 0) * fx) >> PIECE_METRIC_SHIFT;
+                                    let h1 =
+                                        (h(0, 1) * (one - fx) + h(1, 1) * fx) >> PIECE_METRIC_SHIFT;
+                                    key[b * 7 + a] =
+                                        (h0 * (one - fy) + h1 * fy) >> PIECE_METRIC_SHIFT;
                                 }
                             }
                             let hi = *key.iter().max().unwrap();
@@ -752,9 +861,7 @@ impl Ground {
                             let pattern = (cx & 3) as u64 | ((cy & 3) as u64) << 2;
                             let block = mix(self.seed
                                 ^ 0xB10C
-                                ^ ((f as u64) << 40
-                                    | ((cy >> 2) as u64) << 20
-                                    | (cx >> 2) as u64))
+                                ^ ((f as u64) << 40 | ((cy >> 2) as u64) << 20 | (cx >> 2) as u64))
                                 & CHOICE_GROUP_MASK;
                             let group = &groups[(pattern * 4 + block) as usize];
                             let (mut best, mut pick) = (i64::MAX, NONE);
@@ -859,32 +966,64 @@ impl Ground {
     }
 
     #[inline]
-    fn read_piece(&self, c: u32, li: i64, lj: i64, m: u32, k: i64, weight: i64) -> SheetSample {
+    fn metric_index<const SMALL: bool>(&self, cx: i64, cy: i64) -> usize {
+        let shift = if SMALL {
+            self.big_metric_shift + SMALL_SCALE_SHIFT
+        } else {
+            self.big_metric_shift
+        };
+        (((cy >> shift) as usize) * self.metric_side + ((cx >> shift) as usize))
+            & (PIECE_METRIC_LEN - 1)
+    }
+
+    #[inline]
+    fn read_piece<const SLOPE: bool>(
+        &self,
+        f: usize,
+        hit: &PieceHit,
+        m: u32,
+        k: i64,
+    ) -> SheetSample {
+        let c = hit.piece;
         let (s, sy, sx, t) = (
             (c >> 16) as usize,
             i64::from((c >> 10) & 63),
             i64::from((c >> 4) & 63),
             c & 7,
         );
-        let (x, y) = turn(t, li * k, lj * k, PIECE_WIDTH);
+        let [m00, m01, m11, _] =
+            self.piece_metric[usize::from(hit.metric) & (PIECE_METRIC_LEN - 1)];
+        let (px, py) = (hit.li * k - PIECE_HALF, hit.lj * k - PIECE_HALF);
+        let ox = ((i64::from(m00) * px + i64::from(m01) * py) >> PIECE_METRIC_SHIFT) + PIECE_HALF;
+        let oy = ((i64::from(m01) * px + i64::from(m11) * py) >> PIECE_METRIC_SHIFT) + PIECE_HALF;
+        let (x, y) = turn(t, ox, oy, PIECE_WIDTH);
         let (x, y) = (
             (((sx * 24 + 8) << 16) + x) >> m,
             (((sy * 24 + 8) << 16) + y) >> m,
         );
         let (xi, yi) = ((x >> 16) as usize, (y >> 16) as usize);
+        let hop = if SLOPE && hit.edge_side < 4 {
+            self.hops[f][hit.edge_side as usize]
+        } else {
+            FaceEdge::default()
+        };
         SheetSample {
             rows: self.pieces.stencil(m as usize, s, xi, yi),
-            fx: x & 65_535,
-            fy: y & 65_535,
-            turn: t as usize,
-            weight,
+            weight: hit.weight,
+            fx: (x & 65_535) as i32,
+            fy: (y & 65_535) as i32,
+            edge_slant: if SLOPE { hit.edge_slant } else { 0 },
+            metric: if SLOPE { [m00, m01, m11] } else { [0; 3] },
+            hop,
+            turn: t as u8,
+            edge_side: if SLOPE { hit.edge_side } else { 4 },
         }
     }
 
-    /// Interpolated height in mm and, when needed, the slope along the two axes.
+    /// Interpolated height in mm and, when needed, the slope along the two face axes.
     #[inline]
     fn stamp<const SLOPE: bool>(&self, sample: &SheetSample) -> [i64; 3] {
-        let (fx, fy) = (sample.fx, sample.fy);
+        let (fx, fy) = (i64::from(sample.fx), i64::from(sample.fy));
         let (wx, wy) = (cubic(fx), cubic(fy));
         let (fx, fy) = (fx >> 6, fy >> 6);
         let v = sample.rows.map(|row| row.map(i64::from));
@@ -912,8 +1051,28 @@ impl Ground {
             v[3][1] - v[1][1],
             v[3][2] - v[1][2],
         );
-        let [a0, a1, b0, b1] = self.turns[sample.turn];
-        [height, a0 * gx + a1 * gy, b0 * gx + b1 * gy]
+        let [a0, a1, b0, b1] = self.turns[usize::from(sample.turn)];
+        let (ox, oy) = (a0 * gx + a1 * gy, b0 * gx + b1 * gy);
+        let [m00, m01, m11] = sample.metric;
+        let (ga, gb) = (
+            (i64::from(m00) * ox + i64::from(m01) * oy) >> PIECE_METRIC_SHIFT,
+            (i64::from(m01) * ox + i64::from(m11) * oy) >> PIECE_METRIC_SHIFT,
+        );
+        if sample.edge_side >= 4 {
+            return [height, ga, gb];
+        }
+        let hop = sample.hop;
+        let (g_pl, g_al) = if hop.side < 2 { (ga, gb) } else { (gb, ga) };
+        let g_moved = if hop.flip { -g_al } else { g_al };
+        let g_depth = if hop.side & 1 == 0 { -g_pl } else { g_pl }
+            + ((g_moved * i64::from(sample.edge_slant)) >> 16);
+        let (gi, gj) = match sample.edge_side {
+            0 => (g_depth, g_moved),
+            1 => (-g_depth, g_moved),
+            2 => (g_moved, g_depth),
+            _ => (g_moved, -g_depth),
+        };
+        [height, gi, gj]
     }
 
     /// Blend overlapping pieces without smoothing away their relief.
@@ -984,6 +1143,14 @@ impl Ground {
         let h = |a: i64, b: i64| i64::from(self.map[self.index(g, ti + a, tj + b)].h);
         let (h00, h10, h01, h11) = (h(0, 0), h(1, 0), h(0, 1), h(1, 1));
         let (ex, ey) = (h10 - h00 + h11 - h01, h01 - h00 + h11 - h10);
+        if ex.abs().max(ey.abs()) < 20_000 {
+            return first;
+        }
+        let [im00, im01, im11, _] = self.piece_inv_metric[self.metric_index::<true>(gx, gy)];
+        let (ex, ey) = (
+            (i64::from(im00) * ex + i64::from(im01) * ey) >> PIECE_METRIC_SHIFT,
+            (i64::from(im01) * ex + i64::from(im11) * ey) >> PIECE_METRIC_SHIFT,
+        );
         if ex * ex + ey * ey < 50_000 * 50_000 {
             return first;
         }
@@ -1013,13 +1180,13 @@ impl Ground {
         }
         best.1
     }
-    /// The stamps over a post, whose place on the face is (i, j) in 2^-16 texel: (stamp, place in it, weight Q30).
+    /// The stamps over a post, whose place on the face is (i, j) in 2^-16 texel.
     fn gather<const SMALL: bool>(
         &self,
         f: usize,
         i: i64,
         j: i64,
-        list: &mut [(u32, i64, i64, i64); 4],
+        list: &mut [PieceHit; 4],
     ) -> usize {
         // A stamp's cell is 4 texels, a small one's half a texel; 1,024 << u is a quarter of it.
         let e = SMALL_SCALE_SHIFT;
@@ -1073,7 +1240,15 @@ impl Ground {
                     near,
                 );
                 if c != NONE && extra != 0 {
-                    list[count] = (c, a, b, (w * extra) >> 16);
+                    list[count] = PieceHit {
+                        piece: c,
+                        li: a,
+                        lj: b,
+                        weight: (w * extra) >> 16,
+                        metric: self.metric_index::<SMALL>(cx, cy) as u16,
+                        edge_side: 4,
+                        edge_slant: 0,
+                    };
                     count += 1;
                 }
             }
@@ -1133,7 +1308,15 @@ impl Ground {
                     self.choice[(g * cells + gy as usize) * cells + gx as usize]
                 };
                 if c != NONE {
-                    list[count] = (c, a, b, (w * extra) >> 16);
+                    list[count] = PieceHit {
+                        piece: c,
+                        li: a,
+                        lj: b,
+                        weight: (w * extra) >> 16,
+                        metric: self.metric_index::<SMALL>(gx, gy) as u16,
+                        edge_side: side as u8,
+                        edge_slant: turn as i32,
+                    };
                     count += 1;
                 }
             }
@@ -1243,8 +1426,7 @@ impl Ground {
         if detail < 12 {
             return self.base(rows, qi, qj, false);
         }
-        let (mut big_choices, mut small) =
-            ([(0u32, 0i64, 0i64, 0i64); 4], [(0u32, 0i64, 0i64, 0i64); 4]);
+        let (mut big_choices, mut small) = ([PieceHit::default(); 4], [PieceHit::default(); 4]);
         let (mb, ms) = (
             u32::from(15u8.saturating_sub(detail)),
             (15 + SMALL_SCALE_SHIFT).saturating_sub(detail.into()),
@@ -1256,13 +1438,14 @@ impl Ground {
             0
         };
         // Read all selected sheet windows before computing the river and relief laws.
-        let read = |list: &[(u32, i64, i64, i64)], mip, posts| -> ArrayVec<SheetSample, 4> {
-            list.iter()
-                .map(|&(piece, x, y, weight)| self.read_piece(piece, x, y, mip, posts, weight))
-                .collect()
-        };
-        let big = read(&big_choices[..nb], mb, 24);
-        let small = read(&small[..ns], ms, 24 << SMALL_SCALE_SHIFT);
+        let big: ArrayVec<SheetSample, 4> = big_choices[..nb]
+            .iter()
+            .map(|hit| self.read_piece::<true>(f, hit, mb, 24))
+            .collect();
+        let small: ArrayVec<SheetSample, 4> = small[..ns]
+            .iter()
+            .map(|hit| self.read_piece::<false>(f, hit, ms, 24 << SMALL_SCALE_SHIFT))
+            .collect();
         // Slow fields vary the strength of the large and small pieces across kilometres.
         let (far, mid) = (
             self.field[0].sample_at::<22>(p),
@@ -1368,28 +1551,28 @@ impl Ground {
                 ) * 256
                     / self.slope_run_m
                     + ey * 8 / 5;
-                let (mx, my) = (mx.abs(), my.abs());
-                let slope = mx.max(my) + mx.min(my) * 3 / 8;
+                // True spherical slope magnitude ||∇h|| in Q18 via G^-1 at `at.tangents`.
+                // Both faces of an edge agree on ||∇h||, so `share` and `wall` need no edge fade.
+                let (u, v) = (at.tangents[0] >> 15, at.tangents[1] >> 15);
+                let one = 1i64 << 15;
+                let (uu, vv) = (one + ((u * u) >> 15), one + ((v * v) >> 15));
+                let uv = (u * v) >> 15;
+                let w = uu + vv - one;
+                let (cx, cy) = (
+                    (mx >> 4).clamp(-(64 << 14), 64 << 14),
+                    (my >> 4).clamp(-(64 << 14), 64 << 14),
+                );
+                let quad = ((vv * cx * cx + 2 * uv * cx * cy + uu * cy * cy) >> 15).max(0);
+                let slope = (root::floor_sqrt((quad * w / ((uu * vv) >> 15)) as u64) as i64) << 4;
                 let share = (slope * 256 / SMALL_FULL_SLOPE_Q10).clamp(
                     amp.clamp(SMALL_SLOPE_FLOOR_Q8[0] << 8, SMALL_SLOPE_FLOOR_Q8[1] << 8),
                     Q,
                 );
-                // On a face's edge the two faces see different slopes (their lines turn there): one share for all, a texel wide.
-                let n = self.texels as i64;
-                let inside = ((ti << 16) + qi)
-                    .min((n - ti << 16) - qi)
-                    .min((tj << 16) + qj)
-                    .min((n - tj << 16) - qj)
-                    .clamp(0, Q);
-                let share = Q * 5 / 8
-                    + (((share - Q * 5 / 8) * ((inside * inside * (3 * Q - 2 * inside)) >> 32))
-                        >> 16);
                 // walls get ribs and gullies: up to `steep` / 256 as much more from a slope of 0.35 to 0.8.
                 let wall = {
                     let t = ((slope - (358 << 8)) * Q / (460 << 8)).clamp(0, Q);
                     (t * t * (3 * Q - 2 * t)) >> 32
                 };
-                let wall = (wall * ((inside * inside * (3 * Q - 2 * inside)) >> 32)) >> 16;
                 steep_here = wall;
                 tiny = (tiny * small_wall_strength(share, wall)) >> 16;
             }
@@ -1408,8 +1591,8 @@ impl Ground {
             fields.relief_q16 = strength as u32;
             fields.landscape = big_choices[..nb]
                 .iter()
-                .max_by_key(|pick| pick.3)
-                .map(|pick| self.pieces.landscapes[(pick.0 >> 16) as usize]);
+                .max_by_key(|pick| pick.weight)
+                .map(|pick| self.pieces.landscapes[(pick.piece >> 16) as usize]);
         }
         let mut fine = 0;
         if detail >= 16 {
@@ -1525,7 +1708,8 @@ impl Ground {
         let n_top = 1usize << (k - TEXEL_SHIFT);
         let levels = (maps::STEP_COUNTS.len() as u32 - 1).min(n_top.ilog2() - 2);
         let u_top = 1u32 << (2 * levels);
-        let baked = maps::build_with_progress(seed, body.id, body.radius_m, n_top, threads, progress)?;
+        let baked =
+            maps::build_with_progress(seed, body.id, body.radius_m, n_top, threads, progress)?;
         let mut ground = Self::new(seed, body, baked.n, baked.w, pieces);
         let landscapes = ground.load_maps(baked, threads, u_top, progress)?;
         ground.choose(&landscapes, threads, u_top, progress)?;
@@ -1642,7 +1826,7 @@ mod pin {
         };
         let a = sample(&ground(0));
         let b = sample(&ground(1));
-        assert_eq!(a, (1_009_031, 1_062_489));
+        assert_eq!(a, (777_696, 868_194));
         assert_ne!(a.0, b.0);
         assert_ne!(a.1, b.1);
     }
@@ -1658,22 +1842,54 @@ mod pin {
         let ground = Ground::build(CORPUS_SEED, body, 14, Arc::new(Pieces::sample()), 1);
         let n = ground.texels as i64;
         let rain_side = ground.texels / RAIN_TILE;
-        let ridge = PostAddr::new(0, 0, 8, 256, 152);
-        let river = PostAddr::new(0, 0, 8, 4, 56);
-        let expected = [ridge, river].map(|post| {
+        let height = |f, i, j| ground.map[ground.index(f, i, j)].h;
+        let classify = |post: PostAddr| {
             let place = post.place(body.radius_m);
             let shifted = ground.shifted(place);
             let at = ground.on_face(shifted, Ground::home(shifted));
             let [a, b] = [at.x, at.y].map(|fraction| usize::from(fraction >= Q / 2));
             let texel = ground.rows(&at)[1 + b][1 + a];
             let (i, j) = (at.ti + a as i64, at.tj + b as i64);
+            (at, texel, i, j)
+        };
+        let ridge = (0..=256)
+            .step_by(4)
+            .flat_map(|y| {
+                [
+                    PostAddr::new(0, 0, 8, 256, y),
+                    PostAddr::new(0, 0, 8, y, 256),
+                ]
+            })
+            .find(|&post| {
+                let (at, texel, i, j) = classify(post);
+                (i == n || j == n)
+                    && texel.link & rivers::LINK == 0
+                    && [(1, 0), (0, 1)].into_iter().any(|(di, dj)| {
+                        texel.h > height(at.f, i - di, j - dj)
+                            && texel.h > height(at.f, i + di, j + dj)
+                    })
+            })
+            .expect("an edge ridge post");
+        let river = (0..=256)
+            .step_by(4)
+            .flat_map(|y| {
+                (0..=256)
+                    .step_by(4)
+                    .map(move |x| PostAddr::new(0, 0, 8, x, y))
+            })
+            .find(|&post| {
+                let (_, texel, _, _) = classify(post);
+                texel.link & rivers::LINK != 0 && texel.water != 0
+            })
+            .expect("a river post");
+        let expected = [ridge, river].map(|post| {
+            let (at, texel, i, j) = classify(post);
             let tile = |x: i64| x.min(n - 1) as usize / RAIN_TILE;
             let rain = ground.rain[(at.f * rain_side + tile(j)) * rain_side + tile(i)];
             let flow = if post == ridge {
                 assert!(i == n || j == n);
-                let height = |i, j| ground.map[ground.index(at.f, i, j)].h;
                 assert!([(1, 0), (0, 1)].into_iter().any(|(di, dj)| {
-                    texel.h > height(i - di, j - dj) && texel.h > height(i + di, j + dj)
+                    texel.h > height(at.f, i - di, j - dj) && texel.h > height(at.f, i + di, j + dj)
                 }));
                 assert_eq!(texel.link & rivers::LINK, 0);
                 0
@@ -1686,6 +1902,41 @@ mod pin {
         });
         let actual = [ridge, river].map(|post| ground.climate_texel(post.place(body.radius_m)));
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn piece_metric_table_is_symmetric_and_bounded() {
+        let side = super::PIECE_METRIC_MAX_SIDE;
+        let (fwd, inv) = super::build_piece_metrics(side);
+        let q = (1u32 << super::PIECE_METRIC_SHIFT) as f64;
+        for iy in 0..side {
+            for ix in 0..side {
+                let m = fwd[iy * side + ix];
+                let mx = fwd[iy * side + (side - 1 - ix)];
+                let my = fwd[(side - 1 - iy) * side + ix];
+                let mt = fwd[ix * side + iy];
+                assert_eq!(mx, [m[0], -m[1], m[2], 0]);
+                assert_eq!(my, [m[0], -m[1], m[2], 0]);
+                assert_eq!(mt, [m[2], m[1], m[0], 0]);
+                let row0 = (i32::from(m[0]).abs() + i32::from(m[1]).abs()) as f64 / q;
+                let row1 = (i32::from(m[1]).abs() + i32::from(m[2]).abs()) as f64 / q;
+                assert!(
+                    row0.max(row1) * 72.0 < 79.0,
+                    "sheet overflow risk at ({ix},{iy})"
+                );
+                let im = inv[iy * side + ix];
+                let p00 = (i64::from(m[0]) * i64::from(im[0]) + i64::from(m[1]) * i64::from(im[1]))
+                    as f64
+                    / (q * q);
+                let p01 = (i64::from(m[0]) * i64::from(im[1]) + i64::from(m[1]) * i64::from(im[2]))
+                    as f64
+                    / (q * q);
+                let p11 = (i64::from(m[1]) * i64::from(im[1]) + i64::from(m[2]) * i64::from(im[2]))
+                    as f64
+                    / (q * q);
+                assert!((p00 - 1.0).abs() < 1e-3 && p01.abs() < 1e-3 && (p11 - 1.0).abs() < 1e-3);
+            }
+        }
     }
 
     #[test]

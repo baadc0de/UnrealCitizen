@@ -210,3 +210,139 @@ fn post_scales_about_sea_level() {
     assert_eq!(planet.post(at, planet.k()).height_mm, 123_456);
     assert_eq!(planet.left_out_mm(0), 0);
 }
+
+#[test]
+fn signed_shear_across_edges() {
+    let measure_planet = |planet: &Planet, detail: u8, span_frac: f64| -> (f64, f64) {
+        let k = planet.k();
+        let r = f64::from(planet.body.radius_m);
+        let dot = lattice::dot;
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let unit = |v: [f64; 3]| {
+            let l = libm::sqrt(dot(v, v));
+            v.map(|c| c / l)
+        };
+        let height = |d: [f64; 3]| -> f64 {
+            let a = [0, 1, 2]
+                .into_iter()
+                .max_by(|&x, &y| d[x].abs().total_cmp(&d[y].abs()))
+                .unwrap();
+            let s = if d[a] < 0.0 { -1.0 } else { 1.0 };
+            let face = 2 * a as u8 + u8::from(d[a] < 0.0);
+            let n = f64::from(1u32 << k);
+            let line = |v: f64| {
+                let t = (libm::atan(v) / std::f64::consts::FRAC_PI_4 + 1.0) * (n * 0.5);
+                libm::round(t).clamp(0.0, n) as u32
+            };
+            let u = d[(a + 1) % 3] / d[a].abs();
+            let v = s * d[(a + 2) % 3] / d[a].abs();
+            let addr = PostAddr::new(planet.body.id, face, k, line(u), line(v));
+            f64::from(planet.post(addr, detail).height_mm) * 0.001
+        };
+        let (mut a_xx, mut a_xy, mut a_yy) = (0.0, 0.0, 0.0);
+        let (mut b_xx, mut b_xy, mut b_yy) = (0.0, 0.0, 0.0);
+        let step_m = r * std::f64::consts::FRAC_PI_2 * span_frac / 64.0;
+        for axis in 0..3usize {
+            for sa in [-1.0, 1.0] {
+                for sb in [-1.0, 1.0] {
+                    for &v in &[-0.80, -0.55, 0.55, 0.80] {
+                        let mut c = [0.0; 3];
+                        c[axis] = v;
+                        c[(axis + 1) % 3] = sa;
+                        c[(axis + 2) % 3] = sb;
+                        let centre = unit(c);
+                        let mut hint = [0.0; 3];
+                        hint[axis] = 1.0;
+                        let d_h = dot(hint, centre);
+                        let along = unit([0, 1, 2].map(|i| hint[i] - d_h * centre[i]));
+                        let across = unit(cross(centre, along));
+                        let p_plus = unit([0, 1, 2].map(|i| centre[i] + 0.05 * across[i]));
+                        let ax = [0, 1, 2]
+                            .into_iter()
+                            .max_by(|&x, &y| p_plus[x].abs().total_cmp(&p_plus[y].abs()))
+                            .unwrap();
+                        let sgn_face = if p_plus[ax] < 0.0 { -1.0 } else { 1.0 };
+                        let face = 2 * ax as u8 + u8::from(p_plus[ax] < 0.0);
+                        let u0 = p_plus[(ax + 1) % 3] / p_plus[ax].abs();
+                        let v0 = sgn_face * p_plus[(ax + 2) % 3] / p_plus[ax].abs();
+                        let p0 = lattice::direction_uv(face, u0, v0);
+                        let tu = unit(
+                            [0, 1, 2]
+                                .map(|i| lattice::direction_uv(face, u0 + 1e-3, v0)[i] - p0[i]),
+                        );
+                        let tv = unit(
+                            [0, 1, 2]
+                                .map(|i| lattice::direction_uv(face, u0, v0 + 1e-3)[i] - p0[i]),
+                        );
+                        let cross_t = if dot(tu, across).abs() > dot(tv, across).abs() {
+                            tu
+                        } else {
+                            tv
+                        };
+                        let flip_sign = if dot(cross_t, along) * dot(cross_t, across) >= 0.0 {
+                            1.0
+                        } else {
+                            -1.0
+                        };
+                        for iy in [-10i32, -8, -6, -4, 4, 6, 8, 10] {
+                            let y = f64::from(iy) * step_m / r;
+                            for ix in [-5i32, -3, -1, 1, 3, 5] {
+                                let x = f64::from(ix) * step_m / r;
+                                let p = unit(
+                                    [0, 1, 2].map(|i| centre[i] + x * along[i] + y * across[i]),
+                                );
+                                if height(p) <= 10.0 {
+                                    continue;
+                                }
+                                let eps = step_m / r;
+                                let gx = (height(unit([0, 1, 2].map(|i| p[i] + eps * along[i])))
+                                    - height(unit([0, 1, 2].map(|i| p[i] - eps * along[i]))))
+                                    / (2.0 * step_m);
+                                let gy = (height(unit([0, 1, 2].map(|i| p[i] + eps * across[i])))
+                                    - height(unit([0, 1, 2].map(|i| p[i] - eps * across[i]))))
+                                    / (2.0 * step_m);
+                                let gy = gy * flip_sign;
+                                if iy > 0 {
+                                    a_xx += gx * gx;
+                                    a_xy += gx * gy;
+                                    a_yy += gy * gy;
+                                } else {
+                                    b_xx += gx * gx;
+                                    b_xy += gx * gy;
+                                    b_yy += gy * gy;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let sa = 2.0 * a_xy / (a_xx + a_yy).max(1e-9);
+        let sb = 2.0 * b_xy / (b_xx + b_yy).max(1e-9);
+        (sa, sb)
+    };
+    let moon = Planet::corpus_body(
+        CORPUS_SEED,
+        crate::Body {
+            id: 0,
+            radius_m: 100_000,
+            sea_mm: 0,
+            relief_q16: 65_536,
+        },
+        4,
+    );
+    let (ma, mb) = measure_planet(&moon, 9, 0.25);
+    let (fa, fb) = measure_planet(&moon, moon.k(), 0.25);
+    assert!(
+        (ma - mb).abs() < 0.08 && (fa - fb).abs() < 0.08,
+        "signed shear flip across edges: maps={:+.4}, full={:+.4}",
+        ma - mb,
+        fa - fb
+    );
+}
