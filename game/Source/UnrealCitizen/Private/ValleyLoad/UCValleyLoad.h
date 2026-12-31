@@ -13,6 +13,7 @@ class APlayerController;
 class FJsonObject;
 class IConsoleVariable;
 class UMaterialInterface;
+class UTransformProviderData;
 
 struct FUCValleyWarningLog : FOutputDevice
 {
@@ -84,8 +85,9 @@ private:
     int32 PlantEnd = 0;
     struct FPlant
     {
-        TWeakObjectPtr<UInstancedStaticMeshComponent> Component;
+        TWeakObjectPtr<UMeshComponent> Component;
         int32 WindLimit = MAX_int32;
+        TWeakObjectPtr<UTransformProviderData> Provider;
     };
     TArray<FPlant> Plants;
 
