@@ -13,6 +13,8 @@ class SCBRIDGE_API FSCDirt
 public:
     /** Custom primitive data slot the masters read as the exterior factor (create_materials.py DIRT_EXTERIOR_INDEX). */
     static constexpr int32 ExteriorDataIndex = 0;
+    /** Custom primitive data slot marking primitives that belong to a ship for weather gating (free slot: 0 dirt, 3-5 ground atlas, 8-28 haze). */
+    static constexpr int32 WeatherShipDataIndex = 6;
     /** Named dirt colours (linear). Viewer choices, not game data: no DataCore field or P4k file names a dirt colour. */
     struct FPreset
     {

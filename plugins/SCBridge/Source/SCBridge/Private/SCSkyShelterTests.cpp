@@ -509,7 +509,7 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
                 bHasCustomCode = true;
         }
         TestTrue(TEXT("MF_SC_WeatherSurface custom HLSL is populated"), bHasCustomCode);
-        for (const TCHAR* InName : {TEXT("Albedo"), TEXT("Roughness"), TEXT("Normal"), TEXT("Exterior")})
+        for (const TCHAR* InName : {TEXT("Albedo"), TEXT("Roughness"), TEXT("Normal"), TEXT("Exterior"), TEXT("Ship")})
             TestTrue(FString::Printf(TEXT("MF_SC_WeatherSurface has input %ls"), InName), LiveInIds.Contains(InName));
         for (const TCHAR* OutName : {TEXT("Albedo"), TEXT("Roughness"), TEXT("Normal")})
             TestTrue(FString::Printf(TEXT("MF_SC_WeatherSurface has output %ls"), OutName), LiveOutIds.Contains(OutName));
@@ -548,7 +548,7 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
                 const bool bIdMatches = Live && *Live == FI.ExpressionInputId;
                 if (bIdMatches && FI.Input.Expression != nullptr) ++ConnectedInputs;
             }
-            TestEqual(FString::Printf(TEXT("%ls has all 4 weather inputs bound to live GUIDs"), M.Name), ConnectedInputs, 4);
+            TestEqual(FString::Printf(TEXT("%ls has all 5 weather inputs bound to live GUIDs"), M.Name), ConnectedInputs, 5);
             int32 MatchedOutputs = 0;
             for (const FFunctionExpressionOutput& FO : Call->FunctionOutputs)
             {
@@ -780,20 +780,91 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
                 if (TestNotNull(TEXT("reloaded prepared vehicle actor"), ReadShip))
                 {
                     ReadShip->DispatchBeginPlay();
-                    float ExtVal = -1.f, IntVal = -1.f;
+                    float ExtVal = -1.f, IntVal = -1.f, ExtShipVal = -1.f, IntShipVal = -1.f;
                     TInlineComponentArray<UStaticMeshComponent*> Meshes(ReadShip);
                     for (const UStaticMeshComponent* M : Meshes)
                     {
                         const TArray<float>& D = M->GetCustomPrimitiveData().Data;
                         const float V = D.IsValidIndex(FSCDirt::ExteriorDataIndex) ? D[FSCDirt::ExteriorDataIndex] : -1.f;
-                        if (M->GetFName() == TEXT("ExteriorHull")) ExtVal = V;
-                        if (M->GetFName() == TEXT("InteriorHold")) IntVal = V;
+                        const float S = D.IsValidIndex(FSCDirt::WeatherShipDataIndex) ? D[FSCDirt::WeatherShipDataIndex] : -1.f;
+                        if (M->GetFName() == TEXT("ExteriorHull")) { ExtVal = V; ExtShipVal = S; }
+                        if (M->GetFName() == TEXT("InteriorHold")) { IntVal = V; IntShipVal = S; }
                     }
                     TestNearlyEqual(TEXT("prepared ship exterior hull gets DirtExterior=1 on load"), ExtVal, 1.f, 1e-4f);
                     TestNearlyEqual(TEXT("prepared ship interior hold gets DirtExterior=0 on load"), IntVal, 0.f, 1e-4f);
+                    TestNearlyEqual(TEXT("prepared ship exterior hull gets WeatherShip=1 on load"), ExtShipVal, 1.f, 1e-4f);
+                    TestNearlyEqual(TEXT("prepared ship interior hold gets WeatherShip=1 on load"), IntShipVal, 1.f, 1e-4f);
                 }
             }
         }
+    }
+
+    // 8. Boundary-spanning ship component gating (inside map: map alone decides; outside map: DirtExterior decides;
+    //    no map / Low quality: ships stay dry, only ground gets wet; non-ship actors stay dry/unchanged; thin roofs stay dry).
+    {
+        for (float ExtFlag : {0.f, 1.f})
+        {
+            const FString Tag = ExtFlag > 0.5f ? TEXT("flag=1") : TEXT("flag=0");
+            // Inside shelter map: point outside under open sky is wet regardless of majority DirtExterior flag.
+            TestNearlyEqual(FString::Printf(TEXT("boundary ship %ls inside map, open sky -> wet"), *Tag),
+                            FSCSkyShelter::EvaluateSurfaceOpenness(ExtFlag, 1.f, /*bShelterActive=*/true, /*bInMap=*/true,
+                                                                   /*HeightBelowRoofCm=*/0.f, /*UpDot=*/1.f),
+                            1.f, 1e-4f);
+            // Inside shelter map: point inside under a roof is dry regardless of majority DirtExterior flag.
+            TestNearlyEqual(FString::Printf(TEXT("boundary ship %ls inside map, under roof -> dry"), *Tag),
+                            FSCSkyShelter::EvaluateSurfaceOpenness(ExtFlag, 1.f, /*bShelterActive=*/true, /*bInMap=*/true,
+                                                                   /*HeightBelowRoofCm=*/180.f, /*UpDot=*/1.f),
+                            0.f, 1e-4f);
+            // Floor right under a thin roof (15 cm below roof) stays dry.
+            TestNearlyEqual(FString::Printf(TEXT("boundary ship %ls inside map, under 15 cm thin roof -> dry"), *Tag),
+                            FSCSkyShelter::EvaluateSurfaceOpenness(ExtFlag, 1.f, /*bShelterActive=*/true, /*bInMap=*/true,
+                                                                   /*HeightBelowRoofCm=*/15.f, /*UpDot=*/1.f),
+                            0.f, 1e-4f);
+            // Downward-facing ceiling underside stays dry even at 0 cm clearance.
+            TestNearlyEqual(FString::Printf(TEXT("boundary ship %ls inside map, downward ceiling -> dry"), *Tag),
+                            FSCSkyShelter::EvaluateSurfaceOpenness(ExtFlag, 1.f, /*bShelterActive=*/true, /*bInMap=*/true,
+                                                                   /*HeightBelowRoofCm=*/0.f, /*UpDot=*/-1.f),
+                            0.f, 1e-4f);
+            // Outside shelter map: DirtExterior decides as before.
+            TestNearlyEqual(FString::Printf(TEXT("boundary ship %ls outside map -> follows flag"), *Tag),
+                            FSCSkyShelter::EvaluateSurfaceOpenness(ExtFlag, 1.f, /*bShelterActive=*/true, /*bInMap=*/false,
+                                                                   /*HeightBelowRoofCm=*/0.f, /*UpDot=*/1.f),
+                            ExtFlag, 1e-4f);
+            // Without a map (Low quality): ships stay dry both outside and inside regardless of flag.
+            TestNearlyEqual(FString::Printf(TEXT("boundary ship %ls without map (Low), open -> dry"), *Tag),
+                            FSCSkyShelter::EvaluateSurfaceOpenness(ExtFlag, 1.f, /*bShelterActive=*/false, /*bInMap=*/false,
+                                                                   /*HeightBelowRoofCm=*/0.f, /*UpDot=*/1.f),
+                            0.f, 1e-4f);
+            TestNearlyEqual(FString::Printf(TEXT("boundary ship %ls without map (Low), inside -> dry"), *Tag),
+                            FSCSkyShelter::EvaluateSurfaceOpenness(ExtFlag, 1.f, /*bShelterActive=*/false, /*bInMap=*/false,
+                                                                   /*HeightBelowRoofCm=*/180.f, /*UpDot=*/1.f),
+                            0.f, 1e-4f);
+        }
+        // Ground (Exterior=1, Ship=0) still gets wet without a map (Low quality) and respects the map when active.
+        TestNearlyEqual(TEXT("ground without map (Low) -> wet"),
+                        FSCSkyShelter::EvaluateSurfaceOpenness(1.f, 0.f, false, false, 0.f, 1.f), 1.f, 1e-4f);
+        TestNearlyEqual(TEXT("ground inside map under roof -> dry"),
+                        FSCSkyShelter::EvaluateSurfaceOpenness(1.f, 0.f, true, true, 180.f, 1.f), 0.f, 1e-4f);
+
+        // Non-ship component (hands, weapon, character, loose prop: Exterior=0, Ship=0) is never wetted.
+        AActor* LooseProp = World->SpawnActor<AActor>();
+        auto* PropMesh = NewObject<UStaticMeshComponent>(LooseProp, TEXT("LoosePropMesh"), RF_Transient);
+        PropMesh->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
+        PropMesh->SetLightingChannels(true, false, false);
+        LooseProp->SetRootComponent(PropMesh);
+        PropMesh->RegisterComponent();
+        const TArray<float>& PropCpd = PropMesh->GetCustomPrimitiveData().Data;
+        const float PropExt = PropCpd.IsValidIndex(FSCDirt::ExteriorDataIndex) ? PropCpd[FSCDirt::ExteriorDataIndex] : 0.f;
+        const float PropShip = PropCpd.IsValidIndex(FSCDirt::WeatherShipDataIndex) ? PropCpd[FSCDirt::WeatherShipDataIndex] : 0.f;
+        TestNearlyEqual(TEXT("non-ship prop has DirtExterior=0"), PropExt, 0.f, 1e-4f);
+        TestNearlyEqual(TEXT("non-ship prop has WeatherShip=0"), PropShip, 0.f, 1e-4f);
+        TestNearlyEqual(TEXT("non-ship prop inside map open sky -> unchanged (0)"),
+                        FSCSkyShelter::EvaluateSurfaceOpenness(PropExt, PropShip, true, true, 0.f, 1.f), 0.f, 1e-4f);
+        TestNearlyEqual(TEXT("non-ship prop outside map -> unchanged (0)"),
+                        FSCSkyShelter::EvaluateSurfaceOpenness(PropExt, PropShip, true, false, 0.f, 1.f), 0.f, 1e-4f);
+        TestNearlyEqual(TEXT("non-ship prop without map -> unchanged (0)"),
+                        FSCSkyShelter::EvaluateSurfaceOpenness(PropExt, PropShip, false, false, 0.f, 1.f), 0.f, 1e-4f);
+        LooseProp->Destroy();
     }
 
     return true;

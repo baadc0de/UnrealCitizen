@@ -49,6 +49,7 @@ void FSCDirt::MarkExterior(ASCVehicle* Vehicle)
         const FLightingChannels& C = Component->LightingChannels;
         const bool bExterior = C.bChannel0 && !C.bChannel1 && !C.bChannel2;
         Component->SetCustomPrimitiveDataFloat(ExteriorDataIndex, bExterior ? 1.f : 0.f);
+        Component->SetCustomPrimitiveDataFloat(WeatherShipDataIndex, 1.f);
         ++(bExterior ? Exterior : Interior);
     }
     UE_LOGF(LogSCImport, Display, "DIRT_EXTERIOR exterior=%d interior=%d", Exterior, Interior);

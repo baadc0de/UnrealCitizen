@@ -29,7 +29,7 @@ struct SCBRIDGE_API FSCSkyShelterBasis
     float WidthCm = 8000.f;
     float TopOffsetCm = 50000.f;
     float SpanCm = 100000.f;
-    float BiasCm = 28.f;
+    float BiasCm = 8.f;
 
     /** Builds a deterministic right-handed orthonormal frame from Up; (0,0,1) yields Right=+X, Forward=+Y. */
     static FSCSkyShelterBasis Make(const FVector& InUp, const FVector& SnappedOrigin, float InWidthCm, float InTopOffsetCm,
@@ -51,7 +51,7 @@ struct SCBRIDGE_API FSCSkyWeatherState
 {
     /** True while active weather needs sky-openness shelter (rain, wetness, snow); false in dry weathers and hangars. */
     bool bNeedsShelter = false;
-    /** Low quality disables the depth capture (materials fall back to DirtExterior). */
+    /** Low quality disables the depth capture (only ground gets wet; ships stay dry). */
     bool bLow = false;
     float Wetness = 0.f;
     /** Continuous 0..1 drying-curve mix (0 = wetting/rain regime, 1 = dry-weather drying regime; avoids curve pops). */
@@ -82,7 +82,7 @@ public:
     static constexpr double VerticalSnapCm = 1000.0;         // 10 m vertical snap step
     static constexpr float DefaultTopOffsetCm = 50000.f;     // 500 m above snapped camera along Up (linear 32-bit depth)
     static constexpr float DefaultSpanCm = 100000.f;         // 1,000 m total depth span ([-500 m, +500 m])
-    static constexpr float DefaultBiasCm = 28.f;             // self-shadow / texel step margin
+    static constexpr float DefaultBiasCm = 8.f;              // flat-surface base margin (sloped roofs add slope bias in shader)
     static constexpr float MinCanopyRadiusCm = 20.f;         // skip tiny indicator lenses when proxying M_SC_Glass
     /** Rate limit between any two captures (including right after a 2 s periodic refresh) while in-window geometry moves. */
     static constexpr double MinRecaptureIntervalSec = 0.25;
@@ -128,6 +128,9 @@ public:
     /** Evaluates steep-side runoff noise (matching MF_SC_WeatherSurface) for 65,536 cm origin-grid invariance tests. */
     static float EvaluateRunoffNoise(const FVector3f& TilePos, const FVector3f& Right, const FVector3f& Forward,
                                      const FVector3f& Up, float WeatherTime);
+    /** Evaluates the surface weather eligibility and shelter-height gate (matching MF_SC_WeatherSurface). */
+    static float EvaluateSurfaceOpenness(float Exterior, float Ship, bool bShelterActive, bool bInMap,
+                                         float HeightBelowRoofCm, float UpDot, float BiasCm = DefaultBiasCm);
     /** Resets all MPC_SCWeather scalars and vectors to zero for World. */
     static void ZeroParameters(UWorld* World);
     /** Hides all live shelter canopy proxies from another scene capture so they never appear outside RT_SC_SkyShelter. */
