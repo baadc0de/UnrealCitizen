@@ -923,9 +923,13 @@ along U and V, `NoiseSpeed0` / `1` its speed. The strength is the material's glo
 Where a gradient is black, as over most of a field seen straight on, the shader reads no noise. The ring's noise keeps the parameter name
 `DiffuseMap` of the first version, so that instances kept since then still show it.
 
-Cost before this section's last changes (2026-12-31, to be measured again), the whole door straight on (1920 × 1080, RTX 4090, medians of two 8 s samples each): the translucent pass 0.383 ms before and 0.390 ms
-after. The GPU frame went from 6.34 to 6.49 ms, 0.12 ms of it in MegaLights: the exposure no longer closes on a bright sheet, so the
-hangar's lamps count for more.
+Cost (2026-12-31), the whole door straight on (1920 × 1080, RTX 4090, medians of two 8 s samples each, the same build with the old and the
+new masters): the translucent pass 0.379 ms before and 0.396 ms after. The GPU frame went from 6.30 to 6.51 ms, 0.11 ms of it in MegaLights:
+the exposure no longer closes on a bright sheet, so the hangar's lamps count for more.
+
+Two surfaces that are no field, with the old and the new masters: the MOLE's lamps, and the glowing strips on the painted lift door of the
+Hercules C2 (`Glows_Unlinked`, `Opacity` 0.96). Strips, lamps and paint stay. Only the soft edge of a round lamp, where the picture's alpha is
+between 0 and 1, is a little darker.
 
 `SCBridge.Materials.FamilyMapping` checks the values. `SCBridge.Materials.BlendedGlow` works the graphs of both masters out by numbers: at
 opacity 0.01 a hundredth of the glow, blended by 0.01 once more, and the lit colour only blended.
