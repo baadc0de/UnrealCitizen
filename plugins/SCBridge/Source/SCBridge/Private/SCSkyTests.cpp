@@ -1,5 +1,6 @@
 // SCBridge.Sky: FSCSky takes over the sun, the sky light and the air of a world or makes them; FSCOutdoors leaves nothing behind.
 #include "SCSky.h"
+#include "SCCloudCoverageData.h"
 #include "SCLightAreas.h"
 #include "SCOutdoors.h"
 #include "SCVehicle.h"
@@ -14,6 +15,7 @@
 #include "Engine/Engine.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/SkyLight.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
@@ -179,6 +181,9 @@ bool FSCSkyCloudTest::RunTest(const FString&)
     auto* Light = CastChecked<UDirectionalLightComponent>(Sky.GetSun()->GetLightComponent());
     const bool bOldCloudShadows = Light->bCastCloudShadows;
     const FLinearColor OldScatteredScale = Light->CloudScatteredLuminanceScale;
+    const auto* ShadowDistance = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VolumetricCloud.ShadowMap.LightDistanceOverride"));
+    if (!TestNotNull(TEXT("the renderer's shadow ray origin setting"), ShadowDistance)) return false;
+    const float OriginalDistance = ShadowDistance->GetFloat();
     auto Count = [&] { return Level.Clouds(); };
     TestEqual(TEXT("clear installs no renderable cloud"), Count(), 0);
     State.Clouds.Weather = ESCSkyWeather::Broken;
@@ -209,20 +214,51 @@ bool FSCSkyCloudTest::RunTest(const FString&)
     const FMaterialParameterInfo ReachParameter(TEXT("ShadowReachKm"));
     float DefaultReach;
     TestTrue(TEXT("the cloud material exposes its shadow reach"), Material->GetMaterial()->GetScalarParameterValue(ReachParameter, DefaultReach));
+    float FillFraction = 1.f;
+    TestTrue(TEXT("the cloud material exposes the far shadow thickness"),
+        Material->GetMaterial()->GetScalarParameterValue(FMaterialParameterInfo(TEXT("FarShadowTopFraction")), FillFraction));
+    const FVector Noon = FSCOutdoors::ToSun(FSCOutdoors::NoonHeight, 0.f);
+    const double SunAlongGround = Noon.X;
+    const double Radius = Sky.GetAir()->GetComponent()->BottomRadius;
+    const double FillBaseRadius = Radius + Cloud->LayerBottomAltitude + Cloud->LayerHeight * (1.f - FillFraction);
+    // At the clamped border, full optical depth lasts up to the bottom of the fill.
+    const double BorderOffset = 2.0 * Light->CloudShadowExtent - Radius * SunAlongGround;
+    const double FullyShadedReach = (FMath::Sqrt(FMath::Square(FillBaseRadius) - FMath::Square(BorderOffset)) - Radius * Noon.Z) / SunAlongGround;
+    TestTrue(TEXT("the centered noon shadow gives full cover to 40 km toward the sun"), FullyShadedReach >= 40.0);
     const float SafeReach = Light->CloudShadowExtent - Snap->GetFloat();
+    TArray<float> Previous;
+    Previous.Init(1.f, USCCloudCoverageData::ShadowAngleCount);
     for (const ESCSkyWeather Weather : {ESCSkyWeather::Broken, ESCSkyWeather::Deck, ESCSkyWeather::Storm})
     {
         State.Clouds.Weather = Weather;
         Sky.Apply(State);
         const float Reach = Material->K2_GetScalarParameterValue(TEXT("ShadowReachKm"));
         TestTrue(TEXT("cloud shadows still reach the ground near the camera"), Reach > 0);
-        TestTrue(TEXT("shadow density is zero at the smallest reach"), Reach <= SafeReach);
+        TestTrue(TEXT("the shadow blend completes inside the smallest reach"), Reach <= SafeReach);
+        UTexture2D* Map = Cast<UTexture2D>(Material->K2_GetTextureParameterValue(TEXT("Coverage")));
+        const auto* Data = Map ? Cast<USCCloudCoverageData>(Map->GetAssetUserDataOfClass(USCCloudCoverageData::StaticClass())) : nullptr;
+        if (!TestTrue(TEXT("each weather stores its angular shadow mean"), Data && Data->ShadowTransmittance.Num() == Previous.Num())) return false;
+        for (int32 I = 0; I < Previous.Num(); ++I)
+        {
+            const FLinearColor T = Data->ShadowTransmittance[I];
+            TestTrue(TEXT("mean direct sun falls from clear through storm"), T.R > 0.f && T.R < Previous[I]);
+            TestTrue(TEXT("lighter shadow profiles transmit more sun"), T.R <= T.G && T.G <= T.B && T.B <= T.A && T.A <= 1.f);
+            Previous[I] = T.R;
+        }
+        const float OpticalDepth = Material->K2_GetVectorParameterValue(TEXT("ShadowFillOpticalDepth")).R;
+        TestEqual(TEXT("the vertical mean reaches the shadow material"), OpticalDepth, -FMath::Loge(Data->ShadowTransmittance.Last().R));
     }
+    const float NoonDistance = ShadowDistance->GetFloat();
+    const double Elevation = FMath::DegreesToRadians(12.0);
+    State.ToSun = FVector(FMath::Cos(Elevation), 0, FMath::Sin(Elevation));
+    Sky.Apply(State);
+    TestTrue(TEXT("the shadow rays start higher at low sun"), ShadowDistance->GetFloat() > NoonDistance);
     State.Clouds.Weather = ESCSkyWeather::Clear;
     Sky.Apply(State);
     TestEqual(TEXT("clear tears the renderable layer down"), Count(), 0);
     TestEqual(TEXT("clear restores the sun's cloud shadow setting"), bool(Light->bCastCloudShadows), bOldCloudShadows);
     TestEqual(TEXT("clear restores the sun's cloud scattering scale"), Light->CloudScatteredLuminanceScale, OldScatteredScale);
+    TestEqual(TEXT("clear restores the renderer's shadow ray origin setting"), ShadowDistance->GetFloat(), OriginalDistance);
     State.Clouds.Weather = ESCSkyWeather::Deck;
     Sky.Apply(State);
     Sky.Remove();
