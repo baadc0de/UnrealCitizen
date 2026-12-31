@@ -51,7 +51,11 @@ fn corpus(bodies: &[[u32; 4]]) -> (Vec<UcPlanetBody>, UcPlanetConfig) {
     (rows, config)
 }
 
-fn open_corpus_with_cache(seed: u64, bodies: &[[u32; 4]], cache_dir: Option<&Path>) -> *mut UcPlanet {
+fn open_corpus_with_cache(
+    seed: u64,
+    bodies: &[[u32; 4]],
+    cache_dir: Option<&Path>,
+) -> *mut UcPlanet {
     let (_rows, mut config) = corpus(bodies);
     config.seed = seed;
     let path_str = cache_dir.map(|p| p.to_str().expect("utf-8 temp path").as_bytes().to_vec());
@@ -60,7 +64,11 @@ fn open_corpus_with_cache(seed: u64, bodies: &[[u32; 4]], cache_dir: Option<&Pat
         config.cache_len = bytes.len() as u32;
     }
     let mut handle = ptr::null_mut();
-    assert_eq!(unsafe { uc_planet_open(&config, &mut handle) }, UC_OK, "{config:?}");
+    assert_eq!(
+        unsafe { uc_planet_open(&config, &mut handle) },
+        UC_OK,
+        "{config:?}"
+    );
     assert!(!handle.is_null());
     handle
 }
@@ -125,26 +133,61 @@ fn zero_post() -> UcPlanetPost {
 }
 
 fn zero_texel() -> UcPlanetTexel {
-    UcPlanetTexel { record: [0; 8], normal_q15: [0; 3], height_mm: 0, rock_tint: 0, reserved: [0; 3] }
+    UcPlanetTexel {
+        record: [0; 8],
+        normal_q15: [0; 3],
+        height_mm: 0,
+        rock_tint: 0,
+        reserved: [0; 3],
+    }
 }
 
 /// One tile into fresh buffers.
-fn tile(planet: *mut UcPlanet, body: u32, face: u32, level: u32, i: u32, j: u32) -> (u32, UcPlanetTile, Vec<UcPlanetPost>) {
+fn tile(
+    planet: *mut UcPlanet,
+    body: u32,
+    face: u32,
+    level: u32,
+    i: u32,
+    j: u32,
+) -> (u32, UcPlanetTile, Vec<UcPlanetPost>) {
     let mut head = UcPlanetTile::default();
     let mut posts = vec![zero_post(); UC_PLANET_TILE_POSTS as usize];
-    let code = unsafe { uc_planet_tile(planet, body, face, level, i, j, &mut head, posts.as_mut_ptr()) };
+    let code = unsafe {
+        uc_planet_tile(
+            planet,
+            body,
+            face,
+            level,
+            i,
+            j,
+            &mut head,
+            posts.as_mut_ptr(),
+        )
+    };
     (code, head, posts)
 }
 
 /// One orbit map, sized first.
 fn map(planet: *mut UcPlanet, body: u32, face: u32, level: u32) -> (u32, Vec<UcPlanetTexel>) {
     let mut required = 0;
-    let code = unsafe { uc_planet_map(planet, body, face, level, ptr::null_mut(), 0, &mut required) };
+    let code =
+        unsafe { uc_planet_map(planet, body, face, level, ptr::null_mut(), 0, &mut required) };
     if code != UC_TOO_SMALL {
         return (code, Vec::new());
     }
     let mut texels = vec![zero_texel(); required as usize];
-    let code = unsafe { uc_planet_map(planet, body, face, level, texels.as_mut_ptr(), required, &mut required) };
+    let code = unsafe {
+        uc_planet_map(
+            planet,
+            body,
+            face,
+            level,
+            texels.as_mut_ptr(),
+            required,
+            &mut required,
+        )
+    };
     (code, texels)
 }
 
@@ -152,7 +195,16 @@ fn map(planet: *mut UcPlanet, body: u32, face: u32, level: u32) -> (u32, Vec<UcP
 fn the_corpus_body_through_the_abi_equals_the_crate() {
     // The negotiated table carries the bit and the slots.
     let mut storage = MaybeUninit::<UcApi>::uninit();
-    assert_eq!(unsafe { uc_get_api(UC_ABI_VERSION, size_of::<UcApi>() as u32, storage.as_mut_ptr()) }, UC_OK);
+    assert_eq!(
+        unsafe {
+            uc_get_api(
+                UC_ABI_VERSION,
+                size_of::<UcApi>() as u32,
+                storage.as_mut_ptr(),
+            )
+        },
+        UC_OK
+    );
     let api = unsafe { storage.assume_init() };
     assert_eq!(api.capabilities & UC_CAP_PLANET, 1 << 25);
     assert_eq!(api.size, 456);
@@ -160,7 +212,10 @@ fn the_corpus_body_through_the_abi_equals_the_crate() {
     let planet = open_corpus(&[[0, 10_000, 0, 65_536]]);
     let out = wait_ready(planet, 60);
     assert!(out.total > 1, "status should count body steps, got {out:?}");
-    assert_eq!((out.done, out.phase, out.result), (out.total, UC_PLANET_PHASE_READY, UC_OK));
+    assert_eq!(
+        (out.done, out.phase, out.result),
+        (out.total, UC_PLANET_PHASE_READY, UC_OK)
+    );
 
     // The crate's own corpus body: the same seed, body and sample pieces.
     let ground = Planet::test_body();
@@ -171,7 +226,10 @@ fn the_corpus_body_through_the_abi_equals_the_crate() {
     assert_eq!(unsafe { uc_planet_body(planet, 0, &mut info) }, UC_OK);
     assert_eq!(info.k, u32::from(ground.k()));
     assert_eq!(info.levels, u32::from(ground.k()) - 5);
-    assert_eq!((info.id, info.radius_m, info.sea_mm, info.relief_q16), (0, 10_000, 0, 65_536));
+    assert_eq!(
+        (info.id, info.radius_m, info.sea_mm, info.relief_q16),
+        (0, 10_000, 0, 65_536)
+    );
 
     // A tile: positions, heights, painted records and rock tints, bit for bit.
     let (code, head, posts) = tile(planet, 0, 1, 4, 3, 2);
@@ -180,27 +238,46 @@ fn the_corpus_body_through_the_abi_equals_the_crate() {
     let records = ground.paint_tile(&mesh, &painter).unwrap();
     assert_eq!(posts.len(), UC_PLANET_TILE_POSTS as usize);
     for index in 0..TILE_SIDE * TILE_SIDE {
-        assert_eq!(posts[index].position_mm, mesh.positions_mm[index], "post {index}");
-        assert_eq!(posts[index].height_mm, mesh.heights_mm[index], "post {index}");
+        assert_eq!(
+            posts[index].position_mm, mesh.positions_mm[index],
+            "post {index}"
+        );
+        assert_eq!(
+            posts[index].height_mm, mesh.heights_mm[index],
+            "post {index}"
+        );
         assert_eq!(posts[index].record, records[index].bytes(), "post {index}");
-        assert_eq!(posts[index].rock_tint, rock_tint(mesh.surface[index].landscape), "post {index}");
+        assert_eq!(
+            posts[index].rock_tint,
+            rock_tint(mesh.surface[index].landscape),
+            "post {index}"
+        );
     }
     assert_eq!(head.center_mm, mesh.center_mm);
     assert_eq!(head.axes, mesh.axes);
     assert_eq!(head.height_range_mm, mesh.height_range_mm);
     assert_eq!(head.skirt_mm, mesh.skirt_mm);
-    assert_eq!((head.body, head.face, head.level, head.i, head.j), (0, 1, 4, 3, 2));
+    assert_eq!(
+        (head.body, head.face, head.level, head.i, head.j),
+        (0, 1, 4, 3, 2)
+    );
 
     // A bound.
     let mut bound = [0i32; 2];
-    assert_eq!(unsafe { uc_planet_bound(planet, 0, 0, 7, 5, 9, bound.as_mut_ptr()) }, UC_OK);
+    assert_eq!(
+        unsafe { uc_planet_bound(planet, 0, 0, 7, 5, 9, bound.as_mut_ptr()) },
+        UC_OK
+    );
     let (lo, hi) = ground.bound(Node::new(0, 0, 7, 5, 9));
     assert_eq!(bound, [lo, hi]);
 
     // A height under a direction: the same bits as post at the finest detail.
     let at = PostAddr::new(0, 2, ground.k(), 12_345, 6_789);
     let mut height = 0;
-    assert_eq!(unsafe { uc_planet_height(planet, 0, at.direction().as_ptr(), &mut height) }, UC_OK);
+    assert_eq!(
+        unsafe { uc_planet_height(planet, 0, at.direction().as_ptr(), &mut height) },
+        UC_OK
+    );
     assert_eq!(height, ground.post(at, ground.k()).height_mm);
 
     // The baked orbit map, and one the bake did not paint, bit for bit.
@@ -208,7 +285,9 @@ fn the_corpus_body_through_the_abi_equals_the_crate() {
     for level in [baked_level, 2] {
         let (code, texels) = map(planet, 0, 1, level);
         assert_eq!(code, UC_OK, "level {level}");
-        let wanted = ground.map(1, level as u8, &painter, THREADS as usize).unwrap();
+        let wanted = ground
+            .map(1, level as u8, &painter, THREADS as usize)
+            .unwrap();
         assert_eq!(texels.len(), wanted.texels.len());
         for (a, b) in texels.iter().zip(wanted.texels.iter()) {
             assert_eq!(a.record, b.record.bytes(), "level {level}");
@@ -263,12 +342,18 @@ fn the_corpus_body_through_the_abi_equals_the_crate() {
         unsafe { uc_planet_cancel(ptr::null_mut()) },
         unsafe { uc_planet_close(ptr::null_mut()) },
     ] {
-        assert_eq!(code, UC_INVALID, "wrong input must be UC_INVALID, not {code}");
+        assert_eq!(
+            code, UC_INVALID,
+            "wrong input must be UC_INVALID, not {code}"
+        );
     }
     // A tile record too small for the extension rule.
     let mut small = UcPlanetTile::default();
     small.size = 128;
-    assert_eq!(unsafe { uc_planet_tile(planet, 0, 0, 0, 0, 0, &mut small, posts.as_mut_ptr()) }, UC_INVALID);
+    assert_eq!(
+        unsafe { uc_planet_tile(planet, 0, 0, 0, 0, 0, &mut small, posts.as_mut_ptr()) },
+        UC_INVALID
+    );
 
     assert_eq!(unsafe { uc_planet_close(planet) }, UC_OK);
 }
@@ -290,13 +375,20 @@ fn a_wrong_config_is_refused_without_a_handle() {
     };
     let mut handle = ptr::null_mut();
     let mut case = |what: &str, bad: &UcPlanetConfig| {
-        assert_eq!(unsafe { uc_planet_open(bad, &mut handle) }, UC_INVALID, "{what}");
+        assert_eq!(
+            unsafe { uc_planet_open(bad, &mut handle) },
+            UC_INVALID,
+            "{what}"
+        );
         assert!(handle.is_null(), "{what}");
     };
     // Every case's rows live in this scope, past its call.
     let none: [UcPlanetBody; 0] = [];
     let many = vec![row(0, 10_000, 0, 65_536); UC_PLANET_BODIES_MAX as usize + 1];
-    let bad_record = [UcPlanetBody { reserved: 1, ..rows[0] }];
+    let bad_record = [UcPlanetBody {
+        reserved: 1,
+        ..rows[0]
+    }];
     let bad_id = [row(256, 10_000, 0, 65_536)];
     let duplicate = [rows[0], rows[0]];
     let small = [row(1, 999, 0, 65_536)];
@@ -305,50 +397,111 @@ fn a_wrong_config_is_refused_without_a_handle() {
     let relief = [row(1, 10_000, 0, 65_537)];
     case("record shape", &UcPlanetConfig { size: 64, ..good });
     case("record version", &UcPlanetConfig { version: 2, ..good });
-    case("reserved", &UcPlanetConfig { reserved: 1, ..good });
+    case(
+        "reserved",
+        &UcPlanetConfig {
+            reserved: 1,
+            ..good
+        },
+    );
     case("no bodies", &with_bodies(&none));
     case("too many bodies", &with_bodies(&many));
-    case("null bodies", &UcPlanetConfig { bodies: ptr::null(), ..good });
+    case(
+        "null bodies",
+        &UcPlanetConfig {
+            bodies: ptr::null(),
+            ..good
+        },
+    );
     case("threads", &UcPlanetConfig { threads: 0, ..good });
-    case("too many threads", &UcPlanetConfig { threads: UC_PLANET_THREADS_MAX + 1, ..good });
+    case(
+        "too many threads",
+        &UcPlanetConfig {
+            threads: UC_PLANET_THREADS_MAX + 1,
+            ..good
+        },
+    );
     case("corpus word", &UcPlanetConfig { corpus: 2, ..good });
-    case("corpus names a folder", &UcPlanetConfig {
-        pieces: b"x".as_ptr(),
-        pieces_len: 1,
-        ..good
-    });
-    case("sun latitude", &UcPlanetConfig { sun_lat_q22: UC_PLANET_SUN_LAT_MAX_Q22 + 1, ..good });
-    case("sun latitude south", &UcPlanetConfig { sun_lat_q22: -UC_PLANET_SUN_LAT_MAX_Q22 - 1, ..good });
+    case(
+        "corpus names a folder",
+        &UcPlanetConfig {
+            pieces: b"x".as_ptr(),
+            pieces_len: 1,
+            ..good
+        },
+    );
+    case(
+        "sun latitude",
+        &UcPlanetConfig {
+            sun_lat_q22: UC_PLANET_SUN_LAT_MAX_Q22 + 1,
+            ..good
+        },
+    );
+    case(
+        "sun latitude south",
+        &UcPlanetConfig {
+            sun_lat_q22: -UC_PLANET_SUN_LAT_MAX_Q22 - 1,
+            ..good
+        },
+    );
     // The bodies themselves.
     case("body reserved", &with_bodies(&bad_record));
     case("body id", &with_bodies(&bad_id));
     case("duplicate id", &with_bodies(&duplicate));
     // A radius the generator does not take: the production bound (corpus 0; the row is checked before the folder).
     case("radius below the corpus door", &with_bodies(&small));
-    case("radius below production", &UcPlanetConfig { corpus: 0, ..with_bodies(&below_production) });
+    case(
+        "radius below production",
+        &UcPlanetConfig {
+            corpus: 0,
+            ..with_bodies(&below_production)
+        },
+    );
     case("radius above", &with_bodies(&above));
     case("relief", &with_bodies(&relief));
     // The pieces.
-    case("missing piece folder", &UcPlanetConfig {
-        corpus: 0,
-        pieces: b"Z:/no/such/folder".as_ptr(),
-        pieces_len: 17,
-        ..good
-    });
-    case("empty piece path", &UcPlanetConfig { corpus: 0, pieces_len: 0, ..good });
-    case("cache not utf-8", &UcPlanetConfig {
-        cache: [255u8, 0].as_ptr(),
-        cache_len: 1,
-        ..good
-    });
-    case("null cache with nonzero len", &UcPlanetConfig {
-        cache: ptr::null(),
-        cache_len: 4,
-        ..good
-    });
-    assert_eq!(unsafe { uc_planet_open(ptr::null(), &mut handle) }, UC_INVALID);
+    case(
+        "missing piece folder",
+        &UcPlanetConfig {
+            corpus: 0,
+            pieces: b"Z:/no/such/folder".as_ptr(),
+            pieces_len: 17,
+            ..good
+        },
+    );
+    case(
+        "empty piece path",
+        &UcPlanetConfig {
+            corpus: 0,
+            pieces_len: 0,
+            ..good
+        },
+    );
+    case(
+        "cache not utf-8",
+        &UcPlanetConfig {
+            cache: [255u8, 0].as_ptr(),
+            cache_len: 1,
+            ..good
+        },
+    );
+    case(
+        "null cache with nonzero len",
+        &UcPlanetConfig {
+            cache: ptr::null(),
+            cache_len: 4,
+            ..good
+        },
+    );
+    assert_eq!(
+        unsafe { uc_planet_open(ptr::null(), &mut handle) },
+        UC_INVALID
+    );
     assert!(handle.is_null());
-    assert_eq!(unsafe { uc_planet_open(&good, ptr::null_mut()) }, UC_INVALID);
+    assert_eq!(
+        unsafe { uc_planet_open(&good, ptr::null_mut()) },
+        UC_INVALID
+    );
 }
 
 #[test]
@@ -363,7 +516,10 @@ fn status_moves_from_maps_to_ready_while_tiles_wait() {
     let until = Instant::now() + Duration::from_secs(60);
     let out = loop {
         let out = status(planet);
-        assert!(out.done >= prev_done && out.done <= out.total, "non-monotonic progress: prev={prev_done} out={out:?}");
+        assert!(
+            out.done >= prev_done && out.done <= out.total,
+            "non-monotonic progress: prev={prev_done} out={out:?}"
+        );
         prev_done = out.done;
         if phases.last() != Some(&out.phase) {
             phases.push(out.phase);
@@ -392,7 +548,10 @@ fn a_cancel_and_a_close_during_a_bake_come_back() {
     // Cancel inside a single body while its ground maps are baking.
     let until = Instant::now() + Duration::from_secs(60);
     loop {
-        assert!(Instant::now() < until, "never caught a cancel inside body 0's maps");
+        assert!(
+            Instant::now() < until,
+            "never caught a cancel inside body 0's maps"
+        );
         let planet = open_corpus(&[[0, 10_000, 0, 65_536]]);
         let mut info = UcPlanetBodyInfo::default();
         assert_eq!(unsafe { uc_planet_cancel(planet) }, UC_OK);
@@ -406,7 +565,10 @@ fn a_cancel_and_a_close_during_a_bake_come_back() {
         }
         let body_rc = unsafe { uc_planet_body(planet, 0, &mut info) };
         assert_eq!(unsafe { uc_planet_close(planet) }, UC_OK);
-        if out.result == UC_PLANET_CANCELLED && out.phase == UC_PLANET_PHASE_MAPS && body_rc == UC_NO_DATA {
+        if out.result == UC_PLANET_CANCELLED
+            && out.phase == UC_PLANET_PHASE_MAPS
+            && body_rc == UC_NO_DATA
+        {
             assert!(out.done < out.total);
             break;
         }
@@ -418,7 +580,11 @@ fn a_cancel_and_a_close_during_a_bake_come_back() {
     let until = Instant::now() + Duration::from_secs(60);
     let mut info = UcPlanetBodyInfo::default();
     while unsafe { uc_planet_body(planet, 0, &mut info) } != UC_OK {
-        assert!(Instant::now() < until, "body 0 never finished: {:?}", status(planet));
+        assert!(
+            Instant::now() < until,
+            "body 0 never finished: {:?}",
+            status(planet)
+        );
         thread::yield_now();
     }
     assert_eq!(unsafe { uc_planet_cancel(planet) }, UC_OK);
@@ -430,7 +596,10 @@ fn a_cancel_and_a_close_during_a_bake_come_back() {
         assert!(Instant::now() < until, "cancel did not take: {out:?}");
         thread::sleep(Duration::from_millis(5));
     };
-    assert_ne!(out.phase, UC_PLANET_PHASE_READY, "a cancelled bake is not ready");
+    assert_ne!(
+        out.phase, UC_PLANET_PHASE_READY,
+        "a cancelled bake is not ready"
+    );
     assert!(out.done < out.total);
     // What was baked stays answerable; the bodies the cancel overtook never are.
     assert_eq!(unsafe { uc_planet_body(planet, 0, &mut info) }, UC_OK);
@@ -441,7 +610,10 @@ fn a_cancel_and_a_close_during_a_bake_come_back() {
     let planet = open_corpus(&[[0, 10_000, 0, 65_536]]);
     let start = Instant::now();
     assert_eq!(unsafe { uc_planet_close(planet) }, UC_OK);
-    assert!(start.elapsed() < Duration::from_secs(60), "the close waited {start:?}");
+    assert!(
+        start.elapsed() < Duration::from_secs(60),
+        "the close waited {start:?}"
+    );
 }
 
 #[test]
@@ -464,7 +636,10 @@ fn four_threads_ask_while_a_fifth_closes() {
         all
     });
     for &code in &results {
-        assert!(code == UC_OK || code == UC_INVALID, "a racing tile answered {code}");
+        assert!(
+            code == UC_OK || code == UC_INVALID,
+            "a racing tile answered {code}"
+        );
     }
     assert_eq!(*results.last().unwrap(), UC_OK, "the one close");
 }
@@ -472,8 +647,14 @@ fn four_threads_ask_while_a_fifth_closes() {
 #[test]
 fn a_closed_handle_is_refused_for_the_life_of_the_process() {
     let refused = |planet| {
-        assert_eq!(unsafe { uc_planet_status(planet, &mut UcPlanetStatus::default()) }, UC_INVALID);
-        assert_eq!(unsafe { uc_planet_body(planet, 0, &mut UcPlanetBodyInfo::default()) }, UC_INVALID);
+        assert_eq!(
+            unsafe { uc_planet_status(planet, &mut UcPlanetStatus::default()) },
+            UC_INVALID
+        );
+        assert_eq!(
+            unsafe { uc_planet_body(planet, 0, &mut UcPlanetBodyInfo::default()) },
+            UC_INVALID
+        );
         assert_eq!(tile(planet, 0, 0, 0, 0, 0).0, UC_INVALID);
         assert_eq!(unsafe { uc_planet_cancel(planet) }, UC_INVALID);
         assert_eq!(unsafe { uc_planet_close(planet) }, UC_INVALID);
@@ -507,10 +688,17 @@ fn a_cancel_during_the_last_bodys_orbit_maps_is_answered() {
     for (seen, missing) in [(0, 4), (4, 5)] {
         let until = Instant::now() + Duration::from_secs(60);
         loop {
-            assert!(Instant::now() < until, "no cancel came between the faces {seen} and {missing}");
+            assert!(
+                Instant::now() < until,
+                "no cancel came between the faces {seen} and {missing}"
+            );
             let planet = open_corpus(&[[0, 10_000, 0, 65_536]]);
             while !is_in(planet, seen) {
-                assert!(Instant::now() < until, "face {seen} never came: {:?}", status(planet));
+                assert!(
+                    Instant::now() < until,
+                    "face {seen} never came: {:?}",
+                    status(planet)
+                );
                 thread::yield_now();
             }
             assert_eq!(unsafe { uc_planet_cancel(planet) }, UC_OK);
@@ -522,9 +710,15 @@ fn a_cancel_during_the_last_bodys_orbit_maps_is_answered() {
                 out = status(planet);
             }
             if hit {
-                assert_eq!((out.phase, out.result), (UC_PLANET_PHASE_ORBIT, UC_PLANET_CANCELLED));
+                assert_eq!(
+                    (out.phase, out.result),
+                    (UC_PLANET_PHASE_ORBIT, UC_PLANET_CANCELLED)
+                );
                 // Before face 4 was in, face 5 had not begun: it is left out. The body's own maps stay.
-                assert!(missing == 5 || !is_in(planet, 5), "the bake went on after the cancel");
+                assert!(
+                    missing == 5 || !is_in(planet, 5),
+                    "the bake went on after the cancel"
+                );
                 assert_eq!(tile(planet, 0, 0, 0, 0, 0).0, UC_OK);
             }
             assert_eq!(unsafe { uc_planet_close(planet) }, UC_OK);
@@ -547,7 +741,10 @@ fn second_open_with_same_cache_folder_loads_without_baking() {
     let (rc1, head1, posts1) = tile(first, 0, 2, 4, 3, 2);
     assert_eq!(rc1, UC_OK);
     let mut bound1 = [0i32; 2];
-    assert_eq!(unsafe { uc_planet_bound(first, 0, 0, 6, 3, 4, bound1.as_mut_ptr()) }, UC_OK);
+    assert_eq!(
+        unsafe { uc_planet_bound(first, 0, 0, 6, 3, 4, bound1.as_mut_ptr()) },
+        UC_OK
+    );
     let maps1: Vec<_> = (0..6u32).map(|f| map(first, 0, f, baked_level)).collect();
     assert!(maps1.iter().all(|(rc, _)| *rc == UC_OK));
     assert_eq!(unsafe { uc_planet_close(first) }, UC_OK);
@@ -565,7 +762,10 @@ fn second_open_with_same_cache_folder_loads_without_baking() {
     assert_eq!(head2, head1);
     assert_eq!(posts2, posts1);
     let mut bound2 = [0i32; 2];
-    assert_eq!(unsafe { uc_planet_bound(second, 0, 0, 6, 3, 4, bound2.as_mut_ptr()) }, UC_OK);
+    assert_eq!(
+        unsafe { uc_planet_bound(second, 0, 0, 6, 3, 4, bound2.as_mut_ptr()) },
+        UC_OK
+    );
     assert_eq!(bound2, bound1);
     for f in 0..6u32 {
         let (rc, texels) = map(second, 0, f, baked_level);
@@ -594,7 +794,11 @@ fn damaged_cut_seed_and_version_cache_files_are_refused_and_rebuilt() {
         let st = wait_ready(handle, 60);
         let (baked, loaded, refusals) = planet_cache_report(handle).unwrap();
         assert_eq!((baked, loaded), (1, 0), "{what}: expected rebuild");
-        assert_eq!(refusals.len(), 1, "{what}: expected one refusal reason, got {refusals:?}");
+        assert_eq!(
+            refusals.len(),
+            1,
+            "{what}: expected one refusal reason, got {refusals:?}"
+        );
         assert!(
             refusals[0].to_ascii_lowercase().contains(needle),
             "{what}: reason {:?} did not mention {needle:?}",
@@ -604,7 +808,11 @@ fn damaged_cut_seed_and_version_cache_files_are_refused_and_rebuilt() {
         // The repaired file loads cleanly on the immediately following open.
         let again = open_corpus_with_cache(seed, &bodies, Some(dir.path()));
         let st2 = wait_ready(again, 60);
-        assert_eq!(planet_cache_report(again), Some((0, 1, Vec::new())), "{what}: reload after rebuild");
+        assert_eq!(
+            planet_cache_report(again),
+            Some((0, 1, Vec::new())),
+            "{what}: reload after rebuild"
+        );
         assert_eq!(st2.map_digests[0], st.map_digests[0]);
         assert_eq!(unsafe { uc_planet_close(again) }, UC_OK);
         st
@@ -652,9 +860,56 @@ fn empty_cache_writes_nothing() {
     cfg_empty_ptr.cache_len = 0;
 
     let mut handle = ptr::null_mut();
-    assert_eq!(unsafe { uc_planet_open(&cfg_empty_ptr, &mut handle) }, UC_OK);
+    assert_eq!(
+        unsafe { uc_planet_open(&cfg_empty_ptr, &mut handle) },
+        UC_OK
+    );
     wait_ready(handle, 60);
     assert_eq!(planet_cache_report(handle), Some((1, 0, Vec::new())));
     assert_eq!(unsafe { uc_planet_close(handle) }, UC_OK);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn cancel_between_last_face_and_save_end_still_ends_ready() {
+    let dir = TempDir::new("cancel-save");
+    let hold = planet_hold_save(dir.path());
+    let planet = open_corpus_with_cache(CORPUS_SEED, &[[0, 1_000, 0, 65_536]], Some(dir.path()));
+
+    // Wait without sleeping until face 5 is published and the bake thread is paused inside cache::save.
+    hold.wait();
+    assert_eq!(
+        map(planet, 0, 5, 6).0,
+        UC_OK,
+        "last orbit face should already be published"
+    );
+    let mid = status(planet);
+    assert_eq!(
+        (mid.phase, mid.done, mid.result),
+        (UC_PLANET_PHASE_ORBIT, mid.total, UC_OK)
+    );
+
+    // Cancel during the save, then release the save step.
+    assert_eq!(unsafe { uc_planet_cancel(planet) }, UC_OK);
+    drop(hold);
+
+    let until = Instant::now() + Duration::from_secs(60);
+    let out = loop {
+        let out = status(planet);
+        if out.phase == UC_PLANET_PHASE_READY || out.result != UC_OK {
+            break out;
+        }
+        assert!(Instant::now() < until, "bake did not settle: {out:?}");
+        thread::yield_now();
+    };
+    assert_eq!(
+        (out.phase, out.result, out.done),
+        (UC_PLANET_PHASE_READY, UC_OK, out.total),
+        "cancel after the last face must still end ready: {out:?}"
+    );
+    // Tiles and orbit maps stay answerable, and the abandoned save left no partial or temp file.
+    assert_eq!(tile(planet, 0, 0, 0, 0, 0).0, UC_OK);
+    assert_eq!(map(planet, 0, 5, 6).0, UC_OK);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert_eq!(unsafe { uc_planet_close(planet) }, UC_OK);
 }

@@ -75,8 +75,9 @@
  *  (bodies one after another, then each uncached body's six orbit maps) runs on the library's thread and its
  *  progress (done of total weighted steps across the configured bodies) and failure, or the answer to
  *  planet_cancel, show up in UcPlanetStatus. A cancel stops the bake within the current step of the body or orbit
- *  face it is working on, and the result is UC_PLANET_CANCELLED, always when any body or face was left out; once
- *  everything is baked it changes nothing. When UcPlanetConfig.cache is non-empty, each body's ground maps and
+ *  face it is working on, and the result is UC_PLANET_CANCELLED whenever any body or face was left out; once the
+ *  last face of the last body is in, a cancel leaves the handle ready (an in-flight cache write is given up
+ *  without leaving a partial file). When UcPlanetConfig.cache is non-empty, each body's ground maps and
  *  six orbit maps are saved atomically under that folder and loaded on a later open when the key and checksum
  *  match; damaged, short, foreign, older or mismatched files are ignored with a log reason and rebuilt. A body's
  *  tiles, bound, height, body info and maps answer UC_NO_DATA until its maps are in, from any thread, also while
@@ -2133,8 +2134,9 @@ uint32_t uc_planet_status(struct UcPlanet *planet,
 
 /*
  UC_CAP_PLANET: stop the bake within the current step of the body or orbit face it is working on; what is
- already baked stays answerable. `planet_status` then reports `UC_PLANET_CANCELLED`, always when any body or
- face was left out. A no-op once everything is baked.
+ already baked stays answerable. `planet_status` then reports `UC_PLANET_CANCELLED` whenever any body or face
+ was left out. Once the last face of the last body is in, a cancel leaves the handle ready and only gives up
+ an unfinished cache write (leaving no partial file).
 
  # Safety
  `planet` is any value (ucsim.h).
