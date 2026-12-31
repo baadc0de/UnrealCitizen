@@ -1973,7 +1973,7 @@ def ground_master():
         return (node, "RGB")
 
     body_albedo = orbit_map("BodyAlbedo", ground_array("T_SC_GroundBodyDefault", g.white), ST.SAMPLERTYPE_COLOR)
-    body_normal = orbit_map("BodyNormal", ground_array("T_SC_GroundBodyNormalDefault", g.grey_linear), ST.SAMPLERTYPE_LINEAR_COLOR)
+    body_normal = orbit_map("BodyNormal", ground_array("T_SC_GroundBodyNormalDefault", g.grey_linear), ST.SAMPLERTYPE_MASKS)
     body_normal = g.transform(g.sub(g.mul(body_normal, g.const(2.0)), g.const(1.0)), "WORLD", "TANGENT")
     fade = g.custom("return smoothstep(Start, End, D * 0.01);", f1, D=distance,
                     Start=g.scalar("BodyFadeStartM", 150000.0, "Planet"), End=g.scalar("BodyFadeEndM", 300000.0, "Planet"))
