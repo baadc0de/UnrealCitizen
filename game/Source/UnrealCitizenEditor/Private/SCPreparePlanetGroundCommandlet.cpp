@@ -115,6 +115,7 @@ void ConfigureOrbitArray(UTexture2DArray& Texture, const TArray64<uint8>& Pixels
     Build.MipGenSettings = TMGS_SimpleAverage;
     Texture.SRGB = bColour;
     Texture.CompressionSettings = TC_BC7;
+    Texture.NeverStream = true; // Mesh UVs cannot predict residency for the projected face lookup.
     Texture.AddressX = Texture.AddressY = Texture.AddressZ = TA_Clamp;
 }
 
@@ -247,6 +248,8 @@ bool FSCOrbitArrayCompressionTest::RunTest(const FString&)
     TestEqual(TEXT("orbit normal compression"), Normal->CompressionSettings.GetValue(), TC_BC7);
     TestEqual(TEXT("orbit colour mip filter"), Colour->GetPartial<FTextureBuildData>().MipGenSettings.GetValue(), TMGS_SimpleAverage);
     TestEqual(TEXT("orbit normal mip filter"), Normal->GetPartial<FTextureBuildData>().MipGenSettings.GetValue(), TMGS_SimpleAverage);
+    TestTrue(TEXT("orbit colour mip chain stays resident"), Colour->NeverStream);
+    TestTrue(TEXT("orbit normal mip chain stays resident"), Normal->NeverStream);
     TestTrue(TEXT("orbit colour is sRGB"), Colour->SRGB);
     TestFalse(TEXT("orbit normals are linear"), Normal->SRGB);
     return true;
