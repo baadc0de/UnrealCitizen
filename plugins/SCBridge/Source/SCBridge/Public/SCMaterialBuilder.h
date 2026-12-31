@@ -17,6 +17,15 @@ enum class ESCMaster : uint8 { Illum, HardSurface, Layered, Glass, MeshDecal, Me
     Vegetation, Organic, OrganicWind, Ground, IllumBlend };
 enum class ESCBlend : uint8 { Opaque, Masked, Translucent };
 
+/** One ground layer of M_SC_Ground (WP-W10 PR 1): source texture keys plus tile span and role flags. */
+struct SCBRIDGE_API FSCGroundLayerDesc
+{
+    FSCTextureKey Color, Normal, Smoothness, Height;
+    float TileM = 4.f;
+    bool bRock = false;
+    uint8 MediumNormalSlice = 0;
+};
+
 /** Pure description of one material instance: safe to build on a worker, unit-testable without UObjects. */
 struct SCBRIDGE_API FSCMaterialDesc
 {
@@ -38,6 +47,10 @@ struct SCBRIDGE_API FSCMaterialDesc
     TMap<FName, float> Scalars;
     TMap<FName, FLinearColor> Vectors;
     TMap<FName, FSCTextureKey> Textures;
+    /** ESCMaster::Ground (WP-W10 PR 1): 1..32 layers to pack into GroundColorArray, GroundNormalArray and
+     *  GroundSmoothHeightArray. Their metadata (TileM, rock/medium flags) is already written into Vectors
+     *  as LayerTile0..7 and LayerFlags0..7. */
+    TArray<FSCGroundLayerDesc> GroundLayers;
     /** Vector parameter -> texture whose mean colour multiplies it: a layer map the game shader does not sample
      *  for this material (resolved by ApplyTextureMeans once the texture is decoded; never bound). */
     TMap<FName, FSCTextureKey> VectorMeans;
@@ -53,8 +66,8 @@ public:
     /** Maps one sidecar submaterial; Palette is the scene instance's palettes.json record (may be null). */
     /** bUseV2Objects=false forces the v1 attribute path (used to cross-check v2 data). */
     static FSCMaterialDesc Describe(const FSCSubmaterial& Sub, const FSCPalette* Palette, bool bUseV2Objects = true);
-    /** The generated valley's ground, M_SC_Ground (WP-W6 S2 to S4): the kit layers that valley.json's `ground` names, in
-     *  that order, as layers 1 to 4. The textures' paths are the kit package's. False with OutError when the two do not fit. */
+    /** Ground material description for M_SC_Ground (WP-W10 PR 1): 1..32 kit layers named by valley.json's `ground`,
+     *  written into Out.GroundLayers and uniform vector tables LayerTile0..7 / LayerFlags0..7. False with OutError on mismatch. */
     static bool DescribeGround(const FString& KitJson, const FString& ValleyJson, FSCMaterialDesc& Out, FString& OutError);
     /** One decal material per distinct blend weight, sharing a pass when channels have the same weight. */
     static TArray<FSCMaterialDesc> DescribeProjectedDecal(const FSCSubmaterial& Sub, TArray<FString>& Warnings);
