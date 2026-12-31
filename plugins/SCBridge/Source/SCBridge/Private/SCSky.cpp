@@ -177,6 +177,11 @@ void FSCSky::Apply(const FSCSkyState& State)
     if (UWorld* World = Installed.Get()) Shelter.Apply(*World, State);
 }
 
+void FSCSky::UpdateWeather(const FSCSkyWeatherState& Weather)
+{
+    if (UWorld* World = Installed.Get()) Shelter.UpdateWeather(*World, Weather);
+}
+
 void FSCSky::UpdateView(const FVector& Position)
 {
     Shelter.UpdateView(Position);

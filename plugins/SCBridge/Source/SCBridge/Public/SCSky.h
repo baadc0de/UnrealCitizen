@@ -58,6 +58,8 @@ public:
     /** Takes over what the world has and makes what it lacks; again for the same world: nothing. */
     void Install(UWorld& World);
     void Apply(const FSCSkyState& State);
+    /** Updates live weather amounts (wetness, rain, snow, clock) without rebuilding clouds/rays. */
+    void UpdateWeather(const FSCSkyWeatherState& Weather);
     /** Updates view-centred sky state (shelter height capture around the camera). */
     void UpdateView(const FVector& Position);
     /** Destroys what Install made and puts back what it changed. */

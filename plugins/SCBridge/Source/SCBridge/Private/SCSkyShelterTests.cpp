@@ -404,11 +404,16 @@ bool FSCWeatherShelterTest::RunTest(const FString&)
     Outdoors.SetWeather(ESCSkyWeather::Storm, /*bLow=*/true);
     TickView(FVector(0, 0, 180), 15.0);
     TestFalse(TEXT("low quality disables depth capture"), Shelter.IsActive());
-    TestTrue(TEXT("low quality zeroes MPC_SCWeather"), MpcAllZero(World));
+    TestNearlyEqual(TEXT("low quality sets ShelterActive to 0"), MpcScalar(World, TEXT("ShelterActive")), 0.f, 1e-4f);
+    TestNearlyEqual(TEXT("low quality raises puddle roughness floor"), MpcScalar(World, TEXT("PuddleRoughnessFloor")),
+                    FSCSkyShelter::DegradedPuddleRoughness, 1e-4f);
 
     if (DebugVar)
     {
+        // Let the ship dry fully before testing ShelterView 1 -> 0 on dry Clear weather.
         Outdoors.SetWeather(ESCSkyWeather::Clear, false);
+        TickView(FVector(0, 0, 180), 200.0);
+        TestNearlyEqual(TEXT("dried out to 0"), Outdoors.GetWetness(), 0.f, 1e-4f);
         DebugVar->Set(1, ECVF_SetByConsole);
         TestTrue(TEXT("ShelterView 1 activates shelter on clear weather"), Shelter.IsActive());
         TestNotNull(TEXT("ShelterView 1 installs post-process debug overlay"), Shelter.GetDebugPostProcess());
@@ -419,13 +424,138 @@ bool FSCWeatherShelterTest::RunTest(const FString&)
     }
 
     Outdoors.SetWeather(ESCSkyWeather::Storm, false);
-    TickView(FVector(0, 0, 180), 16.0);
+    TickView(FVector(0, 0, 180), 201.0);
     TestTrue(TEXT("storm active before leave"), Shelter.IsActive());
     Outdoors.Leave();
     TestFalse(TEXT("leaving Outdoors deactivates shelter"), Shelter.IsActive());
     TestNull(TEXT("leaving Outdoors destroys capture"), Shelter.GetCapture());
     TestEqual(TEXT("leaving Outdoors destroys glass proxies"), Shelter.GetGlassProxyCount(), 0);
     TestTrue(TEXT("leaving Outdoors zeroes MPC_SCWeather"), MpcAllZero(World));
+
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCWeatherWetnessTest, "SCBridge.Weather.Wetness",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCWeatherWetnessTest::RunTest(const FString&)
+{
+    // Restore wetness override and reflection quality on exit.
+    struct FRestoreState
+    {
+        TOptional<float> PrevOverride = FSCSkyShelter::GetWetnessOverride();
+        IConsoleVariable* ReflVar = IConsoleManager::Get().FindConsoleVariable(TEXT("sg.ReflectionQuality"));
+        int32 PrevRefl = ReflVar ? ReflVar->GetInt() : 3;
+        ~FRestoreState()
+        {
+            FSCSkyShelter::SetWetnessOverride(PrevOverride);
+            if (ReflVar) ReflVar->Set(PrevRefl, ECVF_SetByConsole);
+        }
+    } Restore;
+    FSCSkyShelter::SetWetnessOverride({});
+
+    // 1. One shared master function asset MF_SC_WeatherSurface exists and MPC_SCWeather carries PuddleRoughnessFloor.
+    UObject* WeatherFn = LoadObject<UObject>(nullptr, TEXT("/SCBridge/Materials/MF_SC_WeatherSurface.MF_SC_WeatherSurface"));
+    TestNotNull(TEXT("MF_SC_WeatherSurface asset exists"), WeatherFn);
+    auto* Mpc = LoadObject<UMaterialParameterCollection>(nullptr, FSCSkyShelter::MpcPath);
+    if (TestNotNull(TEXT("MPC_SCWeather exists"), Mpc))
+    {
+        const bool bHasFloor = Mpc->ScalarParameters.ContainsByPredicate(
+            [](const FCollectionScalarParameter& P) { return P.ParameterName == TEXT("PuddleRoughnessFloor"); });
+        TestTrue(TEXT("MPC_SCWeather has PuddleRoughnessFloor"), bHasFloor);
+    }
+
+    // 2. Pure wetting/drying ramp arithmetic (time dilation / clock speed scales DeltaSec).
+    TestNearlyEqual(TEXT("half wetting duration reaches 0.5"),
+                    FSCOutdoors::AdvanceWetness(0.f, true, FSCOutdoors::WetDurationSec * 0.5), 0.5f, 1e-4f);
+    TestNearlyEqual(TEXT("full wetting clamps at 1.0"),
+                    FSCOutdoors::AdvanceWetness(0.5f, true, FSCOutdoors::WetDurationSec * 2.0), 1.f, 1e-4f);
+    TestNearlyEqual(TEXT("half drying duration reaches 0.5"),
+                    FSCOutdoors::AdvanceWetness(1.f, false, FSCOutdoors::DryDurationSec * 0.5), 0.5f, 1e-4f);
+    TestNearlyEqual(TEXT("full drying clamps at 0.0"),
+                    FSCOutdoors::AdvanceWetness(0.2f, false, FSCOutdoors::DryDurationSec), 0.f, 1e-4f);
+
+    // 3. Puddle reflection degradation below top quality (Epic = 3).
+    TestNearlyEqual(TEXT("Epic reflections keep mirror puddles"),
+                    FSCSkyShelter::ComputePuddleRoughnessFloor(3, false), FSCSkyShelter::MirrorPuddleRoughness, 1e-4f);
+    TestNearlyEqual(TEXT("Cinematic reflections keep mirror puddles"),
+                    FSCSkyShelter::ComputePuddleRoughnessFloor(4, false), FSCSkyShelter::MirrorPuddleRoughness, 1e-4f);
+    TestNearlyEqual(TEXT("High reflections (below top) degrade puddle reflections"),
+                    FSCSkyShelter::ComputePuddleRoughnessFloor(2, false), FSCSkyShelter::DegradedPuddleRoughness, 1e-4f);
+    TestNearlyEqual(TEXT("Low weather degrades puddle reflections"),
+                    FSCSkyShelter::ComputePuddleRoughnessFloor(3, true), FSCSkyShelter::DegradedPuddleRoughness, 1e-4f);
+
+    // 4. World-clock wetting and drying in Outdoors, sc.Weather.Wetness override, and hangar isolation.
+    FShelterTestWorld Env;
+    UWorld* World = Env.World;
+    FSCOutdoors Outdoors;
+    Outdoors.Enter(*World, 0.0);
+    const FSCSkyShelter& Shelter = Outdoors.GetSky().GetShelter();
+    auto TickView = [&](double TimeSec) {
+        World->TimeSeconds = TimeSec;
+        Outdoors.UpdateView(FVector(0, 0, 180));
+    };
+
+    // Dry entry stays dry and zeroed.
+    Outdoors.SetWeather(ESCSkyWeather::Clear, false);
+    TickView(0.0);
+    TickView(30.0);
+    TestNearlyEqual(TEXT("Clear entry stays at 0 wetness"), Outdoors.GetWetness(), 0.f, 1e-5f);
+    TestTrue(TEXT("Clear keeps MPC_SCWeather zero"), MpcAllZero(World));
+
+    // Storm wets smoothly with world clock (advancing 22.5 s -> 0.5 wetness; faster clock reaches 1.0 proportionally faster).
+    World->TimeSeconds = 30.0;
+    Outdoors.SetWeather(ESCSkyWeather::Storm, false);
+    TickView(30.0);
+    TickView(30.0 + FSCOutdoors::WetDurationSec * 0.5);
+    TestNearlyEqual(TEXT("Storm halfway wet"), Outdoors.GetWetness(), 0.5f, 1e-3f);
+    TestNearlyEqual(TEXT("MPC Wetness matches halfway"), MpcScalar(World, TEXT("Wetness")), 0.5f, 1e-3f);
+    TestNearlyEqual(TEXT("MPC RainIntensity is 1 in storm"), MpcScalar(World, TEXT("RainIntensity")), 1.f, 1e-4f);
+    TestTrue(TEXT("MPC WeatherTime advances with clock"), MpcScalar(World, TEXT("WeatherTime")) > 20.f);
+
+    TickView(30.0 + FSCOutdoors::WetDurationSec);
+    TestNearlyEqual(TEXT("Storm reaches full wetness"), Outdoors.GetWetness(), 1.f, 1e-3f);
+
+    // Reflection quality CVar drives MPC PuddleRoughnessFloor live.
+    if (Restore.ReflVar)
+    {
+        Restore.ReflVar->Set(3, ECVF_SetByConsole);
+        TickView(30.0 + FSCOutdoors::WetDurationSec + 0.1);
+        TestNearlyEqual(TEXT("MPC PuddleRoughnessFloor at Epic"), MpcScalar(World, TEXT("PuddleRoughnessFloor")),
+                        FSCSkyShelter::MirrorPuddleRoughness, 1e-4f);
+        Restore.ReflVar->Set(2, ECVF_SetByConsole);
+        TickView(30.0 + FSCOutdoors::WetDurationSec + 0.2);
+        TestNearlyEqual(TEXT("MPC PuddleRoughnessFloor degrades at High"), MpcScalar(World, TEXT("PuddleRoughnessFloor")),
+                        FSCSkyShelter::DegradedPuddleRoughness, 1e-4f);
+        Restore.ReflVar->Set(3, ECVF_SetByConsole);
+    }
+
+    // Switching Storm -> Clear keeps wetness and dries over time; shelter stays active until dry, then shuts off cleanly.
+    const double DryStart = 30.0 + FSCOutdoors::WetDurationSec + 0.5;
+    World->TimeSeconds = DryStart;
+    Outdoors.SetWeather(ESCSkyWeather::Clear, false);
+    TickView(DryStart + FSCOutdoors::DryDurationSec * 0.5);
+    TestNearlyEqual(TEXT("Clear drying halfway"), Outdoors.GetWetness(), 0.5f, 1e-2f);
+    TestNearlyEqual(TEXT("RainIntensity drops to 0 while drying"), MpcScalar(World, TEXT("RainIntensity")), 0.f, 1e-4f);
+    TestTrue(TEXT("shelter stays active while ground is still drying"), Shelter.IsActive());
+
+    TickView(DryStart + FSCOutdoors::DryDurationSec + 1.0);
+    TestNearlyEqual(TEXT("Clear dries completely to 0"), Outdoors.GetWetness(), 0.f, 1e-4f);
+    TestFalse(TEXT("shelter deactivates once dry"), Shelter.IsActive());
+    TestTrue(TEXT("MPC_SCWeather returns to zero once dry"), MpcAllZero(World));
+
+    // sc.Weather.Wetness override forces wetness in Clear and clears cleanly with auto.
+    FSCSkyShelter::SetWetnessOverride(0.75f);
+    TestNearlyEqual(TEXT("Wetness override pushes 0.75"), MpcScalar(World, TEXT("Wetness")), 0.75f, 1e-4f);
+    TestTrue(TEXT("Wetness override activates shelter"), Shelter.IsActive());
+    FSCSkyShelter::SetWetnessOverride({});
+    TestFalse(TEXT("clearing override restores dry inactivity"), Shelter.IsActive());
+    TestTrue(TEXT("clearing override re-zeroes MPC_SCWeather"), MpcAllZero(World));
+
+    // Leaving Outdoors (e.g. entering a hangar) keeps MPC_SCWeather zero even if override is set.
+    FSCSkyShelter::SetWetnessOverride(1.f);
+    Outdoors.Leave();
+    TestTrue(TEXT("leaving Outdoors zeroes MPC_SCWeather"), MpcAllZero(World));
+    FSCSkyShelter::SetWetnessOverride({});
 
     return true;
 }

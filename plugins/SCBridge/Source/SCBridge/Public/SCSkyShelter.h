@@ -85,11 +85,15 @@ public:
     /** Rate limit between any two captures (including right after a 2 s periodic refresh) while in-window geometry moves. */
     static constexpr double MinRecaptureIntervalSec = 0.25;
     static constexpr double MaxRefreshIntervalSec = 2.0;     // periodic refresh while wet for non-vehicle movers
+    static constexpr float MirrorPuddleRoughness = 0.015f;   // full glossy puddles at Epic/Cinematic reflection quality
+    static constexpr float DegradedPuddleRoughness = 0.42f;  // above Lumen's 0.40 reflection trace cutoff below top quality
 
     ~FSCSkyShelter() { Remove(); }
 
     /** Called by FSCSky::Apply on behalf of the active weather. Zeroes MPC_SCWeather and removes capture when inactive. */
     void Apply(UWorld& World, const FSCSkyState& State);
+    /** Updates live weather amounts (wetness, rain, time) without re-applying clouds/sun/rays. */
+    void UpdateWeather(UWorld& World, const FSCSkyWeatherState& Weather);
     /** Called every view tick while a sky is installed; NowSec < 0 reads World.GetTimeSeconds(). */
     void UpdateView(const FVector& ViewPosition, double NowSec = -1.0);
     /** Destroys capture actor, exterior glass proxies and debug overlay, and zeroes MPC_SCWeather. */
@@ -101,6 +105,7 @@ public:
     void RefreshDebugView();
 
     bool IsActive() const { return bCaptureActive; }
+    float GetEffectiveWetness() const;
     const FSCSkyShelterBasis& GetBasis() const { return Basis; }
     USceneCaptureComponent2D* GetCapture() const { return Capture.Get(); }
     UTextureRenderTarget2D* GetRenderTarget() const { return RenderTarget.Get(); }
@@ -108,6 +113,11 @@ public:
     int32 GetCaptureCount() const { return CaptureCount; }
     int32 GetGlassProxyCount() const { return GlassProxies.Num(); }
 
+    /** Puddle roughness floor for the given sg.ReflectionQuality (0..4) and weather low flag; degrades below Epic (@3). */
+    static float ComputePuddleRoughnessFloor(int32 ReflectionQuality, bool bLow);
+    /** Session wetness override (sc.Weather.Wetness); unset restores normal weather wetting/drying. */
+    static void SetWetnessOverride(TOptional<float> Value);
+    static TOptional<float> GetWetnessOverride();
     /** Resets all MPC_SCWeather scalars and vectors to zero for World. */
     static void ZeroParameters(UWorld* World);
     /** Hides all live shelter canopy proxies from another scene capture so they never appear outside RT_SC_SkyShelter. */

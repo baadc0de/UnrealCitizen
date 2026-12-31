@@ -20,6 +20,11 @@ public:
 
     /** The sun's height at noon, degrees above the horizon (the middle of the year at 35 degrees of latitude); it sets at 0. */
     static constexpr float NoonHeight = 55.f;
+    /** World-clock seconds for surfaces to wet from 0 to 1 in rain, and to dry from 1 to 0 in dry weather. */
+    static constexpr float WetDurationSec = 45.f;
+    static constexpr float DryDurationSec = 120.f;
+    /** Advances wetness over DeltaSec (scaled by world time dilation / slomo). */
+    static float AdvanceWetness(float Current, bool bRaining, double DeltaSec);
     /** The direction to the sun. Heading: degrees clockwise from the ship's nose. */
     static FVector ToSun(float Height, float Heading);
     static const TCHAR* WeatherId(ESCSkyWeather Weather);
@@ -33,9 +38,11 @@ public:
     void Leave();
     AActor* GetGround() const { return Ground.Get(); }
     const FSCSky& GetSky() const { return Sky; }
+    float GetWetness() const { return SkyState.Weather.Wetness; }
 
 private:
     FSCSky Sky;
     FSCSkyState SkyState;
     TWeakObjectPtr<AActor> Ground;
+    double LastWeatherTimeSec = -1.0;
 };

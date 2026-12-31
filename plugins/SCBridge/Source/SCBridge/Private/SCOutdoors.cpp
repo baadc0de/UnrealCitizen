@@ -39,6 +39,13 @@ FVector FSCOutdoors::ToSun(float Height, float Heading)
     return FRotator(Height, Heading, 0).Vector();
 }
 
+float FSCOutdoors::AdvanceWetness(float Current, bool bRaining, double DeltaSec)
+{
+    const float Dt = float(FMath::Max(0.0, DeltaSec));
+    const float Step = bRaining ? (Dt / WetDurationSec) : -(Dt / DryDurationSec);
+    return FMath::Clamp(Current + Step, 0.f, 1.f);
+}
+
 const TCHAR* FSCOutdoors::WeatherId(ESCSkyWeather Weather)
 {
     return Weathers[uint8(Weather)];
@@ -116,10 +123,18 @@ void FSCOutdoors::SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double>
     SkyState.Clouds.bLow = bLow;
     SkyState.Clouds.bDrift = !CloudTime.IsSet();
     SkyState.Clouds.WindKm = CloudTime.Get(0) * FVector2D(0.014, 0.005);
-    // Ask the sky for a shelter height picture only in wet/precipitating weathers; dry presets keep capture and MPC_SCWeather off.
+    // Preserve wetness across weather changes so switching out of Storm dries surfaces over time; dry entry stays at 0.
+    const bool bRaining = (Weather == ESCSkyWeather::Storm);
+    const float KeptWetness = SkyState.Weather.Wetness;
+    const float KeptTime = SkyState.Weather.WeatherTime;
     SkyState.Weather = {};
-    SkyState.Weather.bNeedsShelter = (Weather == ESCSkyWeather::Storm);
     SkyState.Weather.bLow = bLow;
+    SkyState.Weather.Wetness = KeptWetness;
+    SkyState.Weather.WeatherTime = KeptTime;
+    SkyState.Weather.RainIntensity = bRaining ? 1.f : 0.f;
+    SkyState.Weather.bNeedsShelter = bRaining || KeptWetness > 0.001f;
+    if (AActor* Actor = Ground.Get(); Actor && Actor->GetWorld() && LastWeatherTimeSec < 0.0)
+        LastWeatherTimeSec = Actor->GetWorld()->GetTimeSeconds();
     Sky.Apply(SkyState);
     if (AActor* Actor = Ground.Get())
         if (auto* Exposure = Actor->FindComponentByClass<UPostProcessComponent>())
@@ -128,6 +143,20 @@ void FSCOutdoors::SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double>
 
 void FSCOutdoors::UpdateView(const FVector& Position)
 {
+    if (AActor* Actor = Ground.Get(); Actor && Actor->GetWorld())
+    {
+        // Use World->GetTimeSeconds() so world time dilation (slomo) scales wetting, drying and ripple/runoff speed.
+        const double Now = Actor->GetWorld()->GetTimeSeconds();
+        const double Dt = LastWeatherTimeSec >= 0.0 ? FMath::Max(0.0, Now - LastWeatherTimeSec) : 0.0;
+        LastWeatherTimeSec = Now;
+        const bool bRaining = (SkyState.Clouds.Weather == ESCSkyWeather::Storm);
+        SkyState.Weather.RainIntensity = bRaining ? 1.f : 0.f;
+        SkyState.Weather.Wetness = AdvanceWetness(SkyState.Weather.Wetness, bRaining, Dt);
+        if (SkyState.Weather.Wetness > 0.001f || bRaining || FSCSkyShelter::GetWetnessOverride().Get(0.f) > 0.001f)
+            SkyState.Weather.WeatherTime += float(Dt);
+        SkyState.Weather.bNeedsShelter = bRaining || SkyState.Weather.Wetness > 0.001f;
+        Sky.UpdateWeather(SkyState.Weather);
+    }
     Sky.UpdateView(Position);
     const float Bias = WeatherExposureBias[uint8(SkyState.Clouds.Weather)];
     if (Bias == 0) return;
@@ -145,4 +174,5 @@ void FSCOutdoors::Leave()
     Ground.Reset();
     Sky.Remove();
     SkyState = {};
+    LastWeatherTimeSec = -1.0;
 }
