@@ -230,15 +230,18 @@ Flight tiles use per-primitive visibility so Nanite supplies that timestamp.
 ## Load test
 
 - **Scene:** copies of the core, every second one mirrored so that heights meet, until `plants` **blocking** plants stand
-  (bit 0, not 2): about 4 km square. One instanced component per copy, mesh and cover bit. In the 1,000,000-plant variant,
-  copies beyond the base's 300,000 carry only blocking plants and rocks, to fit the GPU Scene instance limit.
+  (bit 0, not 2): about 4 km square. One instanced component per copy, mesh, cover bit and draw part. The reader uses
+  the manifest's tile order to pick core instances from level-wide skinned components. Copies reuse the skinned mesh
+  and its shared wind provider. The no-wind variant holds the skinned meshes in their reference pose. In the
+  1,000,000-plant variant, copies beyond the base's 300,000 carry only blocking plants and rocks, to fit the GPU Scene limit.
 - **Flight:** 500 tiles of 128 m (64 quads), five wide, built while flying: in the game target after WP-U7, until then
   in the editor.
 - **Legs:** stand in the forest, 20 s; at its edge, 20 s; walk 5 m/s, 30 s; fly 300 m/s at 50 m, 43 s; look along the
   forest from 1,000 m, 20 s. 1920×1080 and 3840×2160, `t.MaxFPS 0`, first pass discarded.
-- **Base,** in brackets the variants, one change each: `r.Nanite.Foliage` 1 in both projects (0, plants PreserveArea);
-  plants Voxelize, `NumRays` 64, `bVoxelNDF`, no `bVoxelOpacity` (100,000; 1,000,000; not in ray tracing); fallback of
-  plants and `Organic` by relative error 1, not 100 %; cut leaves, `r.MegaLights.HardwareRayTracing.EvaluateMaterialMode`
+- **Base,** in brackets the variants, one change each: `r.Nanite.Foliage` 1 in both projects (0, foliage-off);
+  eligible plants Voxelize, `NumRays` 64, `bVoxelNDF`, no `bVoxelOpacity` (100,000; 1,000,000; not in ray tracing).
+  When neither foliage nor `r.Nanite.AllowVoxels` enables voxels, these plants use PreserveArea. Plant and `Organic`
+  fallbacks use relative error 1. Cut leaves use `r.MegaLights.HardwareRayTracing.EvaluateMaterialMode`
   0 (masked, 1); `WorldPositionOffsetDisableDistance` up to 100 m (50, 200, no wind). For voxel meshes, prep caps it
   before the first projected voxel transition at the shorter test resolution. Prep disables material offsets if it cannot read the voxel size.
   `r.RayTracing.Nanite.Mode` 0 (2); `r.RayTracing.Culling.Radius` 30000 (60000); `r.Nanite.Streaming.StreamingPoolSize`
@@ -252,7 +255,7 @@ Flight tiles use per-primitive visibility so Nanite supplies that timestamp.
   These meshes use triangle Nanite for the leaf material's rotation and lighting. Ground blades stay on their root bend.
   An unsafe atlas uses the original rig and materials.
   Skinned instances with the same mesh and drawing flags share a level-wide component to fit Nanite's transform buffer.
-  The kit carries the authored biome tag so prep can leave untagged stumps static while keeping their placement.
+  The kit's biome tags and litter flags keep stumps, fallen logs and litter static with material wind disabled.
   Each instance picks a track from its position along the wind and its own phase.
   `sc.PlantWind <m/s> [heading]` sets the shared wind and blends the saved strengths. Contact stays on the tile colliders.
   While a prepared plant actor is active, the shadow biases are at least 3.5 for Nanite LOD and −0.5 for directional VSM pages.
