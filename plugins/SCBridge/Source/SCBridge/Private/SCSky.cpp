@@ -173,10 +173,18 @@ void FSCSky::Apply(const FSCSkyState& State)
     }
     ApplyClouds(State);
     ApplyRays(State);
+    // The sky drives the shelter height capture on behalf of weather that needs sky openness (Outdoors storm/snow, or planet nodes).
+    if (UWorld* World = Installed.Get()) Shelter.Apply(*World, State);
+}
+
+void FSCSky::UpdateView(const FVector& Position)
+{
+    Shelter.UpdateView(Position);
 }
 
 void FSCSky::Remove()
 {
+    Shelter.Remove();
     RemoveRays(true);
     RemoveClouds();
     const UWorld* World = Installed.Get();

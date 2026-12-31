@@ -2136,8 +2136,10 @@ if not unreal.SystemLibrary.get_console_variable_bool_value("r.Substrate"):
 # Regenerate from scratch so the checked-in assets always equal this script's output. Packages that the
 # commandlet has not loaded are removed on disk first (editor-side deletion leaves them in this session).
 CONTENT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "plugins", "SCBridge", "Content", "Materials")
-# M_SC_LightFunction belongs to create_light_material.py (WP-U3) and is kept.
-KEEP = {"M_SC_LightFunction.uasset"}
+# M_SC_LightFunction belongs to create_light_material.py (WP-U3); cloud assets belong to SCSkyClouds.cpp;
+# MPC_SCWeather / RT_SC_SkyShelter / M_SC_ShelterDebug are kept or regenerated below (WP-Y6 PR 1).
+KEEP = {"M_SC_LightFunction.uasset", "M_SC_Cloud.uasset", "T_SC_CloudBroken.uasset", "T_SC_CloudDeck.uasset",
+        "T_SC_CloudNoise.uasset", "T_SC_CloudStorm.uasset"}
 SUFFIXES = ("", "_Masked", "_TwoSided", "_Masked_TwoSided")
 AGAIN = {f"{stem}{suffix}.uasset" for name in ONLY for stem in (name, "MI" + name[1:]) for suffix in SUFFIXES}
 if "M_SC_Ground" in ONLY:
@@ -2186,8 +2188,99 @@ def wind_collection():
     return mpc
 
 
+WEATHER_SCALARS = (
+    "ShelterActive", "ShelterInvWidth", "ShelterTopOffset", "ShelterSpan", "ShelterBias",
+    "Wetness", "RainIntensity", "SnowAmount", "SnowIntensity", "WeatherTime",
+)
+WEATHER_VECTORS = ("ShelterOriginHi", "ShelterOriginLo", "ShelterRight", "ShelterForward", "ShelterUp", "WeatherWind")
+SHELTER_DEBUG_HLSL = """float3 col = SceneColor.rgb;
+if (ShelterActive < 0.5 || SceneDepth.r > 200000.0) return col;
+float2 uv = float2(dot(RelPos, ShelterRight.xyz), dot(RelPos, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
+if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return col;
+float border = (uv.x < 0.004 || uv.x > 0.996 || uv.y < 0.004 || uv.y > 0.996) ? 1.0 : 0.0;
+float d = Texture2DSampleLevel(ShelterTex, ShelterTexSampler, uv, 0).r;
+float h = dot(RelPos, ShelterUp.xyz);
+float shelterH = ShelterTopOffset - d;
+float sheltered = (d > 0.0 && h < shelterH - ShelterBias) ? 1.0 : 0.0;
+float3 tint = sheltered > 0.5 ? float3(0.95, 0.22, 0.12) : float3(0.12, 0.72, 0.92);
+float alpha = sheltered > 0.5 ? 0.52 : 0.16;
+float3 outCol = lerp(col, tint, alpha);
+return lerp(outCol, float3(1.0, 0.92, 0.25), border * 0.85);"""
+
+
+def weather_collection():
+    """MPC_SCWeather: shelter height-map frame and weather amounts (FSCSkyShelter sets them at run time, WP-Y6)."""
+    if ONLY and eal.does_asset_exist(ROOT + "/MPC_SCWeather"):
+        return unreal.load_asset(ROOT + "/MPC_SCWeather")
+    mpc = tools.create_asset("MPC_SCWeather", ROOT, unreal.MaterialParameterCollection, unreal.MaterialParameterCollectionFactoryNew())
+    scalars = []
+    for name in WEATHER_SCALARS:
+        p = unreal.CollectionScalarParameter()
+        p.set_editor_property("parameter_name", name)
+        p.set_editor_property("default_value", 0.0)
+        scalars.append(p)
+    vectors = []
+    for name in WEATHER_VECTORS:
+        p = unreal.CollectionVectorParameter()
+        p.set_editor_property("parameter_name", name)
+        p.set_editor_property("default_value", unreal.LinearColor(0.0, 0.0, 0.0, 0.0))
+        vectors.append(p)
+    mpc.set_editor_property("scalar_parameters", scalars)
+    mpc.set_editor_property("vector_parameters", vectors)
+    eal.save_loaded_asset(mpc)
+    unreal.log(f"SC_MATERIAL {mpc.get_path_name()} collection")
+    return mpc
+
+
+def shelter_render_target():
+    """RT_SC_SkyShelter: 512x512 R32f orthographic SceneDepth target written by FSCSkyShelter (WP-Y6)."""
+    if ONLY and eal.does_asset_exist(ROOT + "/RT_SC_SkyShelter"):
+        return unreal.load_asset(ROOT + "/RT_SC_SkyShelter")
+    rt = tools.create_asset("RT_SC_SkyShelter", ROOT, unreal.TextureRenderTarget2D, unreal.TextureRenderTargetFactoryNew())
+    rt.set_editor_property("render_target_format", unreal.TextureRenderTargetFormat.RTF_R32F)
+    rt.set_editor_property("size_x", 512)
+    rt.set_editor_property("size_y", 512)
+    rt.set_editor_property("clear_color", unreal.LinearColor(100000.0, 0.0, 0.0, 0.0))
+    rt.set_editor_property("auto_generate_mips", False)
+    rt.set_editor_property("srgb", False)
+    rt.set_editor_property("filter", unreal.TextureFilter.TF_NEAREST)
+    rt.set_editor_property("address_x", unreal.TextureAddress.TA_CLAMP)
+    rt.set_editor_property("address_y", unreal.TextureAddress.TA_CLAMP)
+    eal.save_loaded_asset(rt)
+    unreal.log(f"SC_MATERIAL {rt.get_path_name()} render_target")
+    return rt
+
+
+def shelter_debug_master():
+    """M_SC_ShelterDebug: post-process overlay for sc.Weather.ShelterView (WP-Y6 PR 1)."""
+    g = Graph("M_SC_ShelterDebug", unreal.BlendMode.BLEND_OPAQUE)
+    g.m.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
+    g.m.set_editor_property("blendable_location", unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_TONEMAPPING)
+    scene_color = (g.node(unreal.MaterialExpressionSceneTexture, scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0), "Color")
+    scene_depth = (g.node(unreal.MaterialExpressionSceneTexture, scene_texture_id=unreal.SceneTextureId.PPI_SCENE_DEPTH), "Color")
+    world_pos = (g.node(unreal.MaterialExpressionWorldPosition), "")
+    origin_hi = g.op(unreal.MaterialExpressionComponentMask, g.collection("ShelterOriginHi", vector=True, of=Graph.weather_collection),
+                     names=("",), r=True, g=True, b=True, a=False)
+    origin_lo = g.op(unreal.MaterialExpressionComponentMask, g.collection("ShelterOriginLo", vector=True, of=Graph.weather_collection),
+                     names=("",), r=True, g=True, b=True, a=False)
+    rel_pos = g.sub(g.sub(world_pos, origin_hi), origin_lo)
+    tex = (g.node(unreal.MaterialExpressionTextureObject, texture=Graph.shelter_rt, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), "")
+    pins = dict(SceneColor=scene_color, SceneDepth=scene_depth, RelPos=rel_pos, ShelterTex=tex)
+    for name in ("ShelterActive", "ShelterInvWidth", "ShelterTopOffset", "ShelterBias"):
+        pins[name] = g.collection(name, of=Graph.weather_collection)
+    for name in ("ShelterRight", "ShelterForward", "ShelterUp"):
+        pins[name] = g.collection(name, vector=True, of=Graph.weather_collection)
+    colour = g.custom(SHELTER_DEBUG_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, **pins)
+    out = g.node(unreal.MaterialExpressionSubstratePostProcess)
+    g.link(*colour, out, "Color")
+    g.out(out, "", MP.MP_FRONT_MATERIAL)
+    return g.save()
+
+
 Graph.dirt_collection = dirt_collection()
 Graph.wind_collection = wind_collection()
+Graph.weather_collection = weather_collection()
+Graph.shelter_rt = shelter_render_target()
 Graph.white = default_texture("T_SC_White", (255, 255, 255, 255), True, unreal.TextureCompressionSettings.TC_DEFAULT)
 Graph.white_linear = default_texture("T_SC_WhiteLinear", (255, 255, 255, 255), False, unreal.TextureCompressionSettings.TC_MASKS)
 Graph.black_linear = default_texture("T_SC_BlackLinear", (0, 0, 0, 255), False, unreal.TextureCompressionSettings.TC_MASKS)
@@ -2221,6 +2314,7 @@ MASTERS = {
     "M_SC_Organic_Wind": lambda n: variants(organic_master(n, True), SIDED),
     "M_SC_Ground": lambda n: variants(ground_master(), SIDED),
     "M_SC_Outdoors": lambda n: outdoors_master(),
+    "M_SC_ShelterDebug": lambda n: shelter_debug_master(),
 }
 if ONLY - set(MASTERS):
     raise RuntimeError(f"no such master: {sorted(ONLY - set(MASTERS))}; known: {sorted(MASTERS)}")

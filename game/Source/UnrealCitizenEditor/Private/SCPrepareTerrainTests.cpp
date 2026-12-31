@@ -16,6 +16,7 @@
 #include "AssetCompilingManager.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
+#include "SCSkyShelter.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "ContentStreaming.h"
@@ -253,6 +254,7 @@ bool FSCTerrainViewTest::RunTest(const FString&)
         Capture->PostProcessSettings.AutoExposureApplyPhysicalCameraExposure = false;
         Capture->PostProcessSettings.bOverride_AutoExposureBias = true;
         Capture->PostProcessSettings.AutoExposureBias = 0.0f;
+        FSCSkyShelter::ExcludeProxies(Capture);
         for (int32 Pass = 0; Pass < 4; ++Pass)
         {
             Capture->CaptureScene();
