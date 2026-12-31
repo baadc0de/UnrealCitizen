@@ -897,10 +897,10 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
             if (Drawn.Contains(N)) continue;
             if (IsNodeInActiveSwap(N)) continue;
 
-            // Root entry
+            // Root: enters alone, or replaces everything below it once no swap below it is under way
             if (N.Level == Body.CoarsestLevel)
             {
-                SwappableBuilt.Add(N);
+                if (!HasActiveSwapInSubtree(N)) SwappableBuilt.Add(N);
                 continue;
             }
             // Direct child of a drawn parent (strictly 1-level refine step)

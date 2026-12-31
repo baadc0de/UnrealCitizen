@@ -797,6 +797,37 @@ bool FSCPlanetFactoryInstallBudgetRefusalTest::RunTest(const FString&)
         Factory.Shutdown();
     }
 
+    // Part A6: the camera pulls far back while a tile is being split and its children wait for the renderer. The root
+    // must not replace the tiles below it until that split is done, or it would stand together with the new children.
+    {
+        FStandInPlanetBuilder Builder;
+        Builder.bSupportsNanite = false;
+        Builder.PlainBuildDurationS = 0.005;
+        Builder.ProxyDelayFrames = 10;
+        FSCPlanetFactoryConfig Cfg;
+        Cfg.PlainWorkers = 16;
+        Cfg.ColdStartPlainWorkers = 16;
+        const FSCPlanetBody Body = SmallFactoryBody(/*LeafLevel*/ 2, 10000.0);
+        FSCPlanetFactory Factory(Body, Builder, Cfg);
+        auto StepAt = [&](double HeightM) {
+            Builder.AdvanceFrame(0.016);
+            Factory.Step(FVector(Body.RadiusM + HeightM, 0.0, 0.0), FVector::ZeroVector, Builder.NowS, 0.016);
+        };
+        auto SplitUnderWay = [&Builder] {
+            for (const TPair<uint64, FStandInPlanetBuilder::FCompState>& Pair : Builder.Components)
+                if (Pair.Value.Node.Level == 2 && !Pair.Value.bHasProxy) return true;
+            return false;
+        };
+        for (int32 K = 0; K < 200 && !SplitUnderWay(); ++K) StepAt(2000.0);
+        TestTrue(TEXT("a split waits for the renderer"), SplitUnderWay());
+        for (int32 K = 0; K < 200; ++K) StepAt(60000.0);
+        TestTrue(TEXT("the pull-back settles on what is wanted"), Factory.IsSettled());
+        TArray<FSCPlanetDrawnTile> Tiles;
+        Factory.GetDrawnTiles(Tiles);
+        for (const FSCPlanetDrawnTile& T : Tiles) TestEqual(TEXT("only roots are left"), int32(T.Node.Level), 0);
+        Factory.Shutdown();
+    }
+
     // Part B: page-budget refusal keeps the parent drawn, does NOT retry on the next frame, and retries after 1 s.
     {
         FStandInPlanetBuilder Builder;
