@@ -1,8 +1,16 @@
 //! Ground layers and climate colours shared by tiles and the orbit maps.
 
 use super::{Planet, PostAddr, TILE_SIDE, Tile, climate, lattice};
-use crate::{r#gen::v1::parallel, noise::Noise};
+use crate::{
+    BakeError, Progress,
+    r#gen::v1::parallel_try,
+    noise::Noise,
+    progress::{NoProgress, check, tick},
+};
 use std::sync::LazyLock;
+
+/// Version of the surface paint rule (`WP-W9` §5.1, stored orbit maps' key). Moves whenever painted records move.
+pub const PAINT_VERSION: u32 = 1;
 
 const SHORE_MM: i64 = 6_000;
 const BANK_MM: i64 = 65_000;
@@ -140,6 +148,11 @@ impl Painter {
         }
     }
 
+    /// Bit representation of the star's incidence parameters, used to key cached orbit maps.
+    pub(crate) fn sun_bits(&self) -> [u64; 2] {
+        self.sun.map(|v| if v == 0.0 { 0 } else { v.to_bits() })
+    }
+
     /// Fine albedo variation for the example, faded out as the pixel grows.
     pub fn preview_colour(
         &self,
@@ -215,6 +228,15 @@ pub struct PaintMap {
     pub texels: Vec<PaintTexel>,
 }
 
+/// Number of progress steps reported by [`Planet::map_with_progress`] for one face at `level`.
+pub fn map_steps(level: u8) -> u32 {
+    map_slices(level) as u32
+}
+
+fn map_slices(level: u8) -> usize {
+    (1usize << level).min(16)
+}
+
 impl Planet {
     /// Paint the mesh and neighbour posts of a tile. The four unused corners stay empty.
     pub fn paint_tile(&self, tile: &Tile, painter: &Painter) -> Option<Vec<SurfaceRecord>> {
@@ -257,37 +279,63 @@ impl Planet {
 
     /// Paint four quarter-texel points per cell of an equiangular cube face.
     pub fn map(&self, face: u8, level: u8, painter: &Painter, threads: usize) -> Option<PaintMap> {
+        self.map_with_progress(face, level, painter, threads, &NoProgress)
+            .ok()
+    }
+
+    /// Like [`Planet::map`], reporting progress and stopping within a slice when cancelled.
+    pub fn map_with_progress(
+        &self,
+        face: u8,
+        level: u8,
+        painter: &Painter,
+        threads: usize,
+        progress: &dyn Progress,
+    ) -> Result<PaintMap, BakeError> {
         if face >= 6 || level > 11 || level + 2 > self.k || threads == 0 {
-            return None;
+            return Err(BakeError::Invalid(
+                "orbit map needs face < 6, level <= 11, level + 2 <= k, and threads > 0".into(),
+            ));
         }
-        let side = 1 << level;
+        check(progress)?;
+        let side = 1usize << level;
+        let slices = map_slices(level);
         let arc = self.slope_arc();
-        let texels = parallel(
-            side,
-            threads,
-            || (),
-            |(), j| {
-                (0..side)
-                    .map(|i| {
-                        let samples = [(1, 1), (3, 1), (1, 3), (3, 3)].map(|(x, y)| {
-                            let at = PostAddr::new(
-                                self.body.id,
-                                face,
-                                level + 2,
-                                4 * i as u32 + x,
-                                4 * j as u32 + y,
-                            );
-                            self.paint_at(at, painter, arc)
-                        });
-                        average(samples)
-                    })
-                    .collect::<Vec<_>>()
-            },
-        )
-        .into_iter()
-        .flatten()
-        .collect();
-        Some(PaintMap { side, texels })
+        let mut texels = Vec::with_capacity(side * side);
+        for chunk in 0..slices {
+            let start = chunk * side / slices;
+            let end = (chunk + 1) * side / slices;
+            let rows = parallel_try(
+                end - start,
+                threads,
+                &|| progress.cancelled(),
+                || (),
+                |(), offset| {
+                    let j = start + offset;
+                    (0..side)
+                        .map(|i| {
+                            let samples = [(1, 1), (3, 1), (1, 3), (3, 3)].map(|(x, y)| {
+                                let at = PostAddr::new(
+                                    self.body.id,
+                                    face,
+                                    level + 2,
+                                    4 * i as u32 + x,
+                                    4 * j as u32 + y,
+                                );
+                                self.paint_at(at, painter, arc)
+                            });
+                            average(samples)
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .ok_or(BakeError::Cancelled)?;
+            for row in rows {
+                texels.extend(row);
+            }
+            tick(progress, 1)?;
+        }
+        Ok(PaintMap { side, texels })
     }
 }
 

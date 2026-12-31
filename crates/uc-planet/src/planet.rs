@@ -1,7 +1,13 @@
 //! Body dimensions, post evaluation and the cross-platform witness.
 use std::sync::Arc;
 
-use crate::{Node, PatchFrame, Pieces, PostAddr, climate, r#gen::v1::Ground, hash::mix, lattice};
+use crate::{
+    BakeError, Node, PatchFrame, Pieces, PostAddr, Progress, climate,
+    r#gen::v1::{CachedGround, Ground},
+    hash::mix,
+    lattice,
+    progress::NoProgress,
+};
 
 #[path = "paint.rs"]
 pub mod paint;
@@ -72,31 +78,95 @@ pub struct Planet {
 }
 
 impl Planet {
-    /// Make the maps for all six faces and fit the pieces to them.
-    pub fn new(seed: u64, body: Body, pieces: Arc<Pieces>, threads: usize) -> Result<Self, String> {
-        if !(100_000..=1_300_000).contains(&body.radius_m) || body.relief_q16 > FULL_RELIEF_Q16 {
-            return Err(
-                "planet needs radius_m in 100000..=1300000 and relief_q16 at most 65536".into(),
-            );
-        }
-        if threads == 0 {
-            return Err("planet needs at least one thread".into());
-        }
-        Ok(Self::build(seed, body, pieces, threads))
+    /// Lattice level `k` for a body of radius `radius_m` metres.
+    pub fn lattice_level(radius_m: u32) -> u8 {
+        lattice_level(radius_m)
     }
 
-    fn build(seed: u64, body: Body, pieces: Arc<Pieces>, threads: usize) -> Self {
+    /// Total weighted progress units reported while baking a body of radius `radius_m`.
+    pub fn bake_steps(radius_m: u32) -> u32 {
+        Ground::bake_steps(lattice_level(radius_m))
+    }
+
+    /// Make the maps for all six faces and fit the pieces to them.
+    pub fn new(seed: u64, body: Body, pieces: Arc<Pieces>, threads: usize) -> Result<Self, String> {
+        match Self::new_with_progress(seed, body, pieces, threads, &NoProgress) {
+            Ok(planet) => Ok(planet),
+            Err(BakeError::Invalid(msg)) => Err(msg),
+            Err(BakeError::Cancelled) => unreachable!("NoProgress never cancels"),
+        }
+    }
+
+    /// Like [`Planet::new`], reporting progress and stopping within a step when cancelled.
+    pub fn new_with_progress(
+        seed: u64,
+        body: Body,
+        pieces: Arc<Pieces>,
+        threads: usize,
+        progress: &dyn Progress,
+    ) -> Result<Self, BakeError> {
+        if !(100_000..=1_300_000).contains(&body.radius_m) || body.relief_q16 > FULL_RELIEF_Q16 {
+            return Err(BakeError::Invalid(
+                "planet needs radius_m in 100000..=1300000 and relief_q16 at most 65536".into(),
+            ));
+        }
+        if threads == 0 {
+            return Err(BakeError::Invalid("planet needs at least one thread".into()));
+        }
+        Self::build(seed, body, pieces, threads, progress)
+    }
+
+    fn build(
+        seed: u64,
+        body: Body,
+        pieces: Arc<Pieces>,
+        threads: usize,
+        progress: &dyn Progress,
+    ) -> Result<Self, BakeError> {
         let k = lattice_level(body.radius_m);
-        Self {
+        Ok(Self {
             seed,
             body,
             k,
-            ground: Ground::build(seed, body, k, pieces, threads),
-        }
+            ground: Ground::build_with_progress(seed, body, k, pieces, threads, progress)?,
+        })
+    }
+
+    pub(crate) fn from_cached(
+        seed: u64,
+        body: Body,
+        k: u8,
+        pieces: Arc<Pieces>,
+        cached: CachedGround,
+        threads: usize,
+        progress: &dyn Progress,
+    ) -> Result<Self, BakeError> {
+        Ok(Self {
+            seed,
+            body,
+            k,
+            ground: Ground::from_cached(seed, body, k, pieces, cached, threads, progress)?,
+        })
+    }
+
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    pub fn body(&self) -> Body {
+        self.body
     }
 
     pub fn k(&self) -> u8 {
         self.k
+    }
+
+    pub(crate) fn pieces(&self) -> &Arc<Pieces> {
+        self.ground.pieces()
+    }
+
+    pub(crate) fn ground(&self) -> &Ground {
+        &self.ground
     }
 
     /// Digest of the height, strength and river texels, their ghosts, and the rain grid.
@@ -262,7 +332,21 @@ impl Planet {
     /// production bounds — the 10 km corpus body, or another small one a test names (a second, to cancel between
     /// bodies through the C interface).
     pub fn corpus_body(seed: u64, body: Body, threads: usize) -> Self {
-        Self::build(seed, body, Arc::new(Pieces::sample()), threads)
+        Self::corpus_body_with_progress(seed, body, threads, &NoProgress)
+            .expect("uncancellable corpus body")
+    }
+
+    /// Like [`Planet::corpus_body`], reporting progress and stopping within a step when cancelled.
+    pub fn corpus_body_with_progress(
+        seed: u64,
+        body: Body,
+        threads: usize,
+        progress: &dyn Progress,
+    ) -> Result<Self, BakeError> {
+        if threads == 0 {
+            return Err(BakeError::Invalid("planet needs at least one thread".into()));
+        }
+        Self::build(seed, body, Arc::new(Pieces::sample()), threads, progress)
     }
 
     fn corpus(seed: u64) -> Self {

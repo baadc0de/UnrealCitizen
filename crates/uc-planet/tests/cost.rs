@@ -143,7 +143,11 @@ fn planet_paint_cost() {
         eprintln!("UCPLANET_PAINT skipped: canonical piece library is absent");
         return;
     };
-    let planet = Planet::new(SEED, BODY, pieces, 8).expect("build the big body");
+    let step_timer = StepTimer::new();
+    let planet = Planet::new_with_progress(SEED, BODY, pieces.clone(), 8, &step_timer)
+        .expect("build the big body");
+    let (steps, longest_ms) = step_timer.summary();
+    println!("UCPLANET_BAKE_STEP_COST steps={steps} longest_step_ms={longest_ms:.1}");
     let painter = Painter::new(0.18);
     let detail = planet.k();
     let level = detail - 6;
@@ -170,16 +174,64 @@ fn planet_paint_cost() {
         "UCPLANET_PAINT_COST detail={detail} tiles={TILES} tile_ms={tile_ms:.3} tile_p99_ms={tile_p99_ms:.3} paint_ms={paint_ms:.3} paint_p99_ms={paint_p99_ms:.3}"
     );
     let start = Instant::now();
-    let map = black_box(
+    let orbit: [uc_planet::paint::PaintMap; 6] = std::array::from_fn(|face| {
         planet
-            .map(0, 10, &painter, 8)
-            .expect("orbit map on the big body"),
-    );
+            .map(face as u8, 10, &painter, 8)
+            .expect("orbit map on the big body")
+    });
     println!(
         "UCPLANET_ORBIT_MAP_COST texels={} threads=8 face_s={:.3}",
-        map.texels.len(),
-        start.elapsed().as_secs_f64()
+        orbit[0].texels.len(),
+        start.elapsed().as_secs_f64() / 6.0
     );
+    let dir = std::env::temp_dir().join(format!("uc-planet-cost-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let refs: [&uc_planet::paint::PaintMap; 6] = std::array::from_fn(|f| &orbit[f]);
+    let progress = uc_planet::BakeProgress::new(0);
+    let start = Instant::now();
+    uc_planet::cache::save(&dir, &planet, &refs, 10, &painter, &progress).expect("save cache");
+    let save_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let bytes = std::fs::metadata(uc_planet::cache::file_path(&dir, BODY.id))
+        .expect("cache metadata")
+        .len();
+    let start = Instant::now();
+    let (loaded, loaded_orbit) =
+        uc_planet::cache::load(&dir, SEED, BODY, pieces, 10, &painter, 8, &progress)
+            .expect("load cache");
+    let load_ms = start.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(loaded.map_digest(), planet.map_digest());
+    assert_eq!(loaded_orbit[0].texels[0], orbit[0].texels[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("UCPLANET_CACHE_COST bytes={bytes} save_ms={save_ms:.1} load_ms={load_ms:.1}");
+}
+
+struct StepTimer {
+    state: std::sync::Mutex<(Instant, usize, f64)>,
+}
+
+impl StepTimer {
+    fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new((Instant::now(), 0, 0.0)),
+        }
+    }
+
+    fn summary(&self) -> (usize, f64) {
+        let g = self.state.lock().unwrap();
+        (g.1, g.2)
+    }
+}
+
+impl uc_planet::Progress for StepTimer {
+    fn step(&self, _weight: u32) -> bool {
+        let now = Instant::now();
+        let mut g = self.state.lock().unwrap();
+        let ms = now.duration_since(g.0).as_secs_f64() * 1000.0;
+        g.0 = now;
+        g.1 += 1;
+        g.2 = g.2.max(ms);
+        true
+    }
 }
 
 fn cost_pieces(named: Option<&Path>, default: &Path) -> Result<Option<Arc<Pieces>>, String> {
