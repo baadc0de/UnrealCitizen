@@ -161,9 +161,9 @@ deduplicated in cache to **~550–650 MB** for the first 3 biomes and **~0.9–1
 | **6. Planet scatter & WP-W11 handoff** | Move scatter into `uc-planet::scatter(node, classes)`, compile whole-body kit pack (<1.5 MB), snap `bSpawnOceanSurface` to `Ground::water()`, freeze 32-byte instance contract for WP-W11 | Deterministic blocker cut (≥20 mm stem / rock), cell independence, kit-pack digest match, tile-density report for WP-W11 | Rust unit tests for blocker cut, water-surface height, cell independence, and whole-body pack round-trip |
 
 **Questions for the owner (at most 3):**
-1. **Desert cacti (and boreal conifers) outside `nyx1`?** `nyx1` has yucca, agave and scrub, not cacti, and broadleaf trees only, while
-   sibling LIVE 5.0 records exist in the archive. **Recommendation:** stay strictly on `nyx1` for PRs 1–5 (one body drives everything,
-   zero manual asset list), and add a sibling-library merge for cacti only if desert shots look too sparse.
+1. **Desert cacti from outside `nyx1`?** The body's own list has yucca, agave and scrub, but no cacti, and broadleaf trees only; the archive holds cactus records that other bodies use.
+   The owner's description of the biomes names cactus-heavy deserts. **Recommendation:** yes, right after pull request 2: first see whether the two species that could not be identified are the cacti,
+   then take the species of the archive's shared plant records whose climate limits fit arid ground, by a rule and not by a list of names. Conifers wait for a cold place that looks wrong without them.
 2. **Distinct pale limestone texture set?** All 4 `nyx1` geologies share one rock texture set; the archive also holds an unused limestone
    rock set (+23 MiB @1K, +93 MiB @2K). **Recommendation:** tint `nyx1`'s rock set pale on limestone first (stays at 21 slices); add the
    second set only if alpine cliffs look too close to granite.
