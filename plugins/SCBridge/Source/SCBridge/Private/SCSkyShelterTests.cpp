@@ -13,6 +13,7 @@
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
@@ -105,6 +106,10 @@ bool FSCWeatherShelterTest::RunTest(const FString&)
     TestNotNull(TEXT("MPC_SCWeather asset exists"), Mpc);
     TestNotNull(TEXT("RT_SC_SkyShelter asset exists"), RT);
     TestNotNull(TEXT("M_SC_ShelterDebug asset exists"), DebugMat);
+    if (RT)
+    {
+        TestEqual(TEXT("RT_SC_SkyShelter uses R32f format"), int32(RT->GetFormat()), int32(PF_R32_FLOAT));
+    }
 
     // Ensure console debug view starts off and is restored on exit.
     IConsoleVariable* DebugVar = IConsoleManager::Get().FindConsoleVariable(TEXT("sc.Weather.ShelterView"));
@@ -145,7 +150,11 @@ bool FSCWeatherShelterTest::RunTest(const FString&)
     UStaticMeshComponent* Ramp = AddBox(Ship, ShipRoot, FVector(-750, 0, 220), FVector(300, 360, 25)); // Closed ramp overhead
     UStaticMeshComponent* Canopy = AddBox(Ship, ShipRoot, FVector(450, 0, 300), FVector(300, 300, 15), GlassMat, /*bExterior=*/true);
     AddBox(Ship, ShipRoot, FVector(450, 0, 20), FVector(300, 300, 20));        // Cockpit floor
-    AddBox(Ship, ShipRoot, FVector(-100, 0, 150), FVector(100, 100, 10), GlassMat, /*bExterior=*/false); // Interior glass
+    AddBox(Ship, ShipRoot, FVector(-100, 0, 150), FVector(100, 100, 10), GlassMat, /*bExterior=*/false); // Interior non-canopy glass
+    // Authored canopy glass (SpecularColor.R == 0) assigned to room channel 1 by FSCLightAreas still gets a proxy.
+    UMaterialInstanceDynamic* CanopyMid = UMaterialInstanceDynamic::Create(GlassMat, Ship);
+    CanopyMid->SetVectorParameterValue(TEXT("SpecularColor"), FLinearColor(0.f, 0.f, 0.f, 1.f));
+    AddBox(Ship, ShipRoot, FVector(650, 0, 290), FVector(120, 200, 10), CanopyMid, /*bExterior=*/false);
 
     // Register a closed room volume covering an interior cabin at X in [+100..+300], Y in [-100..+100], Z in [0..260]
     // (CryEngine metres: (x,y,z) -> (-z,x,y)*100; let's use simple identity container: UE(-z,x,y)*100 => Cry(y,-z?,x) -- verify via FSCLightArea::Contains).
@@ -192,12 +201,13 @@ bool FSCWeatherShelterTest::RunTest(const FString&)
                   Shelter.GetCapture()->bRenderInMainRenderer);
         TestEqual(TEXT("uses orthographic projection"), int32(Shelter.GetCapture()->ProjectionType),
                   int32(ECameraProjectionMode::Orthographic));
-        TestEqual(TEXT("uses DeviceDepth source"), int32(Shelter.GetCapture()->CaptureSource),
-                  int32(ESceneCaptureSource::SCS_DeviceDepth));
+        TestEqual(TEXT("uses SceneDepth source (linear cm)"), int32(Shelter.GetCapture()->CaptureSource),
+                  int32(ESceneCaptureSource::SCS_SceneDepth));
         TestFalse(TEXT("never captures every frame by default"), Shelter.GetCapture()->bCaptureEveryFrame);
         TestTrue(TEXT("targets RT_SC_SkyShelter"), Shelter.GetCapture()->TextureTarget == RT);
     }
-    TestEqual(TEXT("only the 1 exterior M_SC_Glass canopy gets a capture-only proxy"), Shelter.GetGlassProxyCount(), 1);
+    TestEqual(TEXT("exterior + channel-1 canopy M_SC_Glass get capture-only proxies (interior non-canopy excluded)"),
+              Shelter.GetGlassProxyCount(), 2);
     TestEqual(TEXT("initial activation captures once"), Shelter.GetCaptureCount(), 1);
     TestNearlyEqual(TEXT("MPC ShelterActive is 1"), MpcScalar(World, TEXT("ShelterActive")), 1.f, 1e-4f);
     TestNearlyEqual(TEXT("MPC ShelterInvWidth matches 80 m"), MpcScalar(World, TEXT("ShelterInvWidth")),

@@ -2232,8 +2232,8 @@ if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return col;
 float border = (uv.x < 0.004 || uv.x > 0.996 || uv.y < 0.004 || uv.y > 0.996) ? 1.0 : 0.0;
 float d = Texture2DSampleLevel(ShelterTex, ShelterTexSampler, uv, 0).r;
 float h = dot(rel, ShelterUp.xyz);
-float shelterH = (ShelterTopOffset - ShelterSpan) + d * ShelterSpan;
-float sheltered = (h < shelterH - ShelterBias) ? 1.0 : 0.0;
+float shelterH = ShelterTopOffset - d;
+float sheltered = (d > 0.0 && h < shelterH - ShelterBias) ? 1.0 : 0.0;
 float3 tint = sheltered > 0.5 ? float3(0.95, 0.22, 0.12) : float3(0.12, 0.72, 0.92);
 float alpha = sheltered > 0.5 ? 0.52 : 0.16;
 float3 outCol = lerp(col, tint, alpha);
@@ -2265,14 +2265,14 @@ def weather_collection():
 
 
 def shelter_render_target():
-    """RT_SC_SkyShelter: 512x512 R32f orthographic DeviceDepth target written by FSCSkyShelter (WP-Y6)."""
+    """RT_SC_SkyShelter: 512x512 R32f orthographic SceneDepth target written by FSCSkyShelter (WP-Y6)."""
     if ONLY and eal.does_asset_exist(ROOT + "/RT_SC_SkyShelter"):
         return unreal.load_asset(ROOT + "/RT_SC_SkyShelter")
     rt = tools.create_asset("RT_SC_SkyShelter", ROOT, unreal.TextureRenderTarget2D, unreal.TextureRenderTargetFactoryNew())
     rt.set_editor_property("render_target_format", unreal.TextureRenderTargetFormat.RTF_R32F)
     rt.set_editor_property("size_x", 512)
     rt.set_editor_property("size_y", 512)
-    rt.set_editor_property("clear_color", unreal.LinearColor(0.0, 0.0, 0.0, 0.0))
+    rt.set_editor_property("clear_color", unreal.LinearColor(12000.0, 0.0, 0.0, 0.0))
     rt.set_editor_property("auto_generate_mips", False)
     rt.set_editor_property("srgb", False)
     rt.set_editor_property("filter", unreal.TextureFilter.TF_NEAREST)

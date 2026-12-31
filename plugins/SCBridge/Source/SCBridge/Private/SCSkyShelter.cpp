@@ -1,8 +1,11 @@
 // FSCSkyShelter: snapped top-down orthographic sky-openness height capture, exterior M_SC_Glass capture-only
 // depth proxies, MPC_SCWeather parameter push and the sc.Weather.ShelterView debug overlay (WP-Y6 PR 1).
 #include "SCSkyShelter.h"
+#include "SCLook.h"
+#include "SCMaterialBuilder.h"
 #include "SCSky.h"
 #include "SCVehicle.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PostProcessComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
@@ -19,6 +22,7 @@
 #include "Math/RotationMatrix.h"
 #include "ShowFlags/LightingShowFlags.h"
 #include "ShowFlags/PostProcessShowFlags.h"
+#include "ShowFlags/PrimitiveShowFlags.h"
 
 #if WITH_EDITOR
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -87,15 +91,17 @@ bool IsExteriorGlassComponent(const UStaticMeshComponent* Comp)
 {
     if (!Comp || !Comp->IsRegistered() || !Comp->IsVisible() || !Comp->GetStaticMesh()) return false;
     if (Comp->bVisibleInSceneCaptureOnly) return false; // skip our own proxies
-    const FLightingChannels& C = Comp->LightingChannels;
-    if (!(C.bChannel0 && !C.bChannel1 && !C.bChannel2)) return false;
     if (Comp->Bounds.SphereRadius < FSCSkyShelter::MinCanopyRadiusCm) return false;
+    const FLightingChannels& C = Comp->LightingChannels;
+    const bool bExterior = C.bChannel0 && !C.bChannel1 && !C.bChannel2;
     const int32 NumMats = Comp->GetNumMaterials();
     for (int32 M = 0; M < NumMats; ++M)
     {
         const UMaterialInterface* MI = Comp->GetMaterial(M);
-        const UMaterial* Base = MI ? MI->GetMaterial() : nullptr;
-        if (Base && Base->GetName() == TEXT("M_SC_Glass")) return true;
+        if (!FSCMaterialBuilder::IsGlassMaster(MI)) continue;
+        // Exterior glass (channel 0) and authored canopy glass (SpecularColor.R == 0, which FSCLightAreas
+        // often assigns to the cockpit room channel) both keep rain off until opened.
+        if (bExterior || SCLook::SelectGlassProfile(MI, false) == SCLook::EGlassProfile::Canopy) return true;
     }
     return false;
 }
@@ -117,8 +123,8 @@ if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return col;
 float border = (uv.x < 0.004 || uv.x > 0.996 || uv.y < 0.004 || uv.y > 0.996) ? 1.0 : 0.0;
 float d = Texture2DSampleLevel(ShelterTex, ShelterTexSampler, uv, 0).r;
 float h = dot(rel, ShelterUp.xyz);
-float shelterH = (ShelterTopOffset - ShelterSpan) + d * ShelterSpan;
-float sheltered = (h < shelterH - ShelterBias) ? 1.0 : 0.0;
+float shelterH = ShelterTopOffset - d;
+float sheltered = (d > 0.0 && h < shelterH - ShelterBias) ? 1.0 : 0.0;
 float3 tint = sheltered > 0.5 ? float3(0.95, 0.22, 0.12) : float3(0.12, 0.72, 0.92);
 float alpha = sheltered > 0.5 ? 0.52 : 0.16;
 float3 outCol = lerp(col, tint, alpha);
@@ -180,19 +186,17 @@ void BakeWeatherAssets()
     Mpc->PostEditChange();
     if (!SavePluginAsset(Mpc)) return;
 
-    // 2. RT_SC_SkyShelter (512x512 R32f, nearest, clamped, non-sRGB)
+    // 2. RT_SC_SkyShelter (512x512 R32f, nearest, clamped, non-sRGB; linear SceneDepth in cm)
     UTextureRenderTarget2D* RT = FindOrCreatePluginAsset<UTextureRenderTarget2D>(TEXT("RT_SC_SkyShelter"));
     RT->PreEditChange(nullptr);
     RT->RenderTargetFormat = RTF_R32f;
-    RT->SizeX = FSCSkyShelter::Resolution;
-    RT->SizeY = FSCSkyShelter::Resolution;
-    RT->ClearColor = FLinearColor::Black;
+    RT->ClearColor = FLinearColor(FSCSkyShelter::DefaultSpanCm, 0.f, 0.f, 0.f);
     RT->bAutoGenerateMips = false;
     RT->SRGB = false;
     RT->Filter = TF_Nearest;
     RT->AddressX = TA_Clamp;
     RT->AddressY = TA_Clamp;
-    RT->InitAutoFormat(FSCSkyShelter::Resolution, FSCSkyShelter::Resolution);
+    RT->InitCustomFormat(FSCSkyShelter::Resolution, FSCSkyShelter::Resolution, PF_R32_FLOAT, true);
     RT->PostEditChange();
     if (!SavePluginAsset(RT)) return;
 
@@ -394,12 +398,13 @@ void FSCSkyShelter::EnsureCaptureActor(UWorld& World)
     {
         RT = NewObject<UTextureRenderTarget2D>(&World, NAME_None, RF_Transient);
         RT->RenderTargetFormat = RTF_R32f;
+        RT->ClearColor = FLinearColor(DefaultSpanCm, 0.f, 0.f, 0.f);
         RT->Filter = TF_Nearest;
         RT->AddressX = TA_Clamp;
         RT->AddressY = TA_Clamp;
         RT->bAutoGenerateMips = false;
         RT->SRGB = false;
-        RT->InitAutoFormat(Resolution, Resolution);
+        RT->InitCustomFormat(Resolution, Resolution, PF_R32_FLOAT, true);
         RT->UpdateResourceImmediate(true);
     }
     RenderTarget = RT;
@@ -415,7 +420,7 @@ void FSCSkyShelter::EnsureCaptureActor(UWorld& World)
     Actor->SetRootComponent(Root);
     Root->RegisterComponent();
 
-    // Standalone unlit orthographic DeviceDepth capture (bRenderInMainRenderer = false).
+    // Standalone unlit orthographic SceneDepth capture (bRenderInMainRenderer = false).
     // Running outside the main view's FDeferredShadingSceneRenderer avoids UE6's StochasticLighting
     // TileClassificationMarkGBuffer null dereference on CustomRenderPass re-capture across camera cuts.
     auto* Cap = NewObject<USceneCaptureComponent2D>(Actor, TEXT("ShelterCapture"), RF_Transient);
@@ -426,7 +431,7 @@ void FSCSkyShelter::EnsureCaptureActor(UWorld& World)
     Cap->bOverride_CustomNearClippingPlane = true;
     Cap->CustomNearClippingPlane = 0.f;
     Cap->MaxViewDistanceOverride = DefaultSpanCm;
-    Cap->CaptureSource = ESceneCaptureSource::SCS_DeviceDepth;
+    Cap->CaptureSource = ESceneCaptureSource::SCS_SceneDepth;
     Cap->bRenderInMainRenderer = false;
     Cap->bCaptureEveryFrame = false;
     Cap->bCaptureOnMovement = false;
@@ -436,13 +441,48 @@ void FSCSkyShelter::EnsureCaptureActor(UWorld& World)
     Cap->ProfilingEventName = TEXT("SCSkyShelter");
     Cap->RegisterComponent();
 
-    // OnRegister resets ShowFlags from archetype; strip all lighting and post-processing passes cleanly.
+    // OnRegister resets ShowFlags from archetype; strip every pass that does not contribute opaque depth.
     Cap->ShowFlags.DisableFeaturesForUnlit(false);
-    Cap->ShowFlags.AsMutable<FLightingShowFlags>().SetLighting(false);
-    Cap->ShowFlags.AsMutable<FPostProcessShowFlags>().SetPostProcessing(false);
-    Cap->ShowFlags.AsMutable<FPostProcessShowFlags>().SetTemporalAA(false);
-    Cap->ShowFlags.AsMutable<FPostProcessShowFlags>().SetMotionBlur(false);
-    Cap->ShowFlags.AsMutable<FPostProcessShowFlags>().SetSeparateTranslucency(false);
+    auto& Prim = Cap->ShowFlags.AsMutable<FPrimitiveShowFlags>();
+    Prim.SetDecals(false);
+    Prim.SetTranslucency(false);
+    Prim.SetParticles(false);
+    Prim.SetTextRender(false);
+    Prim.SetPaper2DSprites(false);
+    Prim.SetHair(false);
+    Prim.SetWidgetComponents(false);
+    Prim.SetMediaPlanes(false);
+    Prim.SetInstancedGrass(false);
+    auto& Light = Cap->ShowFlags.AsMutable<FLightingShowFlags>();
+    Light.SetLighting(false);
+    Light.SetDeferredLighting(false);
+    Light.SetDeferredAtmospherePass(false);
+    Light.SetDynamicShadows(false);
+    Light.SetFog(false);
+    Light.SetVolumetricFog(false);
+    Light.SetCloud(false);
+    Light.SetSkyLighting(false);
+    Light.SetGlobalIllumination(false);
+    Light.SetAmbientOcclusion(false);
+    Light.SetScreenSpaceAO(false);
+    Light.SetDistanceFieldAO(false);
+    Light.SetReflectionEnvironment(false);
+    Light.SetScreenSpaceReflections(false);
+    Light.SetLumenGlobalIllumination(false);
+    Light.SetLumenReflections(false);
+    Light.SetMegaLights(false);
+    Light.SetPointLights(false);
+    Light.SetSpotLights(false);
+    Light.SetRectLights(false);
+    auto& PP = Cap->ShowFlags.AsMutable<FPostProcessShowFlags>();
+    PP.SetPostProcessing(false);
+    PP.SetAntiAliasing(false);
+    PP.SetTemporalAA(false);
+    PP.SetMotionBlur(false);
+    PP.SetSeparateTranslucency(false);
+    PP.SetBloom(false);
+    PP.SetEyeAdaptation(false);
+    PP.SetDepthOfField(false);
 
     Actor->AddInstanceComponent(Cap);
     Capture = Cap;
@@ -476,6 +516,7 @@ void FSCSkyShelter::SyncGlassProxies(UWorld& World)
         GlassProxies.Remove(Key);
     }
 
+    const int32 PrevCount = GlassProxies.Num();
     UMaterialInterface* OpaqueMat = nullptr;
     for (TActorIterator<ASCVehicle> It(&World); It; ++It)
     {
@@ -486,15 +527,40 @@ void FSCSkyShelter::SyncGlassProxies(UWorld& World)
         {
             if (!IsExteriorGlassComponent(Comp) || GlassProxies.Contains(Comp)) continue;
             if (!OpaqueMat)
-                OpaqueMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+            {
+                OpaqueMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/MI_SC_Fallback_TwoSided.MI_SC_Fallback_TwoSided"),
+                                                           nullptr, LOAD_NoWarn | LOAD_Quiet);
+                if (!OpaqueMat)
+                    OpaqueMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+            }
             if (!OpaqueMat) return;
-            auto* Proxy = NewObject<UStaticMeshComponent>(Vehicle, NAME_None, RF_Transient);
-            Proxy->SetStaticMesh(Comp->GetStaticMesh());
+            UStaticMeshComponent* Proxy = nullptr;
+            if (const auto* ISM = Cast<UInstancedStaticMeshComponent>(Comp))
+            {
+                auto* ProxyISM = NewObject<UInstancedStaticMeshComponent>(Vehicle, NAME_None, RF_Transient);
+                ProxyISM->SetStaticMesh(Comp->GetStaticMesh());
+                const int32 NumInst = ISM->GetInstanceCount();
+                for (int32 I = 0; I < NumInst; ++I)
+                {
+                    FTransform InstT;
+                    if (ISM->GetInstanceTransform(I, InstT, false)) ProxyISM->AddInstance(InstT, false);
+                }
+                Proxy = ProxyISM;
+            }
+            else
+            {
+                Proxy = NewObject<UStaticMeshComponent>(Vehicle, NAME_None, RF_Transient);
+                Proxy->SetStaticMesh(Comp->GetStaticMesh());
+            }
             Proxy->SetCollisionEnabled(ECollisionEnabled::NoCollision);
             Proxy->SetCastShadow(false);
             Proxy->SetVisibleInSceneCaptureOnly(true);
             const int32 NumMats = Comp->GetNumMaterials();
-            for (int32 M = 0; M < NumMats; ++M) Proxy->SetMaterial(M, OpaqueMat);
+            for (int32 M = 0; M < NumMats; ++M)
+            {
+                UMaterialInterface* SlotMat = Comp->GetMaterial(M);
+                Proxy->SetMaterial(M, FSCMaterialBuilder::IsGlassMaster(SlotMat) ? OpaqueMat : SlotMat);
+            }
             // Attached with identity relative transform so animated canopies move their depth proxy in lockstep.
             Proxy->SetupAttachment(Comp);
             Proxy->SetRelativeTransform(FTransform::Identity);
@@ -502,6 +568,8 @@ void FSCSkyShelter::SyncGlassProxies(UWorld& World)
             GlassProxies.Add(Comp, Proxy);
         }
     }
+    if (GlassProxies.Num() != PrevCount)
+        UE_LOGF(LogSCSkyShelter, Display, "SKY_SHELTER glass_proxies=%d", GlassProxies.Num());
 }
 
 void FSCSkyShelter::DestroyGlassProxies()
