@@ -57,9 +57,16 @@ private:
 
 void FSCSky::Install(UWorld& World)
 {
-    if (Installed.Get() == &World && Sun.IsValid() && SkyLight.IsValid() && Air.IsValid()) return;
+    Install(World, nullptr);
+}
+
+void FSCSky::Install(UWorld& World, const FVector* BodyCamera)
+{
+    const bool bNewBodySky = BodyCamera != nullptr;
+    if (Installed.Get() == &World && bBodySky == bNewBodySky && Sun.IsValid() && SkyLight.IsValid() && Air.IsValid()) return;
     Remove();
     Installed = &World;
+    bBodySky = bNewBodySky;
     StoredLight = FSCStoredLight::Hold();
     // What is put back for an actor of the level: whether it was drawn and where it stood.
     auto Keep = [this](AActor* Actor, USceneComponent* Component) {
@@ -79,7 +86,7 @@ void FSCSky::Install(UWorld& World)
         if (Out.IsValid()) Made.Add(Out.Get());
     };
 
-    Sun = Find<ADirectionalLight>(World, [](ADirectionalLight* A) { return A->GetLightComponent(); });
+    if (!bBodySky) Sun = Find<ADirectionalLight>(World, [](ADirectionalLight* A) { return A->GetLightComponent(); });
     if (Sun.IsValid())
     {
         Keep(Sun.Get(), Sun->GetLightComponent());
@@ -101,6 +108,7 @@ void FSCSky::Install(UWorld& World)
             Sun->GetLightComponent()->SetCastShadows(true);
             UDirectionalLightComponent* C = CastChecked<UDirectionalLightComponent>(Sun->GetLightComponent());
             C->SetAtmosphereSunLight(true);
+            if (bBodySky) C->bPerPixelAtmosphereTransmittance = true;
             C->SetAtmosphereSunDiskColorScale(FLinearColor(0.1f, 0.1f, 0.1f)); // the disc in the sky, not the light: its full glow shows rings
         }
     }
@@ -108,12 +116,21 @@ void FSCSky::Install(UWorld& World)
     // a sun that comes after it.
     if (Sun.IsValid()) Sun->GetLightComponent()->SetLightingChannels(true, true, true);
 
-    SkyLight = Find<ASkyLight>(World, [](ASkyLight* A) { return A->GetLightComponent(); });
+    if (!bBodySky) SkyLight = Find<ASkyLight>(World, [](ASkyLight* A) { return A->GetLightComponent(); });
     if (SkyLight.IsValid()) Keep(SkyLight.Get(), SkyLight->GetLightComponent());
     else
     {
         Spawn(SkyLight);
-        if (SkyLight.IsValid()) SkyLight->GetLightComponent()->SetMobility(EComponentMobility::Movable);
+        if (SkyLight.IsValid())
+        {
+            USkyLightComponent* C = SkyLight->GetLightComponent();
+            C->SetMobility(EComponentMobility::Movable);
+            if (BodyCamera)
+            {
+                SkyLight->SetActorLocation(*BodyCamera);
+                C->bLowerHemisphereIsBlack = false;
+            }
+        }
     }
     if (SkyLight.IsValid() && !SkyLight->GetLightComponent()->bRealTimeCapture)
     {
@@ -128,7 +145,7 @@ void FSCSky::Install(UWorld& World)
         C->SetRealTimeCapture(true);
     }
 
-    Air = Find<ASkyAtmosphere>(World, [](ASkyAtmosphere* A) { return A->GetComponent(); });
+    if (!bBodySky) Air = Find<ASkyAtmosphere>(World, [](ASkyAtmosphere* A) { return A->GetComponent(); });
     if (Air.IsValid())
     {
         Keep(Air.Get(), Air->GetComponent());
@@ -155,13 +172,11 @@ FVector FSCSky::Step(const FVector& Shown, const FVector& Wanted)
 
 void FSCSky::Apply(const FSCSkyState& State)
 {
+    if (bBodySky) return;
     if (ADirectionalLight* A = Sun.Get())
     {
         Show(A, A->GetLightComponent(), State.bOn);
-        const FVector Wanted = State.ToSun.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
-        const FVector Next = ToSun.IsSet() ? Step(*ToSun, Wanted) : Wanted;
-        if (!ToSun.IsSet() || Next != *ToSun) A->SetActorRotation((-Next).Rotation());
-        ToSun = Next;
+        TurnSun(State.ToSun);
     }
     if (ASkyLight* A = SkyLight.Get()) Show(A, A->GetLightComponent(), State.bOn);
     if (ASkyAtmosphere* A = Air.Get())
@@ -173,6 +188,56 @@ void FSCSky::Apply(const FSCSkyState& State)
     }
     ApplyClouds(State);
     ApplyRays(State);
+}
+
+void FSCSky::InstallBody(UWorld& World, const FSCSkyBody& Body, const FVector& CameraCm)
+{
+    Install(World, &CameraCm);
+    SetBody(Body);
+}
+
+void FSCSky::SetBody(const FSCSkyBody& Body)
+{
+    if (!bBodySky) return;
+    if (ASkyAtmosphere* A = Air.Get())
+    {
+        USkyAtmosphereComponent* C = A->GetComponent();
+        A->SetActorLocation(Body.CentreCm);
+        C->SetBottomRadius(Body.BottomRadiusKm);
+        C->SetAtmosphereHeight(Body.HeightKm);
+        C->SetGroundAlbedo(Body.GroundAlbedo);
+        C->SetRayleighScattering(Body.Rayleigh);
+        C->SetRayleighExponentialDistribution(Body.RayleighHeightKm);
+        C->SetRayleighScatteringScale(Body.bAirless ? 0.f : Body.RayleighScale);
+        C->SetMieScattering(Body.Mie);
+        C->SetMieExponentialDistribution(Body.MieHeightKm);
+        C->SetMieScatteringScale(Body.bAirless ? 0.f : Body.MieScale);
+        C->SetMieAbsorptionScale(Body.bAirless ? 0.f : Body.MieAbsorption);
+        C->SetOtherAbsorptionScale(Body.bAirless ? 0.f : Body.OtherAbsorption);
+        C->SetMultiScatteringFactor(Body.bAirless ? 0.f : 1.f);
+        C->SetTransmittanceMinLightElevationAngle(90.f);
+        C->SetAerialPerspectiveStartDepth(0.f);
+    }
+}
+
+void FSCSky::ApplyBody(const FVector& CameraCm, const FVector& WantedSun, float Lux)
+{
+    if (!bBodySky) return;
+    if (ASkyLight* A = SkyLight.Get(); A && A->GetActorLocation() != CameraCm) A->SetActorLocation(CameraCm);
+    TurnSun(WantedSun);
+    if (ADirectionalLight* A = Sun.Get(); A && A->GetLightComponent()->Intensity != Lux)
+        A->GetLightComponent()->SetIntensity(Lux);
+}
+
+void FSCSky::TurnSun(const FVector& WantedSun)
+{
+    if (ADirectionalLight* A = Sun.Get())
+    {
+        const FVector Wanted = WantedSun.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+        const FVector Next = ToSun.IsSet() ? Step(*ToSun, Wanted) : Wanted;
+        if (!ToSun.IsSet() || Next != *ToSun) A->SetActorRotation((-Next).Rotation());
+        ToSun = Next;
+    }
 }
 
 void FSCSky::Remove()
@@ -192,6 +257,7 @@ void FSCSky::Remove()
     PutBack.Reset();
     ToSun.Reset();
     Installed.Reset();
+    bBodySky = false;
     Sun.Reset();
     SkyLight.Reset();
     Air.Reset();

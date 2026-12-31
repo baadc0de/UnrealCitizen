@@ -9,15 +9,13 @@
 #include "Planet/UCPlanet.h"
 #include "Planet/UCPlanetPose.h"
 #include "Planet/UCPlanetTileMesh.h"
+#include "SCSky.h"
 #include "Tasks/Task.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UCPlanetHost.generated.h"
 
 class ACameraActor;
-class ADirectionalLight;
 class APostProcessVolume;
-class ASkyAtmosphere;
-class ASkyLight;
 class UMaterialInterface;
 class UStaticMesh;
 class UStaticMeshComponent;
@@ -38,6 +36,8 @@ struct UNREALCITIZEN_API FUCPlanetLoadParams
     double SunLatRad = 0.18;
     bool bCorpus = false;
     bool bAirless = false;
+    /** Ground conformance still samples the seabed. */
+    bool bDrawSea = true;
 };
 
 /** Sun and atmosphere parameters (/planet/sun). */
@@ -153,8 +153,7 @@ private:
 
     struct FWorkerState;
 
-    void InstallSceneAndSky();
-    void ApplyAirlessSetting();
+    void InstallScene();
     void UpdateSunRotation();
     void ApplyPoseNow();
     double CurrentWallSeconds() const;
@@ -179,7 +178,6 @@ private:
     bool bBakeReady = false;
     bool bBakeFailed = false;
     FString BakeFailureText;
-    bool bBottomRadiusUpdated = false;
     FString GroundContentRoot;
     FString GroundMaterialKind = TEXT("none");
     FString OrbitKeyHex;
@@ -216,7 +214,13 @@ private:
     FUCPlanetPose CurrentPose;
 
     // Sun & sky state
-    bool bSunRelativeToPose = true;
+    FSCSky Sky;
+    FSCSkyBody SkyBody;
+    UcSkyBody SunBody{};
+    uint64 SunStartTick = 0;
+    double SunElapsedS = 0.0;
+    bool bSunOverride = false;
+    bool bSunRelativeToPose = false;
     double SunElevationDeg = 12.0;
     double SunAzimuthDeg = 100.0;
     FVector SunToDirection = FVector::UpVector;
@@ -232,11 +236,9 @@ private:
     int32 FrameMsCursor = 0;
 
     UPROPERTY(Transient) TObjectPtr<UMaterialInterface> GroundMaterial;
+    UPROPERTY(Transient) TObjectPtr<UMaterialInterface> SeaMaterial;
     TWeakObjectPtr<ACameraActor> CameraActor;
     TWeakObjectPtr<AActor> OldViewTarget;
-    TWeakObjectPtr<ADirectionalLight> SunActor;
-    TWeakObjectPtr<ASkyAtmosphere> AirActor;
-    TWeakObjectPtr<ASkyLight> SkyLightActor;
     TArray<TWeakObjectPtr<AActor>> SpawnedActors;
     TArray<TFunction<void()>> PutBack;
 };

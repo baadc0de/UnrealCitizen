@@ -2093,6 +2093,39 @@ def ground_master():
     return g.save()
 
 
+def planet_sea_master():
+    g = Graph("M_SC_PlanetSea", unreal.BlendMode.BLEND_OPAQUE)
+    f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
+    f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
+    vertex = g.node(unreal.MaterialExpressionVertexColor)
+    depth = g.custom("return dot(float2(R, G), float2(2040.0, 7.96875)) - 1024.0;",
+                     f1, R=(vertex, "R"), G=(vertex, "G"))
+    colour = g.custom("""
+        float clear = saturate(1 - Depth / 210.0);
+        float3 rgb = lerp(Deep, Shallow, clear * clear);
+        rgb = lerp(Sand, rgb, smoothstep(0, 0.8, Depth)) / 255.0;
+        return lerp(rgb / 12.92, pow((rgb + 0.055) / 1.055, 2.4), step(0.04045, rgb));
+        """, f3, Depth=depth, Deep=g.const3(PALETTE["sea_deep"]),
+        Shallow=g.const3(PALETTE["sea_shallow"]), Sand=g.const3(PALETTE["sand"]))
+
+    phase_xy = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=0), "")
+    phase_z = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=1), "")
+    gradient = g.custom("""
+        float3 p = float3(XY, Z.x);
+        const float3 a = float3(11, 6, 8), b = float3(-28, 41, 12), c = float3(82, 31, -95);
+        float3 q = float3(dot(a, p), dot(b, p), dot(c, p));
+        float3 footprint = max(abs(ddx(q)), abs(ddy(q)));
+        float3 fade = 1 - smoothstep(0.08, 0.45, footprint);
+        float3 wave = fade * cos(6.2831853 * (q + Time * float3(0.23, -0.47, 0.91)));
+        return smoothstep(0.1, 2.0, Depth) * (a * (0.008 * wave.x) + b * (0.0012 * wave.y) + c * (0.00036 * wave.z));
+        """, f3, XY=phase_xy, Z=phase_z, Depth=depth, Time=(g.node(unreal.MaterialExpressionTime), ""))
+    normal = g.custom("return normalize(float3(Slope.xy, 1));", f3, Slope=g.transform(gradient, "WORLD", "TANGENT"))
+    rough = g.custom("return lerp(0.75, 0.19, smoothstep(0.05, 1.2, Depth));", f1, Depth=depth)
+    f0 = g.const3((0.02, 0.02, 0.02))
+    g.slab(g.conserve(colour, f0), f0, None, rough, normal)
+    return g.save()
+
+
 OUTDOORS = """struct PlainNoise {
     float corner(int2 p) {
         uint h = (uint)p.x * 1597334677u ^ (uint)p.y * 3812015801u;
@@ -2251,6 +2284,7 @@ MASTERS = {
     "M_SC_Organic": lambda n: variants(organic_master(n, False), SIDED),
     "M_SC_Organic_Wind": lambda n: variants(organic_master(n, True), SIDED),
     "M_SC_Ground": lambda n: variants(ground_master(), SIDED),
+    "M_SC_PlanetSea": lambda n: planet_sea_master(),
     "M_SC_Outdoors": lambda n: outdoors_master(),
 }
 if ONLY - set(MASTERS):

@@ -182,13 +182,13 @@ Run the `view` example with `--paint` for the hills, orbit and four comparison p
 
 ### 5.6 Sea
 
-One level per body. A tile whose lowest post is under the sea gets a second section: the tile's own grid on the sea's sphere, no posts needed. A tile wholly under the sea by more than a metre draws the sea alone. The material is **opaque and deferred**, coloured by depth (sea level less the post, in the vertex colour): Single Layer Water takes the sun's factor once per view and so has no terminator from orbit [P `BasePassCommon.ush`]. Moving normals; no wind and no rain rings until docs/07. Budget 0.4 and 0.6 ms (§10).
+One level per body. A tile whose lowest post is under the sea gets a second section on the sea sphere. A tile wholly under it by more than a metre draws the sea alone. The opaque deferred material reads signed depth from vertex colour. Small waves fade into level sand at the shore, and radial skirts cover the gaps between levels. The orbit maps include water colour by depth and radial normals. Budget 0.4 and 0.6 ms (§10).
 
 ### 5.7 Sky and sun (docs/07 sections 5, 8, 10)
 
-`SCSky` learns a body. It waits for WP-Y3. Until then pull request J sets a directional light and a `SkyAtmosphere` itself, at noon or at a low sun, as `AddSun` in `SCRuntimeMeshTest.cpp` does: the first stills need a low sun to be read at all.
+`SCSky` owns the round body's sun, air and sky light. The planet host supplies the generated body's air profile and the body-frame sun from `uc_sun`. The `/planet/sun` route can set a fixed direction or local elevation and azimuth for pictures.
 
-- The body's centre and radius in place of "up and altitude at the origin"; the bottom sphere 200 m under the sea, or at the lowest dry ground where that is deeper. Height, scale heights and colours of the air from the stand-in list of bodies, set by eye. An airless body keeps its sun and an air component of zero density, so that the ground still shadows.
+- The atmosphere is centred on the body, with its bottom sphere 200 m under the sea. An airless body keeps its sun and zero-density air so that the ground still shadows.
 - The sky light is carried to the camera before the first frame and in every frame: at the centre the engine would normalize a zero vector [P `SkyAtmosphereCommonData.cpp`]. Lower hemisphere not black.
 - The sun: per-pixel air transmittance on, never dimmed, turned in steps of 0.1° (`SCSky::Step`). Its direction is `uc_sun`'s body-frame vector as it is; `UCSky` gets a call that returns it before the valley's compass.
 - `TransmittanceMinLightElevationAngle` 90 from the first day: with the star over the equator the pole sees the sun at 0° all day, and fog, glass and water would have a sunset colour everywhere [C]. Aerial perspective depth by altitude.

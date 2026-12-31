@@ -1,15 +1,17 @@
 // WP-W9 §5.4, §5.7-5.9 (J2): AUCPlanetHost implementation.
 #include "Planet/UCPlanetHost.h"
 #include "Planet/UCPlanetGround.h"
+#include "Planet/UCSky.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
-#include "Components/DirectionalLightComponent.h"
+#include "Components/ExponentialHeightFogComponent.h"
 #include "Components/LightComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
-#include "Engine/DirectionalLight.h"
+#include "Components/VolumetricCloudComponent.h"
+#include "Engine/ExponentialHeightFog.h"
 #include "Engine/Light.h"
 #include "Engine/PostProcessVolume.h"
 #include "Engine/SkyLight.h"
@@ -34,6 +36,7 @@
 #include "SCVehicle.h"
 #include "SCViewerExposure.h"
 #include "SCViewerSubsystem.h"
+#include "Sim/UCSimSubsystem.h"
 #include <atomic>
 #include <cmath>
 
@@ -85,6 +88,7 @@ class FUCPlanetBoundsAdapter final : public ISCPlanetBounds
 public:
     FUCPlanet* Planet = nullptr;
     uint32 BodyIndex = 0;
+    TOptional<double> SeaLevelM;
 
     bool Bound(const FSCPlanetNode& Node, FSCPlanetHeightBound& Out) const override
     {
@@ -93,6 +97,7 @@ public:
         if (Planet->Bound(BodyIndex, Node.Face, Node.Level, Node.I, Node.J, Mm) != UC_OK) return false;
         Out.MinM = double(Mm[0]) * 0.001;
         Out.MaxM = double(Mm[1]) * 0.001;
+        if (SeaLevelM.IsSet()) Out.MaxM = FMath::Max(Out.MaxM, *SeaLevelM);
         return true;
     }
 };
@@ -108,6 +113,20 @@ struct AUCPlanetHost::FWorkerState
 
 AUCPlanetHost::AUCPlanetHost()
 {
+#if SC_WITH_RPC
+    // The frame capture's console steps evaluate the loaded leg on its output clock.
+    static FAutoConsoleCommandWithWorldAndArgs PoseTime(
+        TEXT("uc.Planet.PoseTime"), TEXT("Evaluate the planet camera's current leg at a time in seconds."),
+        FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+            double TimeS = 0.0;
+            AUCPlanetHost* Host = Find(World);
+            if (Host && Host->IsBakeReady() && Args.Num() == 1 && LexTryParseString(TimeS, *Args[0]) && FMath::IsFinite(TimeS))
+            {
+                Host->ActiveLegTimeS = TimeS;
+                Host->ApplyPoseNow();
+            }
+        }));
+#endif
     // Body-fixed root at world origin (0, 0, 0); Static mobility matches Static planet tile children without warnings.
     USceneComponent* Root = CreateDefaultSubobject<USceneComponent>(TEXT("BodyRoot"));
     Root->SetMobility(EComponentMobility::Static);
@@ -169,6 +188,21 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     {
         OutError = FString::Printf(TEXT("radius_m must be between %u and %u."), MinRadius, uint32(UC_PLANET_RADIUS_MAX_M));
         return false;
+    }
+
+    if (USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(this); Viewer && Viewer->IsOutdoors())
+    {
+        OutError = TEXT("Leave Outdoors before loading a round body.");
+        return false;
+    }
+    if (Params.bDrawSea)
+    {
+        SeaMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_PlanetSea.M_SC_PlanetSea"));
+        if (!SeaMaterial)
+        {
+            OutError = TEXT("The SCBridge planet sea material is missing.");
+            return false;
+        }
     }
 
     FString PiecesFull;
@@ -245,14 +279,21 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
 
     LoadParams = Params;
     bAirless = Params.bAirless;
+    SkyBody = UCSky::GeneratedAir(Params.RadiusM, Params.SeaMm, Params.bAirless);
+    SunBody = UCSky::GeneratedSpin(FMath::Clamp(Params.SunLatRad, -UE_HALF_PI, UE_HALF_PI));
+    SunStartTick = UCSim::StartLabel();
+    SunElapsedS = 0.0;
+    bSunOverride = false;
+    bSunRelativeToPose = false;
     bBakeReady = false;
     bBakeFailed = false;
     BakeFailureText.Empty();
-    bBottomRadiusUpdated = false;
     LastBakeStatus = UCSim::Record<UcPlanetStatus>();
     BodyInfo = UCSim::Record<UcPlanetBodyInfo>();
     SelectionBody = FSCPlanetBody();
     SelectionBody.RadiusM = double(Params.RadiusM);
+    if (Params.bDrawSea)
+        SelectionBody.FallbackBound.MaxM = FMath::Max(SelectionBody.FallbackBound.MaxM, double(Params.SeaMm) * 0.001);
     BoundCache.Reset();
     LastSelection = FSCPlanetSelection();
     FailedTiles.Reset();
@@ -280,7 +321,7 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     GroundMaterialKind = TEXT("pending");
     OrbitKeyHex.Empty();
     bOrbitMapsMatched = false;
-    InstallSceneAndSky();
+    InstallScene();
 
     // Default orbit view at (0, 0), altitude = body radius, looking straight down.
     FUCPlanetKey DefaultKey;
@@ -301,13 +342,16 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     LastRollDeg = DefaultKey.RollDeg;
     bPosePending = true;
     ApplyPoseNow();
+    SkyBody.CentreCm = GetActorLocation();
+    Sky.InstallBody(*GetWorld(), SkyBody, CurrentPose.WorldTransformCm().GetLocation());
+    UpdateSunRotation();
 
     UE_LOGF(LogUCPlanetHost, Display, "PLANET_LOAD radius_m=%u seed=%llu corpus=%d airless=%d relief=%.3f",
             Params.RadiusM, Params.Seed, Params.bCorpus ? 1 : 0, Params.bAirless ? 1 : 0, Params.Relief);
     return true;
 }
 
-void AUCPlanetHost::InstallSceneAndSky()
+void AUCPlanetHost::InstallScene()
 {
     UWorld* World = GetWorld();
     if (!World || bSceneInstalled) return;
@@ -342,13 +386,15 @@ void AUCPlanetHost::InstallSceneAndSky()
         AActor* A = *It;
         if (!IsValid(A) || A == this) continue;
         const bool bHideActor = A->IsA<AStaticMeshActor>() || A->IsA<ALight>() || A->IsA<ASkyLight>() ||
-                                A->IsA<ASkyAtmosphere>() || A->IsA<ASCVehicle>();
+                                A->IsA<ASkyAtmosphere>() || A->IsA<ASCVehicle>() ||
+                                A->IsA<AVolumetricCloud>() || A->IsA<AExponentialHeightFog>();
         if (!bHideActor) continue;
         const bool bWasHidden = A->IsHidden();
         const bool bWasCollision = A->GetActorEnableCollision();
         TArray<TPair<TWeakObjectPtr<USceneComponent>, bool>> SavedVis;
         A->ForEachComponent<USceneComponent>(false, [&SavedVis](USceneComponent* C) {
-            if (C->IsA<ULightComponent>() || C->IsA<USkyLightComponent>() || C->IsA<USkyAtmosphereComponent>())
+            if (C->IsA<ULightComponent>() || C->IsA<USkyLightComponent>() || C->IsA<USkyAtmosphereComponent>() ||
+                C->IsA<UVolumetricCloudComponent>() || C->IsA<UExponentialHeightFogComponent>())
             {
                 SavedVis.Add({C, C->GetVisibleFlag()});
                 C->SetVisibility(false);
@@ -365,14 +411,6 @@ void AUCPlanetHost::InstallSceneAndSky()
         });
     }
 
-    // 3. Outdoor exposure headroom (FSCSky convention) + VSM clipmap extent for planetary distances (WP-W9 §5.4).
-    auto SetTempCVarFloat = [this](const TCHAR* Name, float Value) {
-        if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(Name))
-        {
-            CVar->Set(Value, EConsoleVariableFlags(ECVF_SetByTemp | ECVF_Set_ReplaceExistingTag), PlanetCVarTag);
-            PutBack.Add([CVar] { CVar->Unset(ECVF_SetByTemp, PlanetCVarTag); });
-        }
-    };
     auto SetTempCVarInt = [this](const TCHAR* Name, int32 Value) {
         if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(Name))
         {
@@ -380,7 +418,6 @@ void AUCPlanetHost::InstallSceneAndSky()
             PutBack.Add([CVar] { CVar->Unset(ECVF_SetByTemp, PlanetCVarTag); });
         }
     };
-    SetTempCVarFloat(TEXT("r.EyeAdaptation.CachedLightingPreExposure"), 8.f);
     SetTempCVarInt(TEXT("r.Shadow.Virtual.Clipmap.LastLevel"), 25);
 
     // Ensure the viewer's outdoor exposure volume is present in the world.
@@ -402,63 +439,7 @@ void AUCPlanetHost::InstallSceneAndSky()
     SpawnParams.ObjectFlags |= RF_Transient;
     SpawnParams.OverrideLevel = World->PersistentLevel;
 
-    // 4. Sun: movable directional light with per-pixel atmosphere transmittance (WP-W9 §5.7).
-    if (ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(SpawnParams))
-    {
-        SunActor = Sun;
-        SpawnedActors.Add(Sun);
-        if (UDirectionalLightComponent* C = Cast<UDirectionalLightComponent>(Sun->GetLightComponent()))
-        {
-            C->SetMobility(EComponentMobility::Movable);
-            C->SetIntensity(SunLux);
-            C->SetCastShadows(true);
-            C->SetAtmosphereSunLight(true);
-            C->SetAtmosphereSunLightIndex(0);
-            C->SetAtmosphereSunDiskColorScale(FLinearColor(0.1f, 0.1f, 0.1f));
-            C->bPerPixelAtmosphereTransmittance = true;
-            C->SetLightingChannels(true, true, true);
-            C->MarkRenderStateDirty();
-        }
-    }
-
-    // 5. Sky atmosphere centred at the body's centre (0, 0, 0), radius in km (WP-W9 §5.7).
-    if (ASkyAtmosphere* Air = World->SpawnActor<ASkyAtmosphere>(SpawnParams))
-    {
-        AirActor = Air;
-        SpawnedActors.Add(Air);
-        Air->SetActorLocation(FVector::ZeroVector);
-        if (USkyAtmosphereComponent* C = Air->GetComponent())
-        {
-            const double BodyKm = double(LoadParams.RadiusM) * 0.001;
-            const double SeaKm = double(LoadParams.SeaMm) * 1e-6;
-            C->TransformMode = ESkyAtmosphereTransformMode::PlanetCenterAtComponentTransform;
-            C->SetBottomRadius(float(FMath::Max(0.1, BodyKm + SeaKm - 0.2)));
-            C->SetAtmosphereHeight(float(FMath::Clamp(BodyKm * 0.06, 10.0, 60.0)));
-            C->SetGroundAlbedo(FColor(48, 46, 43, 255));
-            C->SetTransmittanceMinLightElevationAngle(90.0f);
-            C->SetAerialPespectiveViewDistanceScale(1.0f);
-            C->MarkRenderStateDirty();
-        }
-    }
-
-    // 6. Real-time sky light, carried to the camera before the first frame and every frame (WP-W9 §5.7).
-    if (ASkyLight* Sky = World->SpawnActor<ASkyLight>(SpawnParams))
-    {
-        SkyLightActor = Sky;
-        SpawnedActors.Add(Sky);
-        if (USkyLightComponent* C = Sky->GetLightComponent())
-        {
-            C->SetMobility(EComponentMobility::Movable);
-            C->SetIntensity(1.0f);
-            C->bLowerHemisphereIsBlack = false;
-            C->SetRealTimeCapture(true);
-            C->MarkRenderStateDirty();
-        }
-    }
-
-    ApplyAirlessSetting();
-
-    // 7. Own ACameraActor driven by PoseAt (WP-W9 §5.9).
+    // Own ACameraActor driven by PoseAt (WP-W9 §5.9).
     if (ACameraActor* Cam = World->SpawnActor<ACameraActor>(SpawnParams))
     {
         CameraActor = Cam;
@@ -473,45 +454,16 @@ void AUCPlanetHost::InstallSceneAndSky()
     }
 }
 
-void AUCPlanetHost::ApplyAirlessSetting()
-{
-    if (ASkyAtmosphere* Air = AirActor.Get())
-    {
-        if (USkyAtmosphereComponent* C = Air->GetComponent())
-        {
-            // Keep the air component at zero density on an airless body so ground self-shadowing stays intact (WP-W9 §5.7).
-            if (bAirless)
-            {
-                C->SetRayleighScatteringScale(0.0f);
-                C->SetMieScatteringScale(0.0f);
-                C->SetMieAbsorptionScale(0.0f);
-                C->SetOtherAbsorptionScale(0.0f);
-                C->MultiScatteringFactor = 0.0f;
-            }
-            else
-            {
-                C->SetRayleighScatteringScale(0.0331f);
-                C->SetMieScatteringScale(0.003996f);
-                C->SetMieAbsorptionScale(0.000444f);
-                C->SetOtherAbsorptionScale(0.00065f);
-                C->MultiScatteringFactor = 1.0f;
-            }
-            C->MarkRenderStateDirty();
-        }
-    }
-    if (ASkyLight* Sky = SkyLightActor.Get())
-    {
-        if (USkyLightComponent* C = Sky->GetLightComponent())
-        {
-            C->SetIntensity(bAirless ? 0.02f : 1.0f);
-            C->RecaptureSky();
-        }
-    }
-}
-
 void AUCPlanetHost::UpdateSunRotation()
 {
-    if (bSunRelativeToPose)
+    if (!bSunOverride)
+    {
+        uint64 Tick = SunStartTick + uint64(SunElapsedS * 60.0);
+        if (const UUCSimSubsystem* Sim = UUCSimSubsystem::Get(this); Sim && Sim->HasSession() && Sim->View().Serial > 0)
+            Tick = uint64(Sim->View().Tick);
+        UCSky::BodyToSun(SunBody, Tick, SunToDirection);
+    }
+    else if (bSunRelativeToPose)
     {
         const FVector Up = CurrentPose.Up.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::XAxisVector);
         const double LatRad = std::asin(FMath::Clamp(Up.Z, -1.0, 1.0));
@@ -524,14 +476,8 @@ void AUCPlanetHost::UpdateSunRotation()
         const double ElRad = FMath::DegreesToRadians(SunElevationDeg);
         SunToDirection = ((North * std::cos(AzRad) + East * std::sin(AzRad)) * std::cos(ElRad) + Up * std::sin(ElRad)).GetSafeNormal();
     }
-    if (ADirectionalLight* Sun = SunActor.Get())
-    {
-        Sun->SetActorRotation((-SunToDirection).Rotation());
-        if (UDirectionalLightComponent* C = Cast<UDirectionalLightComponent>(Sun->GetLightComponent()))
-        {
-            C->SetIntensity(SunLux);
-        }
-    }
+    if (const ACameraActor* Camera = CameraActor.Get())
+        Sky.ApplyBody(Camera->GetActorLocation(), SunToDirection, SunLux);
 }
 
 double AUCPlanetHost::CurrentWallSeconds() const
@@ -615,10 +561,6 @@ void AUCPlanetHost::ApplyPoseNow()
             if (PC->GetViewTarget() != Cam) PC->SetViewTarget(Cam);
         }
     }
-    if (ASkyLight* Sky = SkyLightActor.Get())
-    {
-        Sky->SetActorLocation(CamTransform.GetLocation());
-    }
     UpdateSunRotation();
     if (bBakeReady)
     {
@@ -687,6 +629,7 @@ bool AUCPlanetHost::SetSun(const FUCPlanetSunParams& Params, FString& OutError)
             OutError = TEXT("sun direction must be a finite non-zero vector.");
             return false;
         }
+        bSunOverride = true;
         bSunRelativeToPose = false;
         SunToDirection = Params.Direction.GetSafeNormal();
     }
@@ -702,6 +645,7 @@ bool AUCPlanetHost::SetSun(const FUCPlanetSunParams& Params, FString& OutError)
             OutError = TEXT("azimuth must be finite.");
             return false;
         }
+        bSunOverride = true;
         bSunRelativeToPose = true;
         if (Params.bHasElevation) SunElevationDeg = Params.ElevationDeg;
         if (Params.bHasAzimuth) SunAzimuthDeg = Params.AzimuthDeg;
@@ -711,7 +655,8 @@ bool AUCPlanetHost::SetSun(const FUCPlanetSunParams& Params, FString& OutError)
     {
         bAirless = Params.bAirless;
         LoadParams.bAirless = bAirless;
-        ApplyAirlessSetting();
+        SkyBody.bAirless = bAirless;
+        Sky.SetBody(SkyBody);
     }
     UpdateSunRotation();
     return true;
@@ -763,6 +708,7 @@ void AUCPlanetHost::RunSelection(TSet<FSCPlanetNode>& OutBuiltNodeSet)
     FUCPlanetBoundsAdapter BoundsAdapter;
     BoundsAdapter.Planet = Workers->Planet.Get();
     BoundsAdapter.BodyIndex = 0;
+    if (LoadParams.bDrawSea) BoundsAdapter.SeaLevelM = double(LoadParams.SeaMm) * 0.001;
 
     TMap<FSCPlanetNode, FSCPlanetHeightBound> BuiltRanges;
     BuiltRanges.Reserve(Built.Num());
@@ -833,17 +779,14 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
 
     if (DeltaSeconds > 0.f && FMath::IsFinite(DeltaSeconds))
     {
+        SunElapsedS += DeltaSeconds;
         const double Ms = double(DeltaSeconds) * 1000.0;
         if (RecentFrameMs.Num() < FrameHistorySize) RecentFrameMs.Add(Ms);
         else RecentFrameMs[FrameMsCursor % FrameHistorySize] = Ms;
         ++FrameMsCursor;
     }
 
-    // Keep the sky light at the camera every frame (never at the origin, WP-W9 §5.7).
-    if (ASkyLight* Sky = SkyLightActor.Get(); Sky && CameraActor.IsValid())
-    {
-        Sky->SetActorLocation(CameraActor->GetActorLocation());
-    }
+    UpdateSunRotation();
 
     // 1. Poll background bake status until ready or failed.
     if (!bBakeReady && !bBakeFailed)
@@ -958,7 +901,9 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
 
             FSCMeshBuildStats Stats;
             FString InstallErr;
-            UStaticMesh* Mesh = FSCMeshes::InstallPlain(*Item.PlainData, this, NAME_None, {GroundMaterial.Get()}, Stats, InstallErr);
+            UMaterialInterface* Materials[] = {GroundMaterial.Get(), SeaMaterial.Get()};
+            UStaticMesh* Mesh = FSCMeshes::InstallPlain(*Item.PlainData, this, NAME_None,
+                MakeArrayView(Materials, Item.PlainData->MaterialSlots), Stats, InstallErr);
             if (!Mesh)
             {
                 UE_LOGF(LogUCPlanetHost, Warning, "PLANET_INSTALL_FAIL (%u,%u,%u,%u): %ls",
@@ -985,30 +930,6 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
     if (bWantSwapStep)
     {
         if (!bSelectionFresh) RunSelection(BuiltNodeSet);
-
-        // Once the 6 root safe bounds are cached, align SkyAtmosphere's bottom sphere 200 m below lowest ground/sea.
-        if (!bBottomRadiusUpdated && AirActor.IsValid())
-        {
-            double LowestM = double(LoadParams.SeaMm) * 0.001;
-            int32 CachedRoots = 0;
-            for (uint8 Face = 0; Face < SCPlanetLattice::FaceCount; ++Face)
-            {
-                if (const FSCPlanetHeightBound* B = BoundCache.Entries.Find(FSCPlanetNode{Face, 0, 0, 0}))
-                {
-                    LowestM = FMath::Min(LowestM, B->MinM);
-                    ++CachedRoots;
-                }
-            }
-            if (CachedRoots == SCPlanetLattice::FaceCount)
-            {
-                if (USkyAtmosphereComponent* C = AirActor->GetComponent())
-                {
-                    C->SetBottomRadius(float(FMath::Max(0.1, (SelectionBody.RadiusM + LowestM - 200.0) * 0.001)));
-                    C->MarkRenderStateDirty();
-                }
-                bBottomRadiusUpdated = true;
-            }
-        }
 
         const FSCPlanetSwapResult Swap = SCPlanetSelection::StepSwap(SelectionBody, LastSelection.Wanted, BuiltNodeSet, Drawn);
 
@@ -1064,7 +985,8 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
         const bool bForceFail = TileFailFilterForTest && TileFailFilterForTest(Req);
         TSharedPtr<FWorkerState> State = Workers;
         const double BodyRadiusM = SelectionBody.RadiusM;
-        UE::Tasks::FTask Task = UE::Tasks::Launch(UE_SOURCE_LOCATION, [State, BodyRadiusM, Req, bForceFail] {
+        const TOptional<int32> SeaMm = LoadParams.bDrawSea ? TOptional<int32>(LoadParams.SeaMm) : TOptional<int32>();
+        UE::Tasks::FTask Task = UE::Tasks::Launch(UE_SOURCE_LOCATION, [State, BodyRadiusM, SeaMm, Req, bForceFail] {
             FCompletedTile Result;
             Result.Node = Req;
             if (bForceFail)
@@ -1079,7 +1001,7 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
                 if (Rc == UC_OK && !State->bCancelled.load())
                 {
                     FSCDerivedMesh Derived;
-                    if (UCPlanetTileMesh::Describe(UcTile, Posts, BodyRadiusM, Derived, Result.Placement, Result.Error) &&
+                    if (UCPlanetTileMesh::Describe(UcTile, Posts, BodyRadiusM, Derived, Result.Placement, Result.Error, SeaMm) &&
                         !State->bCancelled.load())
                     {
                         Result.PlainData = FSCMeshes::BuildPlain(Derived, Result.Error);
@@ -1279,16 +1201,17 @@ void AUCPlanetHost::Unload()
     LastSelection = FSCPlanetSelection();
     bBakeReady = false;
     bBakeFailed = false;
-    bBottomRadiusUpdated = false;
     LoadGeneration = 0;
     PoseGeneration = 0;
     GroundMaterial = nullptr;
+    SeaMaterial = nullptr;
     GroundMaterialKind = TEXT("none");
     OrbitKeyHex.Empty();
     bOrbitMapsMatched = false;
 
     UWorld* World = GetWorld();
     const bool bTearingDown = !World || World->bIsTearingDown;
+    Sky.Remove();
     if (!bTearingDown)
     {
         if (APlayerController* PC = World->GetFirstPlayerController();
@@ -1303,8 +1226,6 @@ void AUCPlanetHost::Unload()
     else
     {
         // Even on world teardown, always unset process-wide temporary CVars.
-        if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.CachedLightingPreExposure")))
-            CVar->Unset(ECVF_SetByTemp, PlanetCVarTag);
         if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Shadow.Virtual.Clipmap.LastLevel")))
             CVar->Unset(ECVF_SetByTemp, PlanetCVarTag);
     }
@@ -1313,9 +1234,6 @@ void AUCPlanetHost::Unload()
     PutBack.Reset();
     CameraActor.Reset();
     OldViewTarget.Reset();
-    SunActor.Reset();
-    AirActor.Reset();
-    SkyLightActor.Reset();
     bSceneInstalled = false;
 }
 

@@ -127,6 +127,38 @@ bool FSCSkyInstallTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkyBodyTest, "SCBridge.Sky.Body", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSkyBodyTest::RunTest(const FString&)
+{
+    FTestWorld Level;
+    FSCSky Sky;
+    FSCSkyBody Body;
+    Body.CentreCm = FVector(100, 200, 300);
+    Body.BottomRadiusKm = 999.8f;
+    Body.HeightKm = 60;
+    Body.bAirless = true;
+    const FVector Camera = Body.CentreCm + FVector(100010000, 0, 0);
+    Sky.InstallBody(*Level.World, Body, Camera);
+    if (!Sky.GetSun() || !Sky.GetSkyLight() || !Sky.GetAir()) return false;
+    TestEqual(TEXT("sky capture starts at the camera"), Sky.GetSkyLight()->GetActorLocation(), Camera);
+    TestEqual(TEXT("air is centred on the body"), Sky.GetAir()->GetActorLocation(), Body.CentreCm);
+    TestEqual(TEXT("air has the body's bottom radius"), Sky.GetAir()->GetComponent()->BottomRadius, Body.BottomRadiusKm);
+    TestFalse(TEXT("sky capture includes the lower hemisphere"), bool(Sky.GetSkyLight()->GetLightComponent()->bLowerHemisphereIsBlack));
+
+    const FVector ToSun = FVector(1, 0, 1).GetSafeNormal();
+    const FVector NextCamera = Camera + FVector(0, 100, 50);
+    Sky.ApplyBody(NextCamera, ToSun, FSCSky::SunLux);
+    const auto* Light = CastChecked<UDirectionalLightComponent>(Sky.GetSun()->GetLightComponent());
+    TestTrue(TEXT("an airless body still has sunlight and shadows"), Light->IsVisible() && Light->CastShadows && Light->Intensity == FSCSky::SunLux);
+    TestTrue(TEXT("sun transmittance is per pixel"), bool(Light->bPerPixelAtmosphereTransmittance));
+    TestEqual(TEXT("airless body has no Rayleigh scattering"), Sky.GetAir()->GetComponent()->RayleighScatteringScale, 0.f);
+    TestEqual(TEXT("sky capture follows the camera"), Sky.GetSkyLight()->GetActorLocation(), NextCamera);
+    TestEqual(TEXT("body sky gains no clouds"), Level.Clouds(), 0);
+    Sky.ApplyBody(NextCamera, ToSun.RotateAngleAxis(0.05, FVector::YAxisVector), FSCSky::SunLux);
+    TestTrue(TEXT("sun keeps its direction inside one step"), Sky.GetSun()->GetActorForwardVector().Equals(-ToSun, 1e-6));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkyCloudTest, "SCBridge.Sky.Clouds", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCSkyCloudTest::RunTest(const FString&)
 {

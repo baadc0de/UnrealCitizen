@@ -2,6 +2,7 @@
 // tick, asked of ucsim (UC_CAP_SKY), which needs no session for it. Nothing is drawn here.
 #pragma once
 #include "CoreMinimal.h"
+#include "SCSky.h"
 #include "Sim/UCSimSession.h"
 
 /** Where a level lies on a body. */
@@ -22,6 +23,11 @@ namespace UCSky
  *  origin at 35 degrees north, where tick 0 is noon. Its heading is the one that puts the fixed sun of the prepared level
  *  (150 degrees from +X, 45 degrees high) where this one stands at 09:59. */
 UNREALCITIZEN_API const FUCSkyPlace& ValleyStandIn();
+/** Air and spin of the generated body used by the planet host. */
+FSCSkyBody GeneratedAir(double RadiusM, int32 SeaMm, bool bAirless);
+UcSkyBody GeneratedSpin(double SunLatitudeRad);
+/** The unit vector towards the sun in the body's own axes. */
+UNREALCITIZEN_API bool BodyToSun(const UcSkyBody& Body, uint64 Tick, FVector& Out);
 /** The unit vector towards the sun at Tick in the level's axes (Z up); false when the library cannot say. */
 UNREALCITIZEN_API bool ToSun(const FUCSkyPlace& Place, uint64 Tick, FVector& Out);
 /** The local hour at the origin and its next sunrise and sunset (UcLocalSun); false when the library cannot say. */
