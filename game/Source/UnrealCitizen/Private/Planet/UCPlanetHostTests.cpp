@@ -243,6 +243,7 @@ bool FUCPlanetDryBodyTest::RunTest(const FString&)
     for (bool bAirless : {false, true})
     {
         FPlanetTestWorld TestWorld;
+        ON_SCOPE_EXIT { UCPlanetRpc::Dispatch(TestWorld.World, TEXT("/planet/unload"), MakeShared<FJsonObject>()); };
         const auto Load = MakeCorpusLoadJson(bAirless);
         if (!bAirless) Load->SetBoolField(TEXT("draw_sea"), false);
         const auto Loaded = UCPlanetRpc::Dispatch(TestWorld.World, TEXT("/planet/load"), Load);
@@ -266,6 +267,7 @@ bool FUCPlanetDryBodyTest::RunTest(const FString&)
             TestNearlyEqual(TEXT("the wet atmosphere bottom follows sea level"), Air->GetComponent()->BottomRadius, 9.8f, 1e-4f);
         }
     }
+    TestEqual(TEXT("the dry body fixtures released their handles"), AUCPlanetHost::OpenHandleCount(), 0);
     return !HasAnyErrors();
 }
 
@@ -277,6 +279,7 @@ bool FUCPlanetEnvironmentTest::RunTest(const FString&)
     if (!TestNotNull(TEXT("headless viewer"), Viewer)) return false;
     ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
     UWorld* World = Viewer->GetGameInstance()->GetWorld();
+    ON_SCOPE_EXIT { UCPlanetRpc::Dispatch(World, TEXT("/planet/unload"), MakeShared<FJsonObject>()); };
     Viewer->SetEnvironment(TEXT("none"));
     if (!TestTrue(TEXT("load a planet in the viewer world"),
                   UCPlanetRpc::Dispatch(World, TEXT("/planet/load"), MakeCorpusLoadJson())->GetBoolField(TEXT("ok"))))
