@@ -304,4 +304,60 @@ bool FSCRuntimeMeshClipmapTest::RunTest(const FString&)
     TestEqual(TEXT("put back"), Var->GetInt(), Before);
     return !HasAnyErrors();
 }
+
+// Pure RayTracingGeometry GPU stat accounting (WP-W9 pull request C review): a noisy baseline is subtracted per
+// counted frame, late GPU results arriving after the last install are counted during the drain window, and frames
+// after the drain window closes are ignored.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRuntimeMeshBlasAccountingTest, "SCBridge.RuntimeMesh.BlasAccounting", TestFlags)
+bool FSCRuntimeMeshBlasAccountingTest::RunTest(const FString&)
+{
+    using namespace SCRuntimeMeshTest;
+    FBlasAccounting Acc;
+    // 12 noisy baseline frames whose exact mean is 0.25 ms/frame.
+    const double Noise[12] = {0.18, 0.32, 0.21, 0.29, 0.20, 0.30, 0.23, 0.27, 0.19, 0.31, 0.24, 0.26};
+    for (double Sample : Noise) Acc.RecordFrame(Sample);
+
+    Acc.BeginDuring();
+    // 10 install frames containing 8 builds of 0.40 ms each on top of noisy baseline (same 0.25 ms mean over the
+    // first 10 + DrainFrames = 26 measured frames, using paired symmetric offsets around 0.25).
+    const double InstallNoise[10] = {0.20, 0.30, 0.22, 0.28, 0.24, 0.26, 0.19, 0.31, 0.21, 0.29};
+    for (int32 I = 0; I < 10; ++I)
+    {
+        const double BuildsMs = I < 8 ? 0.40 : 0.0;
+        Acc.RecordFrame(InstallNoise[I] + BuildsMs);
+    }
+
+    // Last tile installed: 2 late builds (0.80 ms total) arrive 3 EOP frames later inside the drain window.
+    Acc.MarkLastInstall();
+    TestFalse(TEXT("observer stays open while draining late GPU frames"), Acc.IsClosed());
+    for (int32 D = 0; D < FBlasAccounting::DrainFrames; ++D)
+    {
+        const double PairedNoise = 0.25 + ((D % 2 == 0) ? -0.03 : 0.03);
+        const double LateBuildsMs = (D == 2) ? 0.80 : 0.0;
+        Acc.RecordFrame(PairedNoise + LateBuildsMs);
+    }
+    TestTrue(TEXT("observer closes once DrainFrames arrive"), Acc.IsClosed());
+
+    // Subsequent scene/view frames after close must not pollute the result.
+    Acc.RecordFrame(50.0);
+    Acc.RecordFrame(25.0);
+
+    const FBlasAccounting::FResult Result = Acc.Summarize(10);
+    TestEqual(TEXT("baseline frames"), Result.BaselineFrames, 12);
+    TestEqual(TEXT("measured frames include drain window"), Result.MeasuredFrames, 10 + FBlasAccounting::DrainFrames);
+    TestNearlyEqual(TEXT("baseline ms per frame"), float(Result.BaselineMsPerFrame), 0.25f, 1e-4f);
+    TestNearlyEqual(TEXT("net ms above baseline includes late builds"), float(Result.AboveBaselineMs), 4.00f, 1e-3f);
+    TestNearlyEqual(TEXT("per-tile ms"), float(Result.PerTileMs), 0.40f, 1e-4f);
+
+    // Below-baseline jitter clamps cleanly at zero.
+    FBlasAccounting Quiet;
+    Quiet.RecordFrame(0.50);
+    Quiet.BeginDuring();
+    Quiet.RecordFrame(0.40);
+    Quiet.Close();
+    const FBlasAccounting::FResult QuietResult = Quiet.Summarize(4);
+    TestNearlyEqual(TEXT("above-baseline clamps at zero"), float(QuietResult.AboveBaselineMs), 0.0f, 1e-6f);
+    TestNearlyEqual(TEXT("per-tile clamps at zero"), float(QuietResult.PerTileMs), 0.0f, 1e-6f);
+    return !HasAnyErrors();
+}
 #endif

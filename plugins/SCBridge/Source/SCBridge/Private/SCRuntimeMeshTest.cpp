@@ -9,6 +9,7 @@
 #include "CoreMinimal.h"
 #include "GPUProfiler.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/ScopeLock.h"
 #include "StaticMeshAttributes.h"
 #include <atomic>
 
@@ -220,44 +221,104 @@ TUniquePtr<FSCPlainMeshData> BuildPlainTile(const FPlanetTile& Tile, bool bPlane
     return FSCMeshes::BuildPlain(Mesh, Error);
 }
 
+void FBlasAccounting::BeginDuring()
+{
+    FScopeLock Guard(&Lock);
+    if (Phase == EPhase::Before) Phase = EPhase::During;
+}
+
+void FBlasAccounting::MarkLastInstall()
+{
+    FScopeLock Guard(&Lock);
+    if (Phase == EPhase::During)
+    {
+        Phase = EPhase::Draining;
+        DrainedFrames = 0;
+    }
+    else if (Phase == EPhase::Before) Phase = EPhase::Closed;
+}
+
+void FBlasAccounting::Close()
+{
+    FScopeLock Guard(&Lock);
+    Phase = EPhase::Closed;
+}
+
+bool FBlasAccounting::IsClosed() const
+{
+    FScopeLock Guard(&Lock);
+    return Phase == EPhase::Closed;
+}
+
+bool FBlasAccounting::HasSamples() const
+{
+    FScopeLock Guard(&Lock);
+    return BeforeFrames > 0 || DuringFrames > 0;
+}
+
+void FBlasAccounting::RecordFrame(double BusyMs)
+{
+    const double ClampedMs = FMath::Max(0.0, BusyMs);
+    FScopeLock Guard(&Lock);
+    if (Phase == EPhase::Before)
+    {
+        BeforeSumMs += ClampedMs;
+        ++BeforeFrames;
+    }
+    else if (Phase == EPhase::During)
+    {
+        DuringSumMs += ClampedMs;
+        ++DuringFrames;
+    }
+    else if (Phase == EPhase::Draining)
+    {
+        DuringSumMs += ClampedMs;
+        ++DuringFrames;
+        if (++DrainedFrames >= DrainFrames) Phase = EPhase::Closed;
+    }
+}
+
+FBlasAccounting::FResult FBlasAccounting::Summarize(int32 TileCount) const
+{
+    FScopeLock Guard(&Lock);
+    FResult Out;
+    Out.BaselineFrames = BeforeFrames;
+    Out.MeasuredFrames = DuringFrames;
+    Out.BaselineMsPerFrame = BeforeFrames > 0 ? BeforeSumMs / BeforeFrames : 0.0;
+    Out.RawSumMs = DuringSumMs;
+    Out.AboveBaselineMs = FMath::Max(0.0, DuringSumMs - Out.BaselineMsPerFrame * DuringFrames);
+    Out.PerTileMs = TileCount > 0 ? Out.AboveBaselineMs / TileCount : 0.0;
+    return Out;
+}
+
 // Watches the renderer's RayTracingGeometry GPU stat (BLAS builds in DeferredShadingRenderer) across a test's
-// baseline and install windows. Lives outside SC_WITH_MESH_BUILDER so editor targets compile-check the RHI API.
+// baseline, install and post-install drain windows. Lives outside SC_WITH_MESH_BUILDER so editor targets compile-check
+// the RHI API.
 class FBlasObserver
 {
 public:
-    struct FWindow
-    {
-        std::atomic<int64> Nanoseconds = 0;
-        std::atomic<int32> Frames = 0;
-        double TotalMs() const { return double(Nanoseconds.load()) / 1e6; }
-    };
-    struct FState
-    {
-        std::atomic<bool> bDuring = false;
-        FWindow Before, During;
-    };
-
     void Begin()
     {
 #if HAS_GPU_STATS
         if (bActive) return;
-        State = MakeShared<FState>();
+        State = MakeShared<FBlasAccounting>();
         Token = ++GNextToken;
         bActive = true;
         UE::RHI::GPUProfiler::FGPUStat::SetGlobalObserver(FName(TEXT("RayTracingGeometry")),
-            [S = State](double BusyMs) {
-                FWindow& Target = S->bDuring.load(std::memory_order_acquire) ? S->During : S->Before;
-                Target.Nanoseconds.fetch_add(int64(FMath::RoundToInt64(BusyMs * 1e6)), std::memory_order_relaxed);
-                Target.Frames.fetch_add(1, std::memory_order_relaxed);
-            });
+            [S = State](double BusyMs) { S->RecordFrame(BusyMs); });
 #endif
     }
     void MarkDuring()
     {
-        if (State) State->bDuring.store(true, std::memory_order_release);
+        if (State) State->BeginDuring();
+    }
+    void MarkLastInstall()
+    {
+        if (State) State->MarkLastInstall();
     }
     void End()
     {
+        if (State) State->Close();
 #if HAS_GPU_STATS
         if (!bActive) return;
         bActive = false;
@@ -266,14 +327,9 @@ public:
     }
     ~FBlasObserver() { End(); }
 
-    double BeforeMeanMs() const
-    {
-        if (!State) return 0.0;
-        const int32 F = State->Before.Frames.load();
-        return F > 0 ? State->Before.TotalMs() / F : 0.0;
-    }
-    double DuringTotalMs() const { return State ? State->During.TotalMs() : 0.0; }
-    int32 DuringFrames() const { return State ? State->During.Frames.load() : 0; }
+    bool IsClosed() const { return !State || State->IsClosed(); }
+    bool HasSamples() const { return State && State->HasSamples(); }
+    FBlasAccounting::FResult Summarize(int32 TileCount) const { return State ? State->Summarize(TileCount) : FBlasAccounting::FResult{}; }
 
 private:
 #if HAS_GPU_STATS
@@ -281,7 +337,7 @@ private:
     uint64 Token = 0;
     bool bActive = false;
 #endif
-    TSharedPtr<FState> State;
+    TSharedPtr<FBlasAccounting> State;
 };
 
 void RingsTiles(TArray<FPlacedTile>& Out)
@@ -842,7 +898,11 @@ private:
         while ((FPlatformTime::Seconds() - FrameStart) * 1000.0 < BudgetMs && !bRefused && Work->Queue.Dequeue(Built)) Place(*Built);
         WorstTickMs = FMath::Max(WorstTickMs, (FPlatformTime::Seconds() - FrameStart) * 1000.0);
         if (Finished < Work->Jobs.Num() && !bRefused) return true;
-        if (DoneSeconds == 0) DoneSeconds = FPlatformTime::Seconds() - Work->StartSeconds;
+        if (DoneSeconds == 0)
+        {
+            DoneSeconds = FPlatformTime::Seconds() - Work->StartSeconds;
+            Blas.MarkLastInstall();
+        }
         if (bRings && !bRefused && TickViews()) return true;
         if (++FramesAfter < 60) return true; // the scene proxies exist and the last frames' cost is in
         Report();
@@ -917,10 +977,15 @@ private:
         const double Now = FPlatformTime::Seconds();
         if (Views.IsEmpty())
         {
+            ++RingsDrainFrames;
             // A tile has its scene proxy when its material's pipelines are compiled. One that never gets it shows in the
-            // line RUNTIME_MESH_DRAWN.
+            // line RUNTIME_MESH_DRAWN. Also wait for late GPU profiler frames from the final installs before closing the
+            // observer and starting the views (capped at 60 ticks if GPU stats are absent).
             const int32 Proxies = Algo::CountIf(Components, [](const auto& Component) { return Component.IsValid() && Component->GetSceneProxy(); });
-            if (Proxies < Components.Num() && Now - Work->StartSeconds < DoneSeconds + 30.0) return true;
+            const bool bProxiesReady = Proxies >= Components.Num() || Now - Work->StartSeconds >= DoneSeconds + 30.0;
+            const bool bBlasReady = Blas.IsClosed() || RingsDrainFrames >= 60 ||
+                                    (!Blas.HasSamples() && RingsDrainFrames >= SCRuntimeMeshTest::FBlasAccounting::DrainFrames);
+            if (!bProxiesReady || !bBlasReady) return true;
             return BeginViews();
         }
         if (!Views.IsValidIndex(ViewIndex) || !Camera.IsValid() || !Sun.IsValid())
@@ -1201,10 +1266,13 @@ private:
             ? FString::Printf(TEXT(" | plain: describe_ms=%.2f build_ms=%.2f rt_setup_ms=%.2f"),
                 SumDescribeMs / N, SumPlainBuildMs / N, SumRtSetupMs / N)
             : FString();
-        const FString BlasPart = Blas.DuringFrames() > 0
-            ? FString::Printf(TEXT(" | blas: gpu_total_ms=%.3f mean_ms=%.3f baseline_ms=%.3f frames=%d"),
-                Blas.DuringTotalMs(), Blas.DuringTotalMs() / N, Blas.BeforeMeanMs(), Blas.DuringFrames())
-            : FString(TEXT(" | blas: unavailable"));
+        const SCRuntimeMeshTest::FBlasAccounting::FResult BlasResult = Blas.Summarize(Components.Num());
+        const FString BlasPart = BlasResult.MeasuredFrames > 0
+            ? FString::Printf(
+                  TEXT(" | rt_geometry_gpu: frames=%d baseline_ms_per_frame=%.3f(%d) raw_sum_ms=%.3f above_baseline_ms=%.3f per_tile_ms=%.3f"),
+                  BlasResult.MeasuredFrames, BlasResult.BaselineMsPerFrame, BlasResult.BaselineFrames, BlasResult.RawSumMs,
+                  BlasResult.AboveBaselineMs, BlasResult.PerTileMs)
+            : FString(TEXT(" | rt_geometry_gpu: unavailable"));
         UE_LOGF(LogSCRuntimeMesh, Display,
             "RUNTIME_MESH_DONE test=%ls meshes=%d failed=%d refused=%d pages_in_use=%u triangles=%d workers=%d worker_wall_s=%.2f all_placed_s=%.2f | "
             "mean per mesh: nanite_ms=%.2f distance_field_ms=%.2f cards_ms=%.2f fallback_ms=%.2f collision_ms=%.2f cards=%.1f pages=%.1f bytes=%lld | "
@@ -1250,7 +1318,7 @@ private:
     double SumDescribeMs = 0, SumPlainBuildMs = 0, SumRtSetupMs = 0;
     double DoneSeconds = 0, LastPlaceSeconds = 0, WorstTickMs = 0, WorstInstallMs = 0;
     int64 TotalBytes = 0;
-    int32 Finished = 0, Failed = 0, FramesAfter = 0;
+    int32 Finished = 0, Failed = 0, FramesAfter = 0, RingsDrainFrames = 0;
     bool bLaunched = false, bRefused = false, bActive = false, bCleared = false, bCsvCapture = false;
 };
 

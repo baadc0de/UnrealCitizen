@@ -156,7 +156,8 @@ public:
         bool bBuildCollision, bool bWait, FSCMeshBuildStats& Stats, FString& Error);
     /** Any thread; touches no UObjects. Turns Data into plain LOD 0 render data with full-precision tangents and
      *  all UV channels, sRGB vertex colours, sections, bounds, UV densities and the ray tracing representation from
-     *  the same triangles; no Nanite, distance field, cards or collision. */
+     *  the same triangles; no Nanite, distance field, cards or collision.
+     *  One build per Data at a time: FMeshDescription::GetPolygonGroupTriangles may populate an internal index. */
     static TUniquePtr<FSCPlainMeshData> BuildPlain(const FSCDerivedMesh& Data, FString& Error);
     /** Game thread. Installs worker-built plain render data into a new transient static mesh and fills Stats.
      *  Built.Stats stays valid and receives InstallMs. */

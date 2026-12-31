@@ -4,6 +4,7 @@
 #pragma once
 #include "Components.h"
 #include "CoreMinimal.h"
+#include "HAL/CriticalSection.h"
 #include "SCMeshes.h"
 #include "SCTerrainTile.h"
 
@@ -155,6 +156,45 @@ struct FBareMesh
 
 /** Builds the triangles of a bare job (`BareTile` or `Ring`). */
 FBareMesh BuildBareMesh(const FJob& Job);
+
+/** Pure accounting for the scene-wide RayTracingGeometry GPU stat across a run: idle baseline frames before Launch,
+ *  install frames during placement, and DrainFrames additional end-of-pipe frames after the last install so late GPU
+ *  results from the final tiles arrive before the window closes. Thread-safe between game thread and EOP workers. */
+class FBlasAccounting
+{
+public:
+    /** EOP frames counted after the last install before closing: covers render-thread queueing, multi-frame GPU
+     *  execution lag, EOP profiler readback, and ProcessBuildRequests spillover across frames. */
+    static constexpr int32 DrainFrames = 16;
+
+    struct FResult
+    {
+        int32 BaselineFrames = 0;
+        int32 MeasuredFrames = 0;
+        double BaselineMsPerFrame = 0.0; ///< mean RayTracingGeometry GPU busy ms per idle frame
+        double RawSumMs = 0.0;           ///< total RayTracingGeometry GPU busy ms across MeasuredFrames
+        double AboveBaselineMs = 0.0;    ///< max(0, RawSumMs - BaselineMsPerFrame * MeasuredFrames)
+        double PerTileMs = 0.0;          ///< AboveBaselineMs / TileCount (0 when TileCount <= 0)
+    };
+
+    void BeginDuring();
+    void MarkLastInstall();
+    void Close();
+    bool IsClosed() const;
+    bool HasSamples() const;
+    void RecordFrame(double BusyMs);
+    FResult Summarize(int32 TileCount) const;
+
+private:
+    enum class EPhase : uint8 { Before, During, Draining, Closed };
+    mutable FCriticalSection Lock;
+    EPhase Phase = EPhase::Before;
+    double BeforeSumMs = 0.0;
+    double DuringSumMs = 0.0;
+    int32 BeforeFrames = 0;
+    int32 DuringFrames = 0;
+    int32 DrainedFrames = 0;
+};
 
 /** `r.Shadow.Virtual.Clipmap.LastLevel`, set to 25 for the rings run and put back when it ends (WP-W9 section 5.4). */
 class FScopedClipmapLastLevel
