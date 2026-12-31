@@ -15,5 +15,5 @@ TSharedRef<FJsonObject> Dispatch(UWorld* World, const FString& Path, const TShar
 /** Evaluate one poll of a deferred /planet/pose wait bound to a specific (ExpectedLoadId, ExpectedPoseId).
  *  Returns nullptr while still waiting, or the reply once settled, superseded, unloaded, replaced, failed or timed out. */
 TSharedPtr<FJsonObject> PollPoseWait(UWorld* World, uint64 ExpectedLoadId, uint64 ExpectedPoseId,
-                                     double StartedWallS, bool bTimedOut);
+                                     double StartedWallS, bool bTimedOut, bool bWaitForLegEnd = false);
 } // namespace UCPlanetRpc

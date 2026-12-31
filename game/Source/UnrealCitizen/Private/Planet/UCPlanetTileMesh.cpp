@@ -7,7 +7,8 @@
 namespace UCPlanetTileMesh
 {
 bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, double BodyRadiusM,
-              FSCDerivedMesh& OutMesh, FUCPlanetTilePlacement& OutPlacement, FString& OutError, TOptional<int32> SeaMm)
+              FSCDerivedMesh& OutMesh, FUCPlanetTilePlacement& OutPlacement, FString& OutError,
+              TOptional<int32> SeaMm, bool bEnableNanite)
 {
     constexpr int32 Quads = int32(UC_PLANET_TILE_SIDE) - 3; // 64
     if (Posts.Num() != int32(UC_PLANET_TILE_POSTS) || BodyRadiusM <= 0.0 || UcTile.face >= 6 || UcTile.level > SCPlanetLattice::MaxLevel)
@@ -47,6 +48,7 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
         OutPlacement.MinHeightM = OutPlacement.MaxHeightM = double(*SeaMm) * 0.001;
         OutMesh = FSCDerivedMesh();
         UCPlanetSea::Append(UcTile, Posts, BodyRadiusM, *SeaMm, OutPlacement.RelativeTransform, OutMesh);
+        OutMesh.bEnableNanite = bEnableNanite;
         return true;
     }
 
@@ -80,7 +82,7 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
         OutPlacement.MaxHeightM = FMath::Max(OutPlacement.MaxHeightM, double(*SeaMm) * 0.001);
         UCPlanetSea::Append(UcTile, Posts, BodyRadiusM, *SeaMm, OutPlacement.RelativeTransform, OutMesh);
     }
-    OutMesh.bEnableNanite = false;
+    OutMesh.bEnableNanite = bEnableNanite;
     return true;
 }
 } // namespace UCPlanetTileMesh

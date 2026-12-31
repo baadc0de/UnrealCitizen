@@ -98,8 +98,8 @@ FUCPlanetPose PoseAt(const FUCPlanetLeg& Leg, double TimeS, TFunctionRef<double(
     }
 
     const double U = FMath::Clamp((TimeS - K0.TimeS) / Dt, 0.0, 1.0);
-    // Cubic smoothstep easing: C1-smooth, zero velocity at keys, bit-exact at endpoints.
-    const double S = U * U * (3.0 - 2.0 * U);
+    // Cubic smoothstep easing by default (C1-smooth, zero velocity at keys); linear when constant flight speed is asked.
+    const double S = Leg.bLinear ? U : (U * U * (3.0 - 2.0 * U));
 
     const FKeyFrame F0 = KeyFrame(K0);
     const FKeyFrame F1 = KeyFrame(K1);

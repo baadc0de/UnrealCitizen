@@ -62,6 +62,7 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
     check(Skirt.GetValue() == SkirtSlot);
     Attributes.GetPolygonGroupMaterialSlotNames()[Skirt] = TEXT("Slot_2");
     Out.MaterialNames.Add(TEXT("SeaSkirt"));
+    Out.NoShadowSlots.Add(SkirtSlot);
     auto Positions = Attributes.GetVertexPositions();
     auto Normals = Attributes.GetVertexInstanceNormals();
     auto Tangents = Attributes.GetVertexInstanceTangents();
