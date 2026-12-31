@@ -9,7 +9,9 @@
 #include "MeshUVChannelInfo.h"
 #include "Serialization/CustomVersion.h"
 
+class AActor;
 class FStaticMeshRenderData;
+class USceneComponent;
 class UStaticMesh;
 class UMaterialInterface;
 class UBodySetup;
@@ -122,6 +124,9 @@ struct SCBRIDGE_API FSCPlainMeshData
 class SCBRIDGE_API FSCMeshes
 {
 public:
+    /** Fog primitives affect rendering without representing parts of the inspected model. */
+    static bool IsInspectionComponent(const USceneComponent* Component);
+    static FBox InspectionBounds(const AActor& Actor);
     static FSCDerivedMesh Select(const FSCDerivedMesh& Data, const TArray<FTriangleID>& Triangles);
     /** Collision-only mesh of the game colliders owned by Owner (INDEX_NONE: all), non-Nanite. */
     static FSCDerivedMesh SelectPhysics(const FSCDerivedMesh& Data, int32 Owner);

@@ -1,5 +1,6 @@
 // Package import entry points: synchronous Import over FSCImportJob, per-world vehicle registry, verification.
 #include "SCImporter.h"
+#include "SCMeshes.h"
 #include "SCEnvironment.h"
 #include "SCImportJob.h"
 #include "SCVehicle.h"
@@ -72,7 +73,7 @@ ASCVehicle* USCImportLibrary::ImportVehicleFrom(UWorld* World, FSCPackageSource&
     {
         // Test/UI convenience: keep the complete model above the Viewer floor.
         // 100 cm is display clearance, not a game-data value. C++ Import honors ActorTransform verbatim.
-        const FBox Bounds = Vehicle->GetComponentsBoundingBox(true);
+        const FBox Bounds = FSCMeshes::InspectionBounds(*Vehicle);
         if (Bounds.IsValid) Vehicle->AddActorWorldOffset(FVector(0, 0, 100.0 - Bounds.Min.Z));
     }
     return Result.Vehicle.Get();
@@ -158,7 +159,7 @@ bool FSCImporter::Verify(const FString& Folder, const FString& Tar, UWorld* Worl
         Unload(World);
         return false;
     }
-    const FBox Bounds = First.Vehicle->GetComponentsBoundingBox(true);
+    const FBox Bounds = FSCMeshes::InspectionBounds(*First.Vehicle);
     bool bHitHull = false;
     for (int32 X = 1; X < 10 && !bHitHull; ++X)
         for (int32 Y = 1; Y < 10 && !bHitHull; ++Y)

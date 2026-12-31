@@ -74,18 +74,19 @@ public:
      *  sources of a glow or a lens flare; about a third of a ship's or hangar's lit lights) and not with a projector that has no
      *  texture (StarCitizen.exe 4.10.201.48085 sub_1408b5470, sub_146e13240). Packages without the field light everything. */
     static bool LightsSurfaces(const TSharedPtr<FJsonObject>& Light);
+    static bool LightsFog(const TSharedPtr<FJsonObject>& Light);
+    static void ApplyFog(ULightComponent& Light, const FSCImportedLightState& State, bool bMegaLightsActive);
     /** Beam length (m) of a focused projector (FSCStarEngine::BeamLength); 0 for every other light. */
     static double BeamLengthM(const TSharedPtr<FJsonObject>& Light);
     /**
-     * The distance law of a point or projector light: candela / (max(d, BulbM) + OffsetM)^2, d in metres from its authored
+     * The bulb-offset parameters for a local light: candela / (max(d, BulbM) + OffsetM)^2, d in metres from its authored
      * position (the engine fork's bulb offset law). A focused projector's light point lies its beam length behind that position, inside
      * the fixture, where a traced shadow would never let it out; so the light stays at its lens and the law carries the length:
      * exact on the axis, and the square beam is narrower by the bulb's radius.
      */
     struct FDistanceLaw { double BulbM = 0, OffsetM = 0; };
     static FDistanceLaw DistanceLaw(const TSharedPtr<FJsonObject>& Light);
-    // The component class Build creates for a light record; nullptr for the records it builds nothing for (the
-    // ambient proxy, a light that lights no surface, a foreign transform basis, an unknown kind).
+    // The component class for a supported light that contributes to surfaces or fog in the exported basis.
     static UClass* ComponentClass(const TSharedPtr<FJsonObject>& Light);
     // Fallback shadow rule (no MegaLights) of one scene instance: the upper-quartile attenuation radius (metres) of
     // its point, spot and area records.
@@ -94,7 +95,7 @@ public:
     // intensity rule in candela units, shadow flags and gobo materials.
     static bool Verify(ASCVehicle* Vehicle);
     // Diagnostic: the Top local lights of World by unshadowed illuminance (lux at normal incidence, UE's photometric
-    // model: candela / d^2, attenuation window, spot cone) at a world point, each with a visibility trace to the point.
+    // model: candela / d^2, attenuation window, spot cone, diffuse scale) at a world point, with a visibility trace.
     // ReceiverChannels (lighting-channel bits of the surface at Point; 0 = ignore channels) leaves out the lights
     // that cannot shade that surface and reports them as `gated`.
     static TArray<FString> Probe(const UWorld* World, const FVector& Point, const AActor* Ignore, int32 Top, uint8 ReceiverChannels = 0);

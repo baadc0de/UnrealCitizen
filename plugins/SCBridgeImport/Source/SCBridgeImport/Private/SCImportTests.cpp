@@ -19,6 +19,11 @@
 #include "SCImporter.h"
 #include "SCImportJob.h"
 #include "SCLightImporter.h"
+#include "SCFogVolumeImporter.h"
+#include "SCVolumetricFog.h"
+#include "Components/ExponentialHeightFogComponent.h"
+#include "Engine/ExponentialHeightFog.h"
+#include "EngineUtils.h"
 #include "SCProjectorCollisionSlots.h"
 #include "SCProcessedCache.h"
 #include "SCProcessedMeshCache.h"
@@ -332,7 +337,7 @@ bool ImportIndexedShip(FIndexedShipFixture& Source, const FString& CacheDir, FIn
     if (!FSCImporter::Import(Source, Options, Result) || !Result.Vehicle.IsValid()) return false;
     const ASCVehicle& Ship = *Result.Vehicle.Get();
     Snapshot.GeometryHash = Result.ContentHashes.FindRef(TEXT("triangle.glb"));
-    Snapshot.Bounds = Ship.GetComponentsBoundingBox(true);
+    Snapshot.Bounds = FSCMeshes::InspectionBounds(Ship);
     Snapshot.Lights = Ship.Lights.Num();
     Snapshot.Doors = Ship.DoorRecords.Num();
     for (const ULightComponent* Light : Ship.Lights) Snapshot.LightIntensity += Light->Intensity;
@@ -708,6 +713,122 @@ bool FSCReaderFragmentCharacters::RunTest(const FString&)
     TestTrue(TEXT("A fragment without scopes stays, for every rig"), Clip.Fragments[2].Scopes.IsEmpty() && Clip.Fragments[2].Contexts.IsEmpty());
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCFogVolumesTest, "SCBridge.Fog.Volumes",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCFogVolumesTest::RunTest(const FString&)
+{
+    FMemorySource Source;
+    Source.Add(TEXT("scene.json"), TEXT(R"({"version":2,"export_kind":"Decomposed","root_entity":{"entity_name":"Fixture"},
+        "fog_volumes":[{"name":"Box","transform_basis":"cryengine_z_up","position":[2,1,3],
+            "rotation":[0.70710678,0,0,0.70710678],"scale":[1,2,1],
+            "params":{"active":true,"volumeType":1,"size":{"x":4,"y":3,"z":2},"globalDensity":0.125,"softEdges":0.5}}],
+        "interiors":[{"name":"Hold","fog_volumes":[{"name":"Ellipsoid","transform_basis":"cryengine_z_up",
+            "params":{"volumeType":0,"size":{"x":2,"y":3,"z":4},"globalDensity":0.25,"color":{"r":0.5,"g":0.25,"b":1}}}]}]})"));
+    FSCSceneManifest Scene;
+    FString Error;
+    if (!TestTrue(TEXT("read scene"), FSCPackageReader::Read(Source, Scene, Error)) ||
+        !TestEqual(TEXT("root volume"), Scene.Root.FogVolumeJson.Num(), 1) ||
+        !TestEqual(TEXT("interior"), Scene.Interiors.Num(), 1)) return false;
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    auto* Vehicle = World->SpawnActor<ASCVehicle>();
+    ON_SCOPE_EXIT { Vehicle->Destroy(); World->DestroyWorld(false); };
+    TArray<FString> Warnings;
+    auto* Host = World->GetSubsystem<USCVolumetricFog>();
+    Host->SetLowQuality(false);
+    SCFogVolumeImporter::Build(Scene.Root.FogVolumeJson, *Vehicle, *Vehicle->GetRootComponent(), false, Warnings);
+    SCFogVolumeImporter::Build(Scene.Interiors[0].Container.FogVolumeJson, *Vehicle, *Vehicle->GetRootComponent(), false, Warnings);
+    TestTrue(TEXT("records build without warnings"), Warnings.IsEmpty());
+    TArray<USCFogVolumeComponent*> Volumes;
+    Vehicle->GetComponents(Volumes);
+    if (!TestEqual(TEXT("box and ellipsoid components"), Volumes.Num(), 2)) return false;
+    auto* const* BoxEntry = Volumes.FindByPredicate([](const USCFogVolumeComponent* C) { return C->GetRelativeLocation().Z > 0; });
+    if (!TestNotNull(TEXT("box at the authored height"), BoxEntry)) return false;
+    const auto* Box = *BoxEntry;
+    TestEqual(TEXT("metres and Cry basis"), Box->GetRelativeLocation(), FVector(100, 200, 300));
+    TestTrue(TEXT("rotation follows authored X axis"), Box->GetRelativeRotation().Vector().Equals(FVector::ForwardVector, 1e-4));
+    TestTrue(TEXT("dimensions include entity scale"),
+        (Box->GetStaticMesh()->GetBounds().BoxExtent * Box->GetRelativeScale3D()).Equals(FVector(200, 300, 100)));
+    float Extinction = 0.f;
+    TestTrue(TEXT("material consumes extinction per metre"),
+        Box->GetMaterial(0)->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Extinction")), Extinction));
+    TestEqual(TEXT("one scale applies to authored density"), Extinction, 0.03125f);
+    for (const auto* Volume : Volumes)
+    {
+        TestEqual(TEXT("noncolliding volume"), Volume->GetCollisionEnabled(), ECollisionEnabled::NoCollision);
+        TestTrue(TEXT("voxelization uses the non-Nanite mesh"), Volume->IsDisallowNanite());
+    }
+
+    TActorIterator<AExponentialHeightFog> Fog(World);
+    if (!TestTrue(TEXT("volumes hold a fog actor"), bool(Fog))) return false;
+    auto* FogActor = *Fog;
+    Host->SetSky(FSCVolumetricFogSky{FVector::ZeroVector, 0.01f, 0.3f, 0.7f, 10000.f});
+    const auto* SkyFog = Host->GetSkyFog();
+    TestTrue(TEXT("sky shares the volume host"), SkyFog && SkyFog->GetOwner() == FogActor);
+    Host->SetLowQuality(true);
+    TestFalse(TEXT("low quality hides the volume"), Volumes[0]->IsVisible());
+    TestTrue(TEXT("an independent sky request keeps the host"), IsValid(FogActor));
+    Host->SetSky({});
+    TestFalse(TEXT("disabled haze does not need a host"), bool(TActorIterator<AExponentialHeightFog>(World)));
+    Host->SetLowQuality(false);
+    TestTrue(TEXT("restoring quality shows the volume"), Volumes[0]->IsVisible());
+    const TActorIterator<AExponentialHeightFog> RestoredFog(World);
+    if (!TestTrue(TEXT("restoring quality recreates the host"), bool(RestoredFog))) return false;
+    FogActor = *RestoredFog;
+    Volumes[0]->UnregisterComponent();
+    TestTrue(TEXT("remaining volume holds the host"), IsValid(FogActor));
+    Volumes[1]->UnregisterComponent();
+    TestFalse(TEXT("last volume releases the host"), bool(TActorIterator<AExponentialHeightFog>(World)));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCFogViewerGeometryTest, "SCBridge.Fog.ViewerGeometry",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCFogViewerGeometryTest::RunTest(const FString&)
+{
+    auto* Viewer = USCViewerSubsystem::CreateHeadless();
+    if (!TestNotNull(TEXT("viewer"), Viewer)) return false;
+    ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
+    UWorld* World = Viewer->GetGameInstance()->GetWorld();
+    auto* Vehicle = World->SpawnActor<ASCVehicle>();
+    auto* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+    auto AddMesh = [&](UStaticMeshComponent* Mesh, const FVector& Position) {
+        Vehicle->AddInstanceComponent(Mesh);
+        Mesh->SetupAttachment(Vehicle->GetRootComponent());
+        Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Mesh->SetStaticMesh(Cube);
+        Mesh->SetRelativeLocation(Position);
+        Mesh->RegisterComponent();
+    };
+    auto* Part = NewObject<UStaticMeshComponent>(Vehicle);
+    auto* OtherPart = NewObject<UStaticMeshComponent>(Vehicle);
+    AddMesh(Part, FVector::ZeroVector);
+    AddMesh(OtherPart, FVector(100, 0, 0));
+    Viewer->AdoptPackageVehicle(Vehicle);
+    const FBox Measured = Vehicle->ExplorationBounds();
+
+    auto* Fog = NewObject<USCFogVolumeComponent>(Vehicle);
+    AddMesh(Fog, FVector(10000, 0, 0));
+    auto* Host = World->GetSubsystem<USCVolumetricFog>();
+    Host->SetLowQuality(false);
+    TestTrue(TEXT("the fog does not extend measured bounds"), Vehicle->ExplorationBounds().Equals(Measured));
+
+    Viewer->IsolateComponent(Part);
+    TestFalse(TEXT("normal geometry is isolated"), OtherPart->GetVisibleFlag());
+    TestTrue(TEXT("isolation leaves the visible fog alone"), Fog->GetVisibleFlag());
+    Host->SetLowQuality(true);
+    Viewer->FrameAll();
+    TestTrue(TEXT("normal geometry is restored"), OtherPart->GetVisibleFlag());
+    TestFalse(TEXT("clearing isolation leaves disabled haze off"), Fog->GetVisibleFlag());
+    Viewer->IsolateComponent(Part);
+    Host->SetLowQuality(false);
+    Viewer->FrameAll();
+    TestTrue(TEXT("clearing isolation leaves re-enabled haze on"), Fog->GetVisibleFlag());
+    Viewer->IsolateComponent(Fog);
+    TestFalse(TEXT("a fog volume cannot be the isolation target"), Viewer->IsComponentIsolationActive());
+    TestTrue(TEXT("selecting fog leaves the model visible"), OtherPart->GetVisibleFlag());
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderItemClip, "SCBridge.Rig.ItemClipReceiver",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCReaderItemClip::RunTest(const FString&)
