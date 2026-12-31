@@ -1293,3 +1293,101 @@ pub fn write_ablate(folder: &Path, planet: &Planet, threads: usize) -> Result<()
     measure_all_edges_at(planet, 4_000.0, 128, threads);
     Ok(())
 }
+
+/// Measure bake time, single-thread `post` time, and whole-body mountain character stats.
+pub fn write_stats(planet: &Planet, bake_s: f64, _threads: usize) -> Result<(), String> {
+    let k = planet.k();
+    let side = 1u32 << k;
+    let mix = |mut z: u64| -> u64 {
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    const TIMED_POSTS: usize = 200_000;
+    let scattered: Vec<PostAddr> = (0..TIMED_POSTS as u64)
+        .map(|q| {
+            let z = mix(q + 1);
+            PostAddr::new(
+                planet.body().id,
+                (z % 6) as u8,
+                k,
+                z as u32 % (side + 1),
+                (z >> 32) as u32 % (side + 1),
+            )
+        })
+        .collect();
+    let walk_addrs: Vec<PostAddr> = (0..TIMED_POSTS as u32)
+        .map(|q| PostAddr::new(planet.body().id, 0, k, (side - TIMED_POSTS as u32) / 2 + q, side / 2))
+        .collect();
+    let time_posts = |addrs: &[PostAddr]| -> f64 {
+        let start = std::time::Instant::now();
+        let mut acc = 0i64;
+        for &a in addrs {
+            acc = acc.wrapping_add(i64::from(std::hint::black_box(planet.post(std::hint::black_box(a), k)).height_mm));
+        }
+        std::hint::black_box(acc);
+        start.elapsed().as_nanos() as f64 / addrs.len() as f64
+    };
+    let scattered_ns = time_posts(&scattered);
+    let walk_ns = time_posts(&walk_addrs);
+
+    // Whole-body land & mountain character statistics over 60,000 scattered samples.
+    let (mut min_h, mut max_h, mut sum_h) = (f64::INFINITY, f64::NEG_INFINITY, 0.0f64);
+    let (mut land_n, mut flat_n, mut slope_sum) = (0usize, 0usize, 0.0f64);
+    let (mut mtn_n, mut mtn_h_sum, mut mtn_slope_sum) = (0usize, 0.0f64, 0.0f64);
+    for q in 0..60_000u64 {
+        let z = mix(0xBEEF ^ (q + 1));
+        let a = PostAddr::new(
+            planet.body().id,
+            (z % 6) as u8,
+            k,
+            z as u32 % (side + 1),
+            (z >> 32) as u32 % (side + 1),
+        );
+        let d = a.direction();
+        let h = f64::from(planet.post(a, k).height_mm) * 0.001;
+        if h <= 0.0 {
+            continue;
+        }
+        land_n += 1;
+        min_h = min_h.min(h);
+        max_h = max_h.max(h);
+        sum_h += h;
+        let (e, n) = compass(d);
+        let hx = height_at_detail(planet, walk(d, e, 250.0), k);
+        let hy = height_at_detail(planet, walk(d, n, 250.0), k);
+        let sl = ((hx - h) / 250.0).hypot((hy - h) / 250.0);
+        slope_sum += sl;
+        if sl < 0.0875 {
+            // < 5 degrees
+            flat_n += 1;
+        }
+        if h > 500.0 && sl > 0.14 {
+            mtn_n += 1;
+            mtn_h_sum += h;
+            mtn_slope_sum += sl;
+        }
+    }
+    let hex = |bytes: [u8; 32]| -> String {
+        let mut s = String::with_capacity(64);
+        for b in bytes {
+            use std::fmt::Write as _;
+            let _ = write!(s, "{b:02x}");
+        }
+        s
+    };
+    println!(
+        "DIGESTS map={} probe={}",
+        hex(planet.map_digest()),
+        hex(planet.probe_hash()),
+    );
+    println!(
+        "STATS bake_s={bake_s:.3} scattered_ns={scattered_ns:.1} walk_ns={walk_ns:.1} | land_n={land_n} h_min={min_h:.1} h_mean={:.1} h_max={max_h:.1} slope_mean={:.4} flat_pct={:.1}% | mtn_n={mtn_n} mtn_h_mean={:.1} mtn_slope_mean={:.4}",
+        sum_h / land_n.max(1) as f64,
+        slope_sum / land_n.max(1) as f64,
+        100.0 * flat_n as f64 / land_n.max(1) as f64,
+        mtn_h_sum / mtn_n.max(1) as f64,
+        mtn_slope_sum / mtn_n.max(1) as f64,
+    );
+    Ok(())
+}

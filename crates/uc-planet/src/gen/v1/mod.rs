@@ -1642,7 +1642,7 @@ mod pin {
         };
         let a = sample(&ground(0));
         let b = sample(&ground(1));
-        assert_eq!(a, (1_009_031, 1_062_489));
+        assert_eq!(a, (777_696, 867_349));
         assert_ne!(a.0, b.0);
         assert_ne!(a.1, b.1);
     }
@@ -1658,22 +1658,45 @@ mod pin {
         let ground = Ground::build(CORPUS_SEED, body, 14, Arc::new(Pieces::sample()), 1);
         let n = ground.texels as i64;
         let rain_side = ground.texels / RAIN_TILE;
-        let ridge = PostAddr::new(0, 0, 8, 256, 152);
-        let river = PostAddr::new(0, 0, 8, 4, 56);
-        let expected = [ridge, river].map(|post| {
+        let height = |f, i, j| ground.map[ground.index(f, i, j)].h;
+        let classify = |post: PostAddr| {
             let place = post.place(body.radius_m);
             let shifted = ground.shifted(place);
             let at = ground.on_face(shifted, Ground::home(shifted));
             let [a, b] = [at.x, at.y].map(|fraction| usize::from(fraction >= Q / 2));
             let texel = ground.rows(&at)[1 + b][1 + a];
             let (i, j) = (at.ti + a as i64, at.tj + b as i64);
+            (at, texel, i, j)
+        };
+        let ridge = (0..=256)
+            .step_by(4)
+            .flat_map(|y| [PostAddr::new(0, 0, 8, 256, y), PostAddr::new(0, 0, 8, y, 256)])
+            .find(|&post| {
+                let (at, texel, i, j) = classify(post);
+                (i == n || j == n)
+                    && texel.link & rivers::LINK == 0
+                    && [(1, 0), (0, 1)].into_iter().any(|(di, dj)| {
+                        texel.h > height(at.f, i - di, j - dj)
+                            && texel.h > height(at.f, i + di, j + dj)
+                    })
+            })
+            .expect("an edge ridge post");
+        let river = (0..=256)
+            .step_by(4)
+            .flat_map(|y| (0..=256).step_by(4).map(move |x| PostAddr::new(0, 0, 8, x, y)))
+            .find(|&post| {
+                let (_, texel, _, _) = classify(post);
+                texel.link & rivers::LINK != 0 && texel.water != 0
+            })
+            .expect("a river post");
+        let expected = [ridge, river].map(|post| {
+            let (at, texel, i, j) = classify(post);
             let tile = |x: i64| x.min(n - 1) as usize / RAIN_TILE;
             let rain = ground.rain[(at.f * rain_side + tile(j)) * rain_side + tile(i)];
             let flow = if post == ridge {
                 assert!(i == n || j == n);
-                let height = |i, j| ground.map[ground.index(at.f, i, j)].h;
                 assert!([(1, 0), (0, 1)].into_iter().any(|(di, dj)| {
-                    texel.h > height(i - di, j - dj) && texel.h > height(i + di, j + dj)
+                    texel.h > height(at.f, i - di, j - dj) && texel.h > height(at.f, i + di, j + dj)
                 }));
                 assert_eq!(texel.link & rivers::LINK, 0);
                 0

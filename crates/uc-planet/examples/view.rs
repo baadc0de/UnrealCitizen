@@ -38,7 +38,7 @@ const K: u8 = 21;
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: view <library> <picture-directory> [--climate|--atlas-only|--paint|--paint-land|--paint-orbit|--edge|--edge-ablate]";
+    let usage = "usage: view <library> <picture-directory> [--climate|--atlas-only|--paint|--paint-land|--paint-orbit|--edge|--edge-ablate|--edge-stats]";
     let library = PathBuf::from(args.next().ok_or(usage)?);
     let folder = PathBuf::from(args.next().ok_or(usage)?);
     let flag = args.next();
@@ -56,6 +56,7 @@ fn main() -> Result<(), String> {
                 | "--paint-orbit"
                 | "--edge"
                 | "--edge-ablate"
+                | "--edge-stats"
         )
     {
         return Err(usage.into());
@@ -63,12 +64,17 @@ fn main() -> Result<(), String> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     let pieces = Arc::new(Pieces::open(&library)?);
     fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    if matches!(mode, "--edge" | "--edge-ablate") {
+    if matches!(mode, "--edge" | "--edge-ablate" | "--edge-stats") {
+        let bake_start = std::time::Instant::now();
         let planet = Planet::new(edge::BIG_SEED, edge::BIG_BODY, pieces, threads)?;
-        return if mode == "--edge-ablate" {
-            edge::write_ablate(&folder, &planet, threads)
-        } else {
-            edge::write(&folder, &planet, threads)
+        let bake_s = bake_start.elapsed().as_secs_f64();
+        return match mode {
+            "--edge-stats" => edge::write_stats(&planet, bake_s, threads),
+            "--edge-ablate" => edge::write_ablate(&folder, &planet, threads),
+            _ => {
+                edge::write_stats(&planet, bake_s, threads)?;
+                edge::write(&folder, &planet, threads)
+            }
         };
     }
     let planet = Planet::new(1, BODY, pieces, threads)?;
