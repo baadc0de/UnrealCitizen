@@ -14,7 +14,7 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     Tile.i = Tile.j = 2048;
     constexpr double RadiusM = 1000000.0;
     constexpr int32 Quads = UC_PLANET_TILE_SIDE - 3;
-    const FVector Up = SCPlanetLattice::NodeCenterDirection({Tile.face, Tile.level, Tile.i, Tile.j});
+    const FVector Up = SCPlanetLattice::NodeCenterDirection({uint8(Tile.face), uint8(Tile.level), Tile.i, Tile.j});
     const FVector AxisX = FVector::VectorPlaneProject(FVector::XAxisVector, Up).GetSafeNormal();
     const FVector AxisY = FVector::CrossProduct(Up, AxisX);
     for (int32 I = 0; I < 3; ++I)

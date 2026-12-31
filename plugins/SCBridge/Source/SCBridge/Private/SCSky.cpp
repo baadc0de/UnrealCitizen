@@ -14,6 +14,12 @@ DEFINE_LOG_CATEGORY_STATIC(LogSCSky, Log, All);
 
 namespace
 {
+IConsoleVariable* AerialDepth()
+{
+    return IConsoleManager::Get().FindConsoleVariable(TEXT("r.SkyAtmosphere.AerialPerspectiveLUT.Depth"));
+}
+const FName BodyAerialDepthTag(TEXT("SCSkyBody"));
+
 /** The world's actor of a kind, one that is drawn before a hidden one. */
 template <typename T, typename C> T* Find(UWorld& World, C Component)
 {
@@ -193,7 +199,10 @@ void FSCSky::Apply(const FSCSkyState& State)
 void FSCSky::InstallBody(UWorld& World, const FSCSkyBody& Body, const FVector& CameraCm)
 {
     Install(World, &CameraCm);
+    if (IConsoleVariable* Depth = AerialDepth(); Depth && AerialDepthKm == 0.f)
+        BaseAerialDepthKm = Depth->GetFloat();
     SetBody(Body);
+    if (ASkyLight* A = SkyLight.Get(); A && A->GetActorLocation() != CameraCm) A->SetActorLocation(CameraCm);
 }
 
 void FSCSky::SetBody(const FSCSkyBody& Body)
@@ -227,6 +236,25 @@ void FSCSky::ApplyBody(const FVector& CameraCm, const FVector& WantedSun, float 
     TurnSun(WantedSun);
     if (ADirectionalLight* A = Sun.Get(); A && A->GetLightComponent()->Intensity != Lux)
         A->GetLightComponent()->SetIntensity(Lux);
+    if (const ASkyAtmosphere* A = Air.Get(); A && BaseAerialDepthKm > 0.f)
+    {
+        const double RadiusKm = A->GetComponent()->BottomRadius;
+        const double CameraRadiusKm = FVector::Distance(CameraCm, A->GetActorLocation()) * 1e-5;
+        const double HorizonKm = FMath::Sqrt(FMath::Max(0.0, FMath::Square(CameraRadiusKm) - FMath::Square(RadiusKm)));
+        // Keep the lookup deep enough to reach the limb. Round the depth so it stays stable as the camera moves.
+        const float NextDepthKm = HorizonKm <= BaseAerialDepthKm ? 0.f : float(8 * FMath::CeilToInt(HorizonKm / 8.0));
+        if (NextDepthKm != AerialDepthKm)
+        {
+            if (IConsoleVariable* Depth = AerialDepth())
+            {
+                if (NextDepthKm > 0.f)
+                    Depth->Set(NextDepthKm, EConsoleVariableFlags(ECVF_SetByTemp | ECVF_Set_ReplaceExistingTag), BodyAerialDepthTag);
+                else
+                    Depth->Unset(ECVF_SetByTemp, BodyAerialDepthTag);
+            }
+            AerialDepthKm = NextDepthKm;
+        }
+    }
 }
 
 void FSCSky::TurnSun(const FVector& WantedSun)
@@ -244,6 +272,9 @@ void FSCSky::Remove()
 {
     RemoveRays(true);
     RemoveClouds();
+    if (AerialDepthKm > 0.f)
+        if (IConsoleVariable* Depth = AerialDepth()) Depth->Unset(ECVF_SetByTemp, BodyAerialDepthTag);
+    AerialDepthKm = BaseAerialDepthKm = 0.f;
     const UWorld* World = Installed.Get();
     // A world that is going takes its actors along.
     if (World && !World->bIsTearingDown)

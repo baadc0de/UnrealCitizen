@@ -156,6 +156,15 @@ bool FSCSkyBodyTest::RunTest(const FString&)
     TestEqual(TEXT("body sky gains no clouds"), Level.Clouds(), 0);
     Sky.ApplyBody(NextCamera, ToSun.RotateAngleAxis(0.05, FVector::YAxisVector), FSCSky::SunLux);
     TestTrue(TEXT("sun keeps its direction inside one step"), Sky.GetSun()->GetActorForwardVector().Equals(-ToSun, 1e-6));
+    if (IConsoleVariable* Depth = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SkyAtmosphere.AerialPerspectiveLUT.Depth")))
+    {
+        const float GroundDepth = Depth->GetFloat();
+        const FVector Orbit = Body.CentreCm + FVector((Body.BottomRadiusKm + GroundDepth) * 200000.0, 0, 0);
+        Sky.ApplyBody(Orbit, ToSun, FSCSky::SunLux);
+        TestTrue(TEXT("the aerial perspective lookup reaches farther in orbit"), Depth->GetFloat() > GroundDepth);
+        Sky.Remove();
+        TestEqual(TEXT("leaving the planet restores the flat world's lookup depth"), Depth->GetFloat(), GroundDepth);
+    }
     return !HasAnyErrors();
 }
 
