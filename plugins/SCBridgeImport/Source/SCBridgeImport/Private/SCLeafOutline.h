@@ -33,6 +33,8 @@ private:
 int32 Cut(FMeshDescription& Mesh, int32 Slot, const FSCCoverage& Coverage, uint8 Limit, float ErrorTexels);
 int32 Cut(FMeshDescription& Mesh, int32 Slot, const FSCCoverage& Coverage, uint8 Limit, float ErrorTexels,
     const FSCCoverage* Coarser, TMap<FTriangleID, int32>& TriangleNodes, FCache* Cache, const FString& TextureHash);
+int32 CutPartitioned(FMeshDescription& Mesh, int32 Slot, const FSCCoverage& Coverage, uint8 Limit, float ErrorTexels,
+    TConstArrayView<int32> Labels, TMap<FTriangleID, int32>& TriangleNodes, TMap<FTriangleID, int32>& TriangleLabels);
 
 // Reads at most the first two mips at or below 1024 texels per axis.
 bool ReadCoverage(const class FSCPackageSource& Source, const FString& Path, FSCCoverage& Coverage,

@@ -1,9 +1,12 @@
 #include "UCValleyLoad.h"
 #include "SCFoliageWind.h"
+#include "SCPlantWind.h"
 
+#include "Animation/TransformProviderData.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/InstancedSkinnedMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
@@ -68,9 +71,8 @@ public:
     }
 };
 
-void CopyDrawing(UStaticMeshComponent& To, const UStaticMeshComponent& From)
+void CopyAppearance(UMeshComponent& To, const UMeshComponent& From)
 {
-    To.SetStaticMesh(From.GetStaticMesh());
     for (int32 I = 0; I < From.OverrideMaterials.Num(); ++I)
         if (From.OverrideMaterials[I]) To.SetMaterial(I, From.OverrideMaterials[I]);
     To.CastShadow = From.CastShadow;
@@ -78,6 +80,21 @@ void CopyDrawing(UStaticMeshComponent& To, const UStaticMeshComponent& From)
     To.bAffectDynamicIndirectLighting = From.bAffectDynamicIndirectLighting;
     To.SetVisibility(From.GetVisibleFlag());
     To.SetCollisionProfileName(TEXT("NoCollision"));
+}
+
+void CopyDrawing(UStaticMeshComponent& To, const UStaticMeshComponent& From)
+{
+    To.SetStaticMesh(From.GetStaticMesh());
+    CopyAppearance(To, From);
+}
+
+template <typename T>
+void SetPlantDrawing(T& Component, int32 Distance, bool bRayTracing, int32 EndCull)
+{
+    Component.SetEvaluateWorldPositionOffset(Distance > 0);
+    Component.SetWorldPositionOffsetDisableDistance(Distance);
+    Component.SetVisibleInRayTracing(bRayTracing);
+    Component.SetCullDistances(0, EndCull);
 }
 
 template <typename T>
@@ -194,6 +211,8 @@ bool AUCValleyLoad::Load(const FString& Dir, int32 PlantsWanted, bool bMillion, 
     StartWarnings();
     Source->SetActorHiddenInGame(true);
     Source->SetActorEnableCollision(false);
+    const FLinearColor Wind = SCPlantWind::Read(*GetWorld());
+    const FVector WindDirection = FVector(Wind.R, Wind.G, 0.).GetSafeNormal();
     for (int32 K = 0; K < Copies; ++K)
     {
         const int32 X = K % Across, Y = K / Across;
@@ -213,6 +232,34 @@ bool AUCValleyLoad::Load(const FString& Dir, int32 PlantsWanted, bool bMillion, 
             const auto& Part = Pair.Value;
             const auto& Instances = bFullCopy ? Part.Full : Part.BlockersAndRocks;
             if (Instances.Transforms.IsEmpty()) continue;
+            if (const auto* From = Part.Skinned)
+            {
+                auto& To = NewPart<UInstancedSkinnedMeshComponent>(*this, Copy);
+                To.SetSkinnedAssetAndUpdate(From->GetSkinnedAsset());
+                To.SetTransformProvider(From->GetTransformProvider());
+                To.SetAnimationMinScreenSize(SCPlantWind::AnimationMinScreenSize);
+                To.ComponentTags = From->ComponentTags;
+                CopyAppearance(To, *From);
+                To.SetNumCustomDataFloats(4);
+                for (int32 I = 0; I < Instances.Transforms.Num(); ++I)
+                {
+                    const auto Custom = MakeArrayView(Instances.Custom.GetData() + 4 * I, 4);
+                    const FTransform& At = Instances.Transforms[I];
+                    const auto Id = To.AddInstance(At, SCPlantWind::Track(At * Copy * GetActorTransform(), WindDirection, Custom[2]));
+                    if (!To.SetCustomData(Id, Custom))
+                    {
+                        Error = TEXT("The renderer did not accept the copied skinned instance data.");
+                        return false;
+                    }
+                }
+                const int32 Limit = From->EvaluateWorldPositionOffset() ? From->GetWorldPositionOffsetDisableDistance() : 0;
+                Plants.Add({&To, Limit, From->GetTransformProvider()});
+                SetPlantDrawing(To, FMath::Min(WindDistance, Limit), From->bVisibleInRayTracing, 0);
+                To.RegisterComponent();
+                ++Components;
+                if (To.GetVisibleFlag()) Primitives += To.GetInstanceCount();
+                continue;
+            }
             auto& To = NewPart<UInstancedStaticMeshComponent>(*this, Copy);
             CopyDrawing(To, *Part.Source);
             To.SetNumCustomDataFloats(4);
@@ -226,7 +273,8 @@ bool AUCValleyLoad::Load(const FString& Dir, int32 PlantsWanted, bool bMillion, 
             {
                 const bool bVoxel = To.GetStaticMesh() && SCFoliageWind::HasVoxels(*To.GetStaticMesh());
                 const auto* From = Part.Source;
-                const int32 Limit = bVoxel ? (From->ComponentHasTag(TEXT("SCVoxelWind")) ? From->GetWorldPositionOffsetDisableDistance() : 0) : MAX_int32;
+                const int32 Limit = !From->bEvaluateWorldPositionOffset ? 0
+                    : bVoxel ? (From->ComponentHasTag(TEXT("SCVoxelWind")) ? From->GetWorldPositionOffsetDisableDistance() : 0) : MAX_int32;
                 Plants.Add({&To, Limit});
                 To.SetEvaluateWorldPositionOffset(Limit > 0);
                 To.SetWorldPositionOffsetDisableDistance(FMath::Min(WindDistance, Limit));
@@ -288,14 +336,16 @@ bool AUCValleyLoad::ApplyVariant(const FString& Name, FString& Error)
     // Apply the component switches even on the first leg. A copied mesh can have different prepared defaults.
     if (Variant.IsEmpty() || WantedWind != WindDistance || bWantedRayTracing != bPlantsInRayTracing || WantedEnd != PlantEnd)
         for (const auto& Plant : Plants)
-            if (auto* Component = Plant.Component.Get())
+        {
+            const int32 Distance = FMath::Min(WantedWind, Plant.WindLimit);
+            if (auto* Component = Cast<UInstancedStaticMeshComponent>(Plant.Component.Get()))
+                SetPlantDrawing(*Component, Distance, bWantedRayTracing, WantedEnd);
+            else if (auto* Skin = Cast<UInstancedSkinnedMeshComponent>(Plant.Component.Get()))
             {
-                const int32 Distance = FMath::Min(WantedWind, Plant.WindLimit);
-                Component->SetEvaluateWorldPositionOffset(Distance > 0);
-                Component->SetWorldPositionOffsetDisableDistance(Distance);
-                Component->SetVisibleInRayTracing(bWantedRayTracing);
-                Component->SetCullDistances(0, WantedEnd);
+                Skin->SetTransformProvider(WantedWind > 0 ? Plant.Provider.Get() : nullptr);
+                SetPlantDrawing(*Skin, Distance, bWantedRayTracing, WantedEnd);
             }
+        }
     WindDistance = WantedWind;
     bPlantsInRayTracing = bWantedRayTracing;
     PlantEnd = WantedEnd;
@@ -671,8 +721,17 @@ bool AUCValleyLoad::Finish(const TCHAR* Reason)
     // As the components have it, -1 when they differ.
     TOptional<int32> CullEnd;
     for (const auto& Plant : Plants)
-        if (const auto* Component = Plant.Component.Get())
-            CullEnd = !CullEnd || *CullEnd == Component->InstanceEndCullDistance ? Component->InstanceEndCullDistance : -1;
+    {
+        int32 EndCull;
+        if (const auto* Component = Cast<UInstancedStaticMeshComponent>(Plant.Component.Get())) EndCull = Component->InstanceEndCullDistance;
+        else if (const auto* Skin = Cast<UInstancedSkinnedMeshComponent>(Plant.Component.Get()))
+        {
+            int32 StartCull;
+            Skin->GetCullDistances(StartCull, EndCull);
+        }
+        else continue;
+        CullEnd = !CullEnd || *CullEnd == EndCull ? EndCull : -1;
+    }
     Settings->SetNumberField(TEXT("plants_end_cm"), CullEnd.Get(0));
     Settings->SetNumberField(TEXT("sun_degrees"), SunDegrees);
     O->SetObjectField(TEXT("settings"), Settings);
