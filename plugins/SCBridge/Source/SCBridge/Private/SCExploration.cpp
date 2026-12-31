@@ -1,5 +1,6 @@
 // Spawn categories come from DataCore, interaction semantics from Mannequin and receiving joints.
 #include "SCExploration.h"
+#include "SCMeshes.h"
 #include "SCVehicle.h"
 #include "SCRigComponent.h"
 #include "Engine/SkeletalMesh.h"
@@ -60,7 +61,7 @@ FBox ASCVehicle::ExplorationBounds() const
     TInlineComponentArray<UPrimitiveComponent*> Components(this);
     for (const auto* C : Components)
         if (C->IsCollisionEnabled()) Box += C->Bounds.GetBox();
-    return Box.IsValid ? Box : GetComponentsBoundingBox(true);
+    return Box.IsValid ? Box : FSCMeshes::InspectionBounds(*this);
 }
 void ASCVehicle::BuildExploration()
 {

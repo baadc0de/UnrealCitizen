@@ -1,5 +1,6 @@
 // FSCEnvironment: presented pose, floor placement and static rig baking for environments.
 #include "SCEnvironment.h"
+#include "SCMeshes.h"
 #include "SCClipCatalog.h"
 #include "SCEnvironmentAccess.h"
 #include "SCRigComponent.h"
@@ -212,7 +213,7 @@ FVector FSCEnvironment::PlaceOnFloor(ASCVehicle* Environment, double FloorZ, con
         // No elevator-sized part: the first upward floor surface (>= 2 m across) under a point 2 m above the origin.
         FCollisionQueryParams Query(SCENE_QUERY_STAT(SCEnvFloor), true);
         if (Ignore) Query.AddIgnoredActor(Ignore);
-        const FBox Bounds = Environment->GetComponentsBoundingBox(true);
+        const FBox Bounds = FSCMeshes::InspectionBounds(*Environment);
         const FVector Origin = Environment->GetActorLocation();
         double From = Origin.Z + 200.0;
         for (int32 Step = 0; Step < 64 && From > Bounds.Min.Z; ++Step)

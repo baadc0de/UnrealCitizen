@@ -1,4 +1,5 @@
 #include "SCImportHarness.h"
+#include "SCMeshes.h"
 #include "SCImporter.h"
 #include "SCVehicle.h"
 #include "SCViewerSubsystem.h"
@@ -47,7 +48,7 @@ void FSCImportHarness::Start()
                 if (FParse::Value(FCommandLine::Get(), TEXT("SCPlayClip="), Clip)) Vehicle->PlayClip(FName(*Clip));
                 if (FParse::Value(FCommandLine::Get(), TEXT("SCFragment="), Fragment))
                 { FParse::Value(FCommandLine::Get(), TEXT("SCTag="), Tag); Vehicle->PlayFragment(FName(*Fragment), FName(*Tag)); }
-                const FBox Bounds = Vehicle->GetComponentsBoundingBox(true);
+                const FBox Bounds = FSCMeshes::InspectionBounds(*Vehicle);
                 // Review camera: -SCView=yaw,pitch,distance (degrees, x bounds radius) orbits the bounds
                 // centre, -SCTarget=x,y,z offsets the look-at point in cm. Defaults frame the whole model.
                 FVector Center = Bounds.GetCenter(); const double Radius = Bounds.GetExtent().Size();

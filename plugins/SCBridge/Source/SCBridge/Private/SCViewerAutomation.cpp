@@ -3,6 +3,7 @@
 #include "SCPathTracerProbe.h"
 #include "Interfaces/IPluginManager.h"
 #include "SCViewerSubsystem.h"
+#include "SCMeshes.h"
 #include "SCViewerShell.h"
 #include "SCViewOptions.h"
 #include "SCViewerPawn.h"
@@ -423,7 +424,8 @@ void FSCViewerAutomation::RegisterFirstPersonCommands()
                 TArray<USceneComponent*> Parts;
                 if (A) A->GetChildrenComponents(true, Parts);
                 for (const USceneComponent* P : Parts)
-                    if (const auto* Prim = Cast<UPrimitiveComponent>(P); Prim && Prim->IsVisible()) Bounds += Prim->Bounds.GetBox();
+                    if (const auto* Prim = Cast<UPrimitiveComponent>(P); FSCMeshes::IsInspectionComponent(Prim) && Prim->IsVisible())
+                        Bounds += Prim->Bounds.GetBox();
                 UE_LOGF(LogSCViewerAutomation, Display, "USABLE entity=%ls label=\"%ls\" at=%ls centre=%ls options=%ls", *U.EntityId, *U.Label,
                        A ? *Ship.InverseTransformPosition(A->GetComponentLocation()).ToCompactString() : TEXT("-"),
                        Bounds.IsValid ? *Ship.InverseTransformPosition(Bounds.GetCenter()).ToCompactString() : TEXT("-"), *FString::Join(Options, TEXT(";")));
@@ -608,7 +610,7 @@ void FSCViewerAutomation::RegisterFirstPersonCommands()
                 struct FSaved { UPrimitiveComponent* P; FName Profile; ECollisionEnabled::Type Mode; FCollisionResponseContainer Responses; };
                 TArray<FSaved> Collision;
                 for (USceneComponent* Part : Parts)
-                    if (auto* P = Cast<UPrimitiveComponent>(Part); P && P->IsVisible())
+                    if (auto* P = Cast<UPrimitiveComponent>(Part); FSCMeshes::IsInspectionComponent(P) && P->IsVisible())
                     {
                         Box += P->Bounds.GetBox();
                         Collision.Add({P, P->GetCollisionProfileName(), P->GetCollisionEnabled(), P->GetCollisionResponseToChannels()});
@@ -1005,7 +1007,7 @@ void FSCViewerAutomation::Tick()
         ASCViewerPawn* Pawn = S->GetViewerPawn();
         if (Pawn && S->GetVehicle() && FlyView.ParseIntoArray(V, TEXT(",")) == 5)
         {
-            const FVector Centre = S->GetVehicle()->GetComponentsBoundingBox(true).GetCenter();
+            const FVector Centre = FSCMeshes::InspectionBounds(*S->GetVehicle()).GetCenter();
             Pawn->SetView(Centre + FVector(FCString::Atod(*V[0]), FCString::Atod(*V[1]), FCString::Atod(*V[2])),
                           FRotator(FCString::Atof(*V[3]), FCString::Atof(*V[4]), 0));
         }
