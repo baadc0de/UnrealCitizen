@@ -11,15 +11,20 @@ const RANGE_MM: i64 = 410_000;
 const ROCK_START: i64 = 608; // rise per 1,000, about 31 degrees on a neutral slope
 const ROCK_RAMP: i64 = 490;
 const BEDROCK: [i64; 8] = [14, -25, 16, -24, 10, 28, -10, -5]; // rock onset, rise per 1,000
-const ROCK_TINT: [i8; 8] = [4, -11, 12, -9, 8, 15, -3, 0]; // warm tint in sRGB steps
+/// The landscapes' warm rock tint, in sRGB steps of the rock's red channel; the colour rule gives green 58 % and
+/// blue 26 % of it (`colour`'s weights), and a post without a landscape gets 0.
+const ROCK_TINT: [i8; 8] = [4, -11, 12, -9, 8, 15, -3, 0];
 const PATCH_SMALL: u32 = 15; // 32 m cells in the body frame (2^-10 m)
 const PATCH_LARGE: u32 = 17; // 128 m cells in the body frame
 const PREVIEW_GRAIN: u32 = 13; // 8 m cells for the example's fine albedo variation
 const WARMTH_LOW: i64 = -1200; // centidegrees Celsius
 const WARMTH_HIGH: i64 = 3200;
 
-/// Byte shares for soil, scree, rock and sand, followed by cover, litter,
-/// moisture and warmth. The four layers sum to 255.
+/// Byte shares for soil, scree, rock and sand, followed by cover, litter, moisture and warmth. The four layers sum
+/// to 255. Cover and litter are shares of the whole ground on the same 0..255 scale, not fractions of the soil
+/// layer: the living cover, and the dry litter standing in its place, both inside the soil share (cover + litter ≤
+/// soil). Moisture runs 0 dry to 255 soaked. Warmth is the adjusted temperature — the air's, moved by the sun side
+/// and by steep ground — on a byte ramp: 0 at −12 °C, 255 at 32 °C.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct SurfaceRecord {
@@ -194,7 +199,8 @@ impl Painter {
     }
 }
 
-/// A painted map texel. The normal is in body axes, with 32,767 = 1.
+/// A painted map texel. The normal is in body axes, with 32,767 = 1. rock_tint is the landscape's warm rock tint in
+/// sRGB steps of the rock's red channel (green 58 %, blue 26 % of it in `colour`; 0 without a landscape).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PaintTexel {
     pub record: SurfaceRecord,
@@ -244,11 +250,7 @@ impl Planet {
             record: painter.surface(self, direction, &fields),
             normal_q15: fields.normal_q15,
             height_mm: fields.heights_mm[2],
-            rock_tint: fields
-                .landscape
-                .and_then(|id| ROCK_TINT.get(usize::from(id)))
-                .copied()
-                .unwrap_or(0),
+            rock_tint: rock_tint(fields.landscape),
         }
     }
 
@@ -286,6 +288,15 @@ impl Planet {
         .collect();
         Some(PaintMap { side, texels })
     }
+}
+
+/// The landscape's warm rock tint in sRGB steps of the rock's red channel (ROCK_TINT; green 58 %, blue 26 % of it
+/// in `colour`), 0 without a landscape or an unknown one.
+pub fn rock_tint(landscape: Option<u8>) -> i8 {
+    landscape
+        .and_then(|id| ROCK_TINT.get(usize::from(id)))
+        .copied()
+        .unwrap_or(0)
 }
 
 fn average(samples: [PaintTexel; 4]) -> PaintTexel {

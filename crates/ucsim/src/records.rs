@@ -50,6 +50,9 @@ pub const UC_CAP_LOG: u64 = 8388608;
 /// The sky's clock (`docs/07-sky-and-weather.md` §5): a session's start label (`uc_create_at`), and the calls without a
 /// session `uc_sun` (`UcSkyBody`, `UcSun`) and `uc_local_sun` (`UcLocalSun`).
 pub const UC_CAP_SKY: u64 = 16777216;
+/// The planet handle (`docs/work-packages/WP-W9-planet-in-unreal.md` §5.2): `planet_open` bakes seeded round bodies
+/// on its own threads and answers queries from any thread, without a session and without a callback into the host.
+pub const UC_CAP_PLANET: u64 = 33554432;
 const _: () = {
     // WP-F9 §Numbering: F9's three bits (the reserved one included) are disjoint from the merged mask and from WP-F7's
     // bits (524,288 and its conditional 1,048,576; WP-F7 is not merged, so its values are stated here).
@@ -84,6 +87,7 @@ const _: () = {
         UC_CAP_CONTENT,
         UC_CAP_LOG,
         UC_CAP_SKY,
+        UC_CAP_PLANET,
     ];
     let mut i = 0;
     while i < caps.len() {
@@ -978,6 +982,175 @@ impl UcI128 {
     }
 }
 
+/// UC_CAP_PLANET: the phases of a bake (`UcPlanetStatus.phase`; WP-W9 §5.2): the bodies' ground maps one after
+/// another, then each body's six orbit maps, then ready.
+pub const UC_PLANET_PHASE_MAPS: u32 = 0;
+pub const UC_PLANET_PHASE_ORBIT: u32 = 1;
+pub const UC_PLANET_PHASE_READY: u32 = 2;
+/// UC_CAP_PLANET: the free return code 12 (`docs/pu/allocations.md` §2): a cancelled bake's answer in
+/// `UcPlanetStatus.result` after `planet_cancel`. The receipt code `UC_CANCELLED`'s 12 is another space.
+pub const UC_PLANET_CANCELLED: u32 = 12;
+/// UC_CAP_PLANET: bodies per handle; `UcPlanetStatus.map_digests` has this many slots.
+pub const UC_PLANET_BODIES_MAX: u32 = 8;
+/// UC_CAP_PLANET: a tile's row width and post count (uc-planet's `TILE_SIDE`; asserted in lib.rs), row-major with a
+/// one-post border whose four corners stay zero.
+pub const UC_PLANET_TILE_SIDE: u32 = 67;
+pub const UC_PLANET_TILE_POSTS: u32 = 4489;
+/// UC_CAP_PLANET: an orbit map's finest level (`planet_map`): 11 is 2,048² a face; the bake paints level 10, or
+/// k - 6 on a smaller body.
+pub const UC_PLANET_MAP_LEVEL_MAX: u32 = 11;
+/// UC_CAP_PLANET: a production body's radius bounds and relief ceiling (uc-planet's `Planet::new` refuses outside
+/// them). With the corpus flag the radius may go down to `UC_PLANET_TEST_RADIUS_MIN_M` (test bodies).
+pub const UC_PLANET_RADIUS_MIN_M: u32 = 100_000;
+pub const UC_PLANET_RADIUS_MAX_M: u32 = 1_300_000;
+pub const UC_PLANET_TEST_RADIUS_MIN_M: u32 = 1_000;
+pub const UC_PLANET_RELIEF_MAX_Q16: u32 = 65_536;
+/// UC_CAP_PLANET: the bake's worker count per handle.
+pub const UC_PLANET_THREADS_MAX: u32 = 128;
+/// UC_CAP_PLANET: the star's latitude for the paint rule, in radians scaled by 2^22; the bound is π/2.
+pub const UC_PLANET_SUN_LAT_MAX_Q22: i32 = 6_587_193;
+
+/// UC_CAP_PLANET: what to bake, an input record under the extension rule. `seed` feeds the generator. `bodies`:
+/// an aligned array of `body_count` (1 to `UC_PLANET_BODIES_MAX`) `UcPlanetBody` rows, each validated whole.
+/// `threads`: the bake's worker count, 1 to `UC_PLANET_THREADS_MAX`. `corpus` 1 bakes with the embedded sample
+/// pieces (tests; the pieces folder must then be null) and lets the radius go down to
+/// `UC_PLANET_TEST_RADIUS_MIN_M`. `sun_lat_q22`: the star's latitude for the paint rule. `pieces`: the piece
+/// library's folder as UTF-8, `pieces_len` bytes without a terminator, read before the call returns (a missing or
+/// wrong folder is UC_INVALID). `cache`: the folder the library will store maps under (pull request G; unread
+/// until then), UTF-8 or null. `reserved` zero.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct UcPlanetConfig {
+    pub size: u32,
+    pub version: u32,
+    pub seed: u64,
+    pub bodies: *const UcPlanetBody,
+    pub body_count: u32,
+    pub threads: u32,
+    pub corpus: u32,
+    /// The star's latitude in radians scaled by 2^22, at most `UC_PLANET_SUN_LAT_MAX_Q22`.
+    pub sun_lat_q22: i32,
+    pub pieces: *const u8,
+    pub pieces_len: u32,
+    pub cache: *const u8,
+    pub cache_len: u32,
+    pub reserved: u32,
+}
+
+/// UC_CAP_PLANET: one body to bake, a plain input array element fixed for the major (as `UcShipResource` is):
+/// size exactly `UC_PLANET_BODY_SIZE_V3_0`, version 3. `id`: the body's own id, 0 to 255, unique in the array; the
+/// crate's node addresses carry it. `radius_m`: the reference sphere's radius. `sea_mm`: the sea level above it.
+/// `relief_q16`: the relief's share of the generator's full relief, 65,536 = 1. `reserved` zero.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcPlanetBody {
+    pub id: u32,
+    pub radius_m: u32,
+    pub sea_mm: i32,
+    pub relief_q16: u32,
+    pub reserved: u32,
+}
+
+/// UC_CAP_PLANET: the bake's progress, an output record under the extension rule. Polled from any thread; no
+/// callback ever runs from the library. `phase`: `UC_PLANET_PHASE_*`. `body`: the index of the body the bake is
+/// working on, `total` when none is (ready, cancelled, failed). `done`: bodies finished in the current phase;
+/// `total`: bodies named by the config. `result`: UC_OK while the bake runs, the failure's code if a body could not
+/// be baked, `UC_PLANET_CANCELLED` after `planet_cancel` (a cancel takes effect between two bodies until pull
+/// request G). `pieces_digest`: the piece library's; `map_digests`: each body's ground maps, index order, zeros
+/// until baked; `generator_version`: the crate's generator (the stored maps' key).
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcPlanetStatus {
+    pub size: u32,
+    pub version: u32,
+    pub phase: u32,
+    pub body: u32,
+    pub done: u32,
+    pub total: u32,
+    pub result: u32,
+    pub generator_version: u32,
+    pub pieces_digest: [u8; 32],
+    /// One per configured body, index order; `UC_PLANET_BODIES_MAX` slots (asserted in lib.rs).
+    pub map_digests: [[u8; 32]; 8],
+}
+
+/// UC_CAP_PLANET: one baked body, an output record under the extension rule. `id`: the body's own id. `k`: its
+/// lattice level (the finest posts). `levels`: the tile levels it serves, 0 to k - 6 inclusive (k - 5 of them).
+/// `radius_m`, `sea_mm`, `relief_q16`: the config's row. `reserved` zero.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcPlanetBodyInfo {
+    pub size: u32,
+    pub version: u32,
+    pub id: u32,
+    pub k: u32,
+    pub levels: u32,
+    pub radius_m: u32,
+    pub sea_mm: i32,
+    pub relief_q16: u32,
+    pub reserved: u32,
+}
+
+/// UC_CAP_PLANET: one tile of WP-W9 §5.1, an output record under the extension rule; the posts go to a separate
+/// array of `UC_PLANET_TILE_POSTS` `UcPlanetPost`. `body`, `face`, `level`, `i`, `j`: the node as passed.
+/// `center_mm`: the tile's frame origin in body axes, binary64. `axes`: that frame's X, Y and Z (Z radial) unit
+/// vectors, binary64. `height_range_mm`: the least and greatest radial height over the 65 by 65 interior posts.
+/// `skirt_mm`: the measured skirt depth. Heights are millimetres above the reference sphere; positions are
+/// millimetres in the tile's radial frame.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UcPlanetTile {
+    pub size: u32,
+    pub version: u32,
+    pub body: u32,
+    pub face: u32,
+    pub level: u32,
+    pub i: u32,
+    pub j: u32,
+    pub reserved: u32,
+    pub center_mm: [f64; 3],
+    pub axes: [[f64; 3]; 3],
+    pub height_range_mm: [i32; 2],
+    pub skirt_mm: u32,
+    pub reserved2: u32,
+}
+
+/// UC_CAP_PLANET: one tile post, a plain output array element fixed for the major. `position_mm`: in the tile's
+/// radial frame, binary32, centred at the middle post. `height_mm`: above the reference sphere. `record`: the
+/// painted surface shares — soil, scree, rock, sand, cover, litter, moisture, warmth, each 0..255 of the post (the
+/// four layers sum to 255). `rock_tint`: the landscape's warm tint in sRGB steps of the rock's red channel. All
+/// millimetres. Row-major in the tile; the four border corners stay zero.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UcPlanetPost {
+    pub position_mm: [f32; 3],
+    pub height_mm: i32,
+    pub record: [u8; 8],
+    pub rock_tint: i8,
+    pub reserved: [u8; 7],
+}
+
+/// UC_CAP_PLANET: one orbit map texel, a plain output array element fixed for the major, row-major over the face.
+/// `record`: the painted shares as in `UcPlanetPost`. `normal_q15`: the unit normal in body axes, 32,767 = 1.
+/// `height_mm`: above the reference sphere. `rock_tint`: as in `UcPlanetPost`.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UcPlanetTexel {
+    pub record: [u8; 8],
+    pub normal_q15: [i16; 3],
+    pub height_mm: i32,
+    pub rock_tint: i8,
+    pub reserved: [u8; 3],
+}
+
+/// UC_CAP_PLANET: published sizes under the extension rule (`UcPlanetBody`, `UcPlanetPost` and `UcPlanetTexel` are
+/// plain array elements, fixed for the major).
+pub const UC_PLANET_CONFIG_SIZE_V3_0: u32 = 72;
+pub const UC_PLANET_BODY_SIZE_V3_0: u32 = 24;
+pub const UC_PLANET_STATUS_SIZE_V3_0: u32 = 320;
+pub const UC_PLANET_BODY_INFO_SIZE_V3_0: u32 = 40;
+pub const UC_PLANET_TILE_SIZE_V3_0: u32 = 144;
+
 
 /// Actor is bound by Config. Epoch compares against the selected resource (pose for UC_POSE).
 #[repr(C)]
@@ -1054,6 +1227,10 @@ zero_record!(
     UcSkyBody,
     UcSun,
     UcLocalSun,
+    UcPlanetConfig,
+    UcPlanetStatus,
+    UcPlanetBodyInfo,
+    UcPlanetTile,
     UcSeatSpec,
 
     UcGrantCommand,

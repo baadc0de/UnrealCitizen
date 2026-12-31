@@ -68,6 +68,28 @@
  * Sky (UC_CAP_SKY, docs/07-sky-and-weather.md section 5): uc_create_at gives a session the tick its
  *  first state is labelled with. uc_sun and uc_local_sun need no session: the sun over a body
  *  (UcSkyBody) at a tick, and the hour, sunrise and sunset at a place on it, bit-equal everywhere.
+ *  Planet (UC_CAP_PLANET, WP-W9-planet-in-unreal.md section 5.2): a handle that bakes the ground of seeded
+ *  round bodies on its own threads and answers queries from any thread, with no session and no callback into the
+ *  host: poll planet_status. planet_open validates the whole config, reads the piece library (a missing or wrong
+ *  one is UC_INVALID) and returns at once; the bake (bodies one after another, then each body's six orbit maps)
+ *  runs on the library's thread and its failure, or the answer to planet_cancel, shows up in
+ *  UcPlanetStatus.result. A body's tiles, bound, height, body info and maps answer UC_NO_DATA until its maps are
+ *  in, from any thread, also while later bodies still bake; each call validates the node's shape first
+ *  (UC_INVALID), then the body's readiness, then the bounds that need the body's k. planet_height takes a unit
+ *  direction in the body frame (its squared length within 2e-6 of 1); heights and positions are millimetres, above
+ *  the reference sphere or in the tile's radial frame (UcPlanetTile.center_mm and axes). Orbit maps: planet_map
+ *  serves the level the bake painted (10, or k - 6 on a small body), face by face as it goes in, and computes
+ *  another level up to UC_PLANET_MAP_LEVEL_MAX on the calling thread; *required is the texel count, and a sizing
+ *  call passes texels null with capacity 0 (UC_TOO_SMALL writes only *required). Lifetime: the handle is valid
+ *  until planet_close returns. Every call that has entered before or during the close, a second close included,
+ *  answers UC_INVALID; the close cancels, joins the bake (until pull request G it may wait for the body being
+ *  baked) and frees the handle after the last call in flight has left. A handle whose close has returned is
+ *  freed memory: pass it to nothing. planet_cancel is a no-op once the bake has finished. The corpus flag bakes
+ *  the config's bodies with the embedded sample pieces (tests; the pieces folder must then be null); the 10 km
+ *  corpus body is uc-planet's Planet::test_body(). Buffers: a tile is one UcPlanetTile record plus
+ *  UC_PLANET_TILE_POSTS UcPlanetPost, row-major, the four border corners zero; every byte of a surface record is
+ *  a share of 255 (soil, scree, rock, sand, cover, litter, moisture, warmth), the rock tint is in sRGB steps of
+ *  the rock's red channel. The rules digest does not move by any of this.
  * Nanosecond timestamps are session-local. Grant admission, due, effective and
  * expiry ticks use the common registrar clock. Observer reads use grant_read.
  */
@@ -187,6 +209,12 @@
  session `uc_sun` (`UcSkyBody`, `UcSun`) and `uc_local_sun` (`UcLocalSun`).
  */
 #define UC_CAP_SKY 16777216
+
+/*
+ The planet handle (`docs/work-packages/WP-W9-planet-in-unreal.md` §5.2): `planet_open` bakes seeded round bodies
+ on its own threads and answers queries from any thread, without a session and without a callback into the host.
+ */
+#define UC_CAP_PLANET 33554432
 
 #define UC_SEAT 1
 
@@ -624,6 +652,84 @@
  `UcLocalSun.hour_ms` where there is no hour: on a pole, on a body that does not turn, under a star over a pole.
  */
 #define UC_NO_HOUR UINT32_MAX
+
+/*
+ UC_CAP_PLANET: the phases of a bake (`UcPlanetStatus.phase`; WP-W9 §5.2): the bodies' ground maps one after
+ another, then each body's six orbit maps, then ready.
+ */
+#define UC_PLANET_PHASE_MAPS 0
+
+#define UC_PLANET_PHASE_ORBIT 1
+
+#define UC_PLANET_PHASE_READY 2
+
+/*
+ UC_CAP_PLANET: the free return code 12 (`docs/pu/allocations.md` §2): a cancelled bake's answer in
+ `UcPlanetStatus.result` after `planet_cancel`. The receipt code `UC_CANCELLED`'s 12 is another space.
+ */
+#define UC_PLANET_CANCELLED 12
+
+/*
+ UC_CAP_PLANET: bodies per handle; `UcPlanetStatus.map_digests` has this many slots.
+ */
+#define UC_PLANET_BODIES_MAX 8
+
+/*
+ UC_CAP_PLANET: a tile's row width and post count (uc-planet's `TILE_SIDE`; asserted in lib.rs), row-major with a
+ one-post border whose four corners stay zero.
+ */
+#define UC_PLANET_TILE_SIDE 67
+
+#define UC_PLANET_TILE_POSTS 4489
+
+/*
+ UC_CAP_PLANET: an orbit map's finest level (`planet_map`): 11 is 2,048² a face; the bake paints level 10, or
+ k - 6 on a smaller body.
+ */
+#define UC_PLANET_MAP_LEVEL_MAX 11
+
+/*
+ UC_CAP_PLANET: a production body's radius bounds and relief ceiling (uc-planet's `Planet::new` refuses outside
+ them). With the corpus flag the radius may go down to `UC_PLANET_TEST_RADIUS_MIN_M` (test bodies).
+ */
+#define UC_PLANET_RADIUS_MIN_M 100000
+
+#define UC_PLANET_RADIUS_MAX_M 1300000
+
+#define UC_PLANET_TEST_RADIUS_MIN_M 1000
+
+#define UC_PLANET_RELIEF_MAX_Q16 65536
+
+/*
+ UC_CAP_PLANET: the bake's worker count per handle.
+ */
+#define UC_PLANET_THREADS_MAX 128
+
+/*
+ UC_CAP_PLANET: the star's latitude for the paint rule, in radians scaled by 2^22; the bound is π/2.
+ */
+#define UC_PLANET_SUN_LAT_MAX_Q22 6587193
+
+/*
+ UC_CAP_PLANET: published sizes under the extension rule (`UcPlanetBody`, `UcPlanetPost` and `UcPlanetTexel` are
+ plain array elements, fixed for the major).
+ */
+#define UC_PLANET_CONFIG_SIZE_V3_0 72
+
+#define UC_PLANET_BODY_SIZE_V3_0 24
+
+#define UC_PLANET_STATUS_SIZE_V3_0 320
+
+#define UC_PLANET_BODY_INFO_SIZE_V3_0 40
+
+#define UC_PLANET_TILE_SIZE_V3_0 144
+
+/*
+ One planet handle, opaque behind `*mut UcPlanet`. `entered` counts the calls that have passed the null check
+ and not yet returned, `planet_close`'s own included: the close frees the box only when it is the only one left,
+ so a call blocked on the lock cannot have the box freed under it.
+ */
+typedef struct UcPlanet UcPlanet;
 
 /*
  Opaque. The caller detaches all users before destroy.
@@ -1366,6 +1472,143 @@ typedef struct UcLocalSun {
 } UcLocalSun;
 
 /*
+ UC_CAP_PLANET: one body to bake, a plain input array element fixed for the major (as `UcShipResource` is):
+ size exactly `UC_PLANET_BODY_SIZE_V3_0`, version 3. `id`: the body's own id, 0 to 255, unique in the array; the
+ crate's node addresses carry it. `radius_m`: the reference sphere's radius. `sea_mm`: the sea level above it.
+ `relief_q16`: the relief's share of the generator's full relief, 65,536 = 1. `reserved` zero.
+ */
+typedef struct UCSIM_ALIGNED(8) UcPlanetBody {
+  uint32_t id;
+  uint32_t radius_m;
+  int32_t sea_mm;
+  uint32_t relief_q16;
+  uint32_t reserved;
+} UcPlanetBody;
+
+/*
+ UC_CAP_PLANET: what to bake, an input record under the extension rule. `seed` feeds the generator. `bodies`:
+ an aligned array of `body_count` (1 to `UC_PLANET_BODIES_MAX`) `UcPlanetBody` rows, each validated whole.
+ `threads`: the bake's worker count, 1 to `UC_PLANET_THREADS_MAX`. `corpus` 1 bakes with the embedded sample
+ pieces (tests; the pieces folder must then be null) and lets the radius go down to
+ `UC_PLANET_TEST_RADIUS_MIN_M`. `sun_lat_q22`: the star's latitude for the paint rule. `pieces`: the piece
+ library's folder as UTF-8, `pieces_len` bytes without a terminator, read before the call returns (a missing or
+ wrong folder is UC_INVALID). `cache`: the folder the library will store maps under (pull request G; unread
+ until then), UTF-8 or null. `reserved` zero.
+ */
+typedef struct UcPlanetConfig {
+  uint32_t size;
+  uint32_t version;
+  uint64_t seed;
+  const struct UcPlanetBody *bodies;
+  uint32_t body_count;
+  uint32_t threads;
+  uint32_t corpus;
+  /*
+   The star's latitude in radians scaled by 2^22, at most `UC_PLANET_SUN_LAT_MAX_Q22`.
+   */
+  int32_t sun_lat_q22;
+  const uint8_t *pieces;
+  uint32_t pieces_len;
+  const uint8_t *cache;
+  uint32_t cache_len;
+  uint32_t reserved;
+} UcPlanetConfig;
+
+/*
+ UC_CAP_PLANET: the bake's progress, an output record under the extension rule. Polled from any thread; no
+ callback ever runs from the library. `phase`: `UC_PLANET_PHASE_*`. `body`: the index of the body the bake is
+ working on, `total` when none is (ready, cancelled, failed). `done`: bodies finished in the current phase;
+ `total`: bodies named by the config. `result`: UC_OK while the bake runs, the failure's code if a body could not
+ be baked, `UC_PLANET_CANCELLED` after `planet_cancel` (a cancel takes effect between two bodies until pull
+ request G). `pieces_digest`: the piece library's; `map_digests`: each body's ground maps, index order, zeros
+ until baked; `generator_version`: the crate's generator (the stored maps' key).
+ */
+typedef struct UCSIM_ALIGNED(8) UcPlanetStatus {
+  uint32_t size;
+  uint32_t version;
+  uint32_t phase;
+  uint32_t body;
+  uint32_t done;
+  uint32_t total;
+  uint32_t result;
+  uint32_t generator_version;
+  uint8_t pieces_digest[32];
+  /*
+   One per configured body, index order; `UC_PLANET_BODIES_MAX` slots (asserted in lib.rs).
+   */
+  uint8_t map_digests[8][32];
+} UcPlanetStatus;
+
+/*
+ UC_CAP_PLANET: one baked body, an output record under the extension rule. `id`: the body's own id. `k`: its
+ lattice level (the finest posts). `levels`: the tile levels it serves, 0 to k - 6 inclusive (k - 5 of them).
+ `radius_m`, `sea_mm`, `relief_q16`: the config's row. `reserved` zero.
+ */
+typedef struct UCSIM_ALIGNED(8) UcPlanetBodyInfo {
+  uint32_t size;
+  uint32_t version;
+  uint32_t id;
+  uint32_t k;
+  uint32_t levels;
+  uint32_t radius_m;
+  int32_t sea_mm;
+  uint32_t relief_q16;
+  uint32_t reserved;
+} UcPlanetBodyInfo;
+
+/*
+ UC_CAP_PLANET: one tile of WP-W9 §5.1, an output record under the extension rule; the posts go to a separate
+ array of `UC_PLANET_TILE_POSTS` `UcPlanetPost`. `body`, `face`, `level`, `i`, `j`: the node as passed.
+ `center_mm`: the tile's frame origin in body axes, binary64. `axes`: that frame's X, Y and Z (Z radial) unit
+ vectors, binary64. `height_range_mm`: the least and greatest radial height over the 65 by 65 interior posts.
+ `skirt_mm`: the measured skirt depth. Heights are millimetres above the reference sphere; positions are
+ millimetres in the tile's radial frame.
+ */
+typedef struct UcPlanetTile {
+  uint32_t size;
+  uint32_t version;
+  uint32_t body;
+  uint32_t face;
+  uint32_t level;
+  uint32_t i;
+  uint32_t j;
+  uint32_t reserved;
+  double center_mm[3];
+  double axes[3][3];
+  int32_t height_range_mm[2];
+  uint32_t skirt_mm;
+  uint32_t reserved2;
+} UcPlanetTile;
+
+/*
+ UC_CAP_PLANET: one tile post, a plain output array element fixed for the major. `position_mm`: in the tile's
+ radial frame, binary32, centred at the middle post. `height_mm`: above the reference sphere. `record`: the
+ painted surface shares — soil, scree, rock, sand, cover, litter, moisture, warmth, each 0..255 of the post (the
+ four layers sum to 255). `rock_tint`: the landscape's warm tint in sRGB steps of the rock's red channel. All
+ millimetres. Row-major in the tile; the four border corners stay zero.
+ */
+typedef struct UCSIM_ALIGNED(8) UcPlanetPost {
+  float position_mm[3];
+  int32_t height_mm;
+  uint8_t record[8];
+  int8_t rock_tint;
+  uint8_t reserved[7];
+} UcPlanetPost;
+
+/*
+ UC_CAP_PLANET: one orbit map texel, a plain output array element fixed for the major, row-major over the face.
+ `record`: the painted shares as in `UcPlanetPost`. `normal_q15`: the unit normal in body axes, 32,767 = 1.
+ `height_mm`: above the reference sphere. `rock_tint`: as in `UcPlanetPost`.
+ */
+typedef struct UCSIM_ALIGNED(8) UcPlanetTexel {
+  uint8_t record[8];
+  int16_t normal_q15[3];
+  int32_t height_mm;
+  int8_t rock_tint;
+  uint8_t reserved[3];
+} UcPlanetTexel;
+
+/*
  Negotiated bootstrap prefix followed by complete function pointer slots in declaration order.
  */
 typedef struct UcApi {
@@ -1454,6 +1697,37 @@ typedef struct UcApi {
                         const int32_t *up,
                         uint64_t tick,
                         struct UcLocalSun *out);
+  uint32_t (*planet_open)(const struct UcPlanetConfig *config, struct UcPlanet **out);
+  uint32_t (*planet_status)(struct UcPlanet *planet, struct UcPlanetStatus *out);
+  uint32_t (*planet_cancel)(struct UcPlanet *planet);
+  uint32_t (*planet_close)(struct UcPlanet *planet);
+  uint32_t (*planet_body)(struct UcPlanet *planet, uint32_t body, struct UcPlanetBodyInfo *out);
+  uint32_t (*planet_tile)(struct UcPlanet *planet,
+                          uint32_t body,
+                          uint32_t face,
+                          uint32_t level,
+                          uint32_t i,
+                          uint32_t j,
+                          struct UcPlanetTile *tile,
+                          struct UcPlanetPost *posts);
+  uint32_t (*planet_bound)(struct UcPlanet *planet,
+                           uint32_t body,
+                           uint32_t face,
+                           uint32_t level,
+                           uint32_t i,
+                           uint32_t j,
+                           int32_t *out);
+  uint32_t (*planet_height)(struct UcPlanet *planet,
+                            uint32_t body,
+                            const double *direction,
+                            int32_t *out);
+  uint32_t (*planet_map)(struct UcPlanet *planet,
+                         uint32_t body,
+                         uint32_t face,
+                         uint32_t level,
+                         struct UcPlanetTexel *texels,
+                         uint32_t capacity,
+                         uint32_t *required);
 } UcApi;
 
 #ifdef __cplusplus
@@ -1826,6 +2100,130 @@ uint32_t uc_grant_read(struct UcSession *session,
                        uint64_t request_id,
                        struct UcGrantView *out);
 
+/*
+ UC_CAP_PLANET: open a handle that bakes the named bodies on its own threads and answers queries from any
+ thread. Validates the whole config, reads the piece library (a missing or wrong one is UC_INVALID) and returns
+ at once; the bake's progress is in `planet_status`. On failure the handle is null, except on UC_BAD_FP_MODE,
+ which writes nothing.
+
+ # Safety
+ `config` must point to an aligned, initialized record readable for the call. `out` must point to separate,
+ exclusively writable handle storage.
+ */
+uint32_t uc_planet_open(const struct UcPlanetConfig *config,
+                        struct UcPlanet **out);
+
+/*
+ UC_CAP_PLANET: the bake's progress (`UcPlanetStatus`). Polled from any thread; no callback ever runs from the
+ library.
+
+ # Safety
+ `planet` is a live handle (ucsim.h); `out` is aligned storage for one `UcPlanetStatus` whose size is set.
+ */
+uint32_t uc_planet_status(struct UcPlanet *planet,
+                          struct UcPlanetStatus *out);
+
+/*
+ UC_CAP_PLANET: stop the bake at the next body boundary. Until pull request G a cancel takes effect between two
+ bodies; the bodies already baked stay answerable, and `planet_status` reports `UC_PLANET_CANCELLED`. A no-op
+ once the bake has finished; UC_INVALID on a closed handle.
+
+ # Safety
+ `planet` is a live handle (ucsim.h).
+ */
+uint32_t uc_planet_cancel(struct UcPlanet *planet);
+
+/*
+ UC_CAP_PLANET: take the handle down. Cancels the bake, joins it (until pull request G a close may wait for the
+ body being baked), then frees the handle after the last call in flight has left: calls and closes that enter
+ before or during the close answer UC_INVALID. A handle whose close has returned is freed memory: pass it to
+ nothing (ucsim.h names the horizon).
+
+ # Safety
+ Pass a live handle exactly once, and call nothing with it after this returns.
+ */
+uint32_t uc_planet_close(struct UcPlanet *planet);
+
+/*
+ UC_CAP_PLANET: one baked body (`UcPlanetBodyInfo`): its lattice level k, the tile levels it serves and its
+ config row. UC_INVALID for an index out of range; UC_NO_DATA until the body's maps are in.
+
+ # Safety
+ `planet` is a live handle (ucsim.h); `out` is aligned storage for one `UcPlanetBodyInfo` whose size is set.
+ */
+uint32_t uc_planet_body(struct UcPlanet *planet,
+                        uint32_t body,
+                        struct UcPlanetBodyInfo *out);
+
+/*
+ UC_CAP_PLANET: one tile of WP-W9 §5.1 into the caller's buffers: the `UcPlanetTile` record and
+ `UC_PLANET_TILE_POSTS` `UcPlanetPost`, row-major, border corners zero. Any thread, as soon as the body's maps
+ are in. The node's shape is validated first (UC_INVALID for a body index out of range, a face, a level above
+ k - 6, or an index off the grid), then the body's readiness (UC_NO_DATA), and the bits are the crate's own tile
+ and paint rule, bit for bit.
+
+ # Safety
+ `planet` is a live handle (ucsim.h). `tile` is aligned storage for one `UcPlanetTile` whose size is set; `posts`
+ is aligned storage for `UC_PLANET_TILE_POSTS` posts. Both are exclusively writable for this call alone.
+ */
+uint32_t uc_planet_tile(struct UcPlanet *planet,
+                        uint32_t body,
+                        uint32_t face,
+                        uint32_t level,
+                        uint32_t i,
+                        uint32_t j,
+                        struct UcPlanetTile *tile,
+                        struct UcPlanetPost *posts);
+
+/*
+ UC_CAP_PLANET: the least and greatest height over a node at any level up to k, two i32 in millimetres above the
+ reference sphere. The node's shape first (UC_INVALID), then the body's readiness (UC_NO_DATA), then the level.
+
+ # Safety
+ `planet` is a live handle (ucsim.h); `out` is aligned, writable storage for two i32.
+ */
+uint32_t uc_planet_bound(struct UcPlanet *planet,
+                         uint32_t body,
+                         uint32_t face,
+                         uint32_t level,
+                         uint32_t i,
+                         uint32_t j,
+                         int32_t *out);
+
+/*
+ UC_CAP_PLANET: the ground's height in millimetres above the reference sphere under a direction in the body
+ frame, at the body's finest detail — the camera's floor and the 1 cm gate. `direction` is a unit vector,
+ binary64, its squared length within 2e-6 of 1. UC_INVALID for a bad index or vector; UC_NO_DATA until the body's
+ maps are in.
+
+ # Safety
+ `planet` is a live handle (ucsim.h); `direction` is aligned and readable for three f64; `out` is aligned,
+ writable storage for one i32.
+ */
+uint32_t uc_planet_height(struct UcPlanet *planet,
+                          uint32_t body,
+                          const double *direction,
+                          int32_t *out);
+
+/*
+ UC_CAP_PLANET: one orbit map of a face and level (`UcPlanetTexel`, row-major). The bake paints every face at its
+ own level (10, or k - 6 on a small body) and this serves that map, face by face as it goes in; another level up
+ to `UC_PLANET_MAP_LEVEL_MAX` is computed on the calling thread and not stored. `*required` is the texel count;
+ UC_TOO_SMALL (writing only it) when capacity is below it; a sizing call passes `texels` null and capacity 0.
+ Nothing is written on a wrong body, face or level.
+
+ # Safety
+ `planet` is a live handle (ucsim.h). `required` is aligned, writable storage for one u32; for nonzero
+ `capacity`, `texels` is aligned, exclusively writable storage for that many texels.
+ */
+uint32_t uc_planet_map(struct UcPlanet *planet,
+                       uint32_t body,
+                       uint32_t face,
+                       uint32_t level,
+                       struct UcPlanetTexel *texels,
+                       uint32_t capacity,
+                       uint32_t *required);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus
@@ -1938,7 +2336,7 @@ UCSIM_ASSERT(sizeof(struct UcSendSample) == 32, "UcSendSample size");
 UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 112, "UcCorpusTick size");
 UCSIM_ASSERT(sizeof(struct UcCorpusCommand) == 184, "UcCorpusCommand size");
 UCSIM_ASSERT(sizeof(struct UcSchedule) == 72, "UcSchedule size");
-UCSIM_ASSERT(sizeof(struct UcApi) == 384, "UcApi size");
+UCSIM_ASSERT(sizeof(struct UcApi) == 456, "UcApi size");
 UCSIM_ASSERT(offsetof(struct UcApi, lane_receipt) == 296, "lane_receipt slot");
 UCSIM_ASSERT(offsetof(struct UcApi, create_strict_with_pack) == 304, "F9 PR 1 slots after lane_receipt");
 UCSIM_ASSERT(offsetof(struct UcApi, registrar_register) == 312, "registrar_register slot");
@@ -1950,6 +2348,35 @@ UCSIM_ASSERT(offsetof(struct UcApi, content_id) == 352, "content_id slot");
 UCSIM_ASSERT(offsetof(struct UcApi, create_at) == 360, "create_at slot");
 UCSIM_ASSERT(offsetof(struct UcApi, sun) == 368, "sun slot");
 UCSIM_ASSERT(offsetof(struct UcApi, local_sun) == 376, "local_sun slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_open) == 384, "planet_open slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_status) == 392, "planet_status slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_cancel) == 400, "planet_cancel slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_close) == 408, "planet_close slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_body) == 416, "planet_body slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_tile) == 424, "planet_tile slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_bound) == 432, "planet_bound slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_height) == 440, "planet_height slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_map) == 448, "planet_map slot");
+UCSIM_ASSERT(sizeof(struct UcPlanetConfig) == 72, "UcPlanetConfig size");
+UCSIM_ASSERT(offsetof(struct UcPlanetConfig, bodies) == 16, "planet config bodies");
+UCSIM_ASSERT(offsetof(struct UcPlanetConfig, pieces) == 40, "planet config pieces");
+UCSIM_ASSERT(offsetof(struct UcPlanetConfig, cache) == 56, "planet config cache");
+UCSIM_ASSERT(sizeof(struct UcPlanetBody) == 24, "UcPlanetBody size");
+UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcPlanetBody) == 8, "UcPlanetBody alignment");
+UCSIM_ASSERT(sizeof(struct UcPlanetStatus) == 320, "UcPlanetStatus size");
+UCSIM_ASSERT(offsetof(struct UcPlanetStatus, pieces_digest) == 32, "planet status pieces digest");
+UCSIM_ASSERT(offsetof(struct UcPlanetStatus, map_digests) == 64, "planet status map digests");
+UCSIM_ASSERT(sizeof(struct UcPlanetBodyInfo) == 40, "UcPlanetBodyInfo size");
+UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcPlanetBodyInfo) == 8, "UcPlanetBodyInfo alignment");
+UCSIM_ASSERT(sizeof(struct UcPlanetTile) == 144, "UcPlanetTile size");
+UCSIM_ASSERT(offsetof(struct UcPlanetTile, center_mm) == 32, "planet tile centre");
+UCSIM_ASSERT(offsetof(struct UcPlanetTile, axes) == 56, "planet tile axes");
+UCSIM_ASSERT(offsetof(struct UcPlanetTile, height_range_mm) == 128, "planet tile range");
+UCSIM_ASSERT(offsetof(struct UcPlanetTile, skirt_mm) == 136, "planet tile skirt");
+UCSIM_ASSERT(sizeof(struct UcPlanetPost) == 32, "UcPlanetPost size");
+UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcPlanetPost) == 8, "UcPlanetPost alignment");
+UCSIM_ASSERT(sizeof(struct UcPlanetTexel) == 24, "UcPlanetTexel size");
+UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcPlanetTexel) == 8, "UcPlanetTexel alignment");
 UCSIM_ASSERT(sizeof(struct UcSkyBody) == 48, "UcSkyBody size");
 UCSIM_ASSERT(offsetof(struct UcSkyBody, period_ms) == 8, "sky body period");
 UCSIM_ASSERT(offsetof(struct UcSkyBody, orientation) == 16, "sky body orientation");

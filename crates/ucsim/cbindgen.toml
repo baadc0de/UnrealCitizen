@@ -75,6 +75,28 @@ header = """
  * Sky (UC_CAP_SKY, docs/07-sky-and-weather.md section 5): uc_create_at gives a session the tick its
  *  first state is labelled with. uc_sun and uc_local_sun need no session: the sun over a body
  *  (UcSkyBody) at a tick, and the hour, sunrise and sunset at a place on it, bit-equal everywhere.
+ *  Planet (UC_CAP_PLANET, WP-W9-planet-in-unreal.md section 5.2): a handle that bakes the ground of seeded
+ *  round bodies on its own threads and answers queries from any thread, with no session and no callback into the
+ *  host: poll planet_status. planet_open validates the whole config, reads the piece library (a missing or wrong
+ *  one is UC_INVALID) and returns at once; the bake (bodies one after another, then each body's six orbit maps)
+ *  runs on the library's thread and its failure, or the answer to planet_cancel, shows up in
+ *  UcPlanetStatus.result. A body's tiles, bound, height, body info and maps answer UC_NO_DATA until its maps are
+ *  in, from any thread, also while later bodies still bake; each call validates the node's shape first
+ *  (UC_INVALID), then the body's readiness, then the bounds that need the body's k. planet_height takes a unit
+ *  direction in the body frame (its squared length within 2e-6 of 1); heights and positions are millimetres, above
+ *  the reference sphere or in the tile's radial frame (UcPlanetTile.center_mm and axes). Orbit maps: planet_map
+ *  serves the level the bake painted (10, or k - 6 on a small body), face by face as it goes in, and computes
+ *  another level up to UC_PLANET_MAP_LEVEL_MAX on the calling thread; *required is the texel count, and a sizing
+ *  call passes texels null with capacity 0 (UC_TOO_SMALL writes only *required). Lifetime: the handle is valid
+ *  until planet_close returns. Every call that has entered before or during the close, a second close included,
+ *  answers UC_INVALID; the close cancels, joins the bake (until pull request G it may wait for the body being
+ *  baked) and frees the handle after the last call in flight has left. A handle whose close has returned is
+ *  freed memory: pass it to nothing. planet_cancel is a no-op once the bake has finished. The corpus flag bakes
+ *  the config's bodies with the embedded sample pieces (tests; the pieces folder must then be null); the 10 km
+ *  corpus body is uc-planet's Planet::test_body(). Buffers: a tile is one UcPlanetTile record plus
+ *  UC_PLANET_TILE_POSTS UcPlanetPost, row-major, the four border corners zero; every byte of a surface record is
+ *  a share of 255 (soil, scree, rock, sand, cover, litter, moisture, warmth), the rock tint is in sRGB steps of
+ *  the rock's red channel. The rules digest does not move by any of this.
  * Nanosecond timestamps are session-local. Grant admission, due, effective and
  * expiry ticks use the common registrar clock. Observer reads use grant_read.
  */
@@ -192,7 +214,7 @@ UCSIM_ASSERT(sizeof(struct UcSendSample) == 32, "UcSendSample size");
 UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 112, "UcCorpusTick size");
 UCSIM_ASSERT(sizeof(struct UcCorpusCommand) == 184, "UcCorpusCommand size");
 UCSIM_ASSERT(sizeof(struct UcSchedule) == 72, "UcSchedule size");
-UCSIM_ASSERT(sizeof(struct UcApi) == 384, "UcApi size");
+UCSIM_ASSERT(sizeof(struct UcApi) == 456, "UcApi size");
 UCSIM_ASSERT(offsetof(struct UcApi, lane_receipt) == 296, "lane_receipt slot");
 UCSIM_ASSERT(offsetof(struct UcApi, create_strict_with_pack) == 304, "F9 PR 1 slots after lane_receipt");
 UCSIM_ASSERT(offsetof(struct UcApi, registrar_register) == 312, "registrar_register slot");
@@ -204,6 +226,35 @@ UCSIM_ASSERT(offsetof(struct UcApi, content_id) == 352, "content_id slot");
 UCSIM_ASSERT(offsetof(struct UcApi, create_at) == 360, "create_at slot");
 UCSIM_ASSERT(offsetof(struct UcApi, sun) == 368, "sun slot");
 UCSIM_ASSERT(offsetof(struct UcApi, local_sun) == 376, "local_sun slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_open) == 384, "planet_open slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_status) == 392, "planet_status slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_cancel) == 400, "planet_cancel slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_close) == 408, "planet_close slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_body) == 416, "planet_body slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_tile) == 424, "planet_tile slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_bound) == 432, "planet_bound slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_height) == 440, "planet_height slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_map) == 448, "planet_map slot");
+UCSIM_ASSERT(sizeof(struct UcPlanetConfig) == 72, "UcPlanetConfig size");
+UCSIM_ASSERT(offsetof(struct UcPlanetConfig, bodies) == 16, "planet config bodies");
+UCSIM_ASSERT(offsetof(struct UcPlanetConfig, pieces) == 40, "planet config pieces");
+UCSIM_ASSERT(offsetof(struct UcPlanetConfig, cache) == 56, "planet config cache");
+UCSIM_ASSERT(sizeof(struct UcPlanetBody) == 24, "UcPlanetBody size");
+UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcPlanetBody) == 8, "UcPlanetBody alignment");
+UCSIM_ASSERT(sizeof(struct UcPlanetStatus) == 320, "UcPlanetStatus size");
+UCSIM_ASSERT(offsetof(struct UcPlanetStatus, pieces_digest) == 32, "planet status pieces digest");
+UCSIM_ASSERT(offsetof(struct UcPlanetStatus, map_digests) == 64, "planet status map digests");
+UCSIM_ASSERT(sizeof(struct UcPlanetBodyInfo) == 40, "UcPlanetBodyInfo size");
+UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcPlanetBodyInfo) == 8, "UcPlanetBodyInfo alignment");
+UCSIM_ASSERT(sizeof(struct UcPlanetTile) == 144, "UcPlanetTile size");
+UCSIM_ASSERT(offsetof(struct UcPlanetTile, center_mm) == 32, "planet tile centre");
+UCSIM_ASSERT(offsetof(struct UcPlanetTile, axes) == 56, "planet tile axes");
+UCSIM_ASSERT(offsetof(struct UcPlanetTile, height_range_mm) == 128, "planet tile range");
+UCSIM_ASSERT(offsetof(struct UcPlanetTile, skirt_mm) == 136, "planet tile skirt");
+UCSIM_ASSERT(sizeof(struct UcPlanetPost) == 32, "UcPlanetPost size");
+UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcPlanetPost) == 8, "UcPlanetPost alignment");
+UCSIM_ASSERT(sizeof(struct UcPlanetTexel) == 24, "UcPlanetTexel size");
+UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcPlanetTexel) == 8, "UcPlanetTexel alignment");
 UCSIM_ASSERT(sizeof(struct UcSkyBody) == 48, "UcSkyBody size");
 UCSIM_ASSERT(offsetof(struct UcSkyBody, period_ms) == 8, "sky body period");
 UCSIM_ASSERT(offsetof(struct UcSkyBody, orientation) == 16, "sky body orientation");
