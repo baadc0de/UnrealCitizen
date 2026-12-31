@@ -71,13 +71,17 @@ bool SCTerrainTile::Describe(const FSCTerrainTile& Tile, FSCDerivedMesh& Out, FS
     auto Colors = Attributes.GetVertexInstanceColors();
     auto UVs = Attributes.GetVertexInstanceUVs();
 
-    // One vertex per post; Drop moves it down along its own normal.
+    // One vertex per post. The skirt's Drop goes toward the body's centre when the tile names one (a planet tile:
+    // down is radial, and a coarse tile bends by tens of degrees, so the direction is taken per vertex) and along the
+    // post's own normal otherwise, as before.
+    const bool bRadialSkirt = !Tile.BodyCentreCm.IsZero();
     const auto Vertex = [&](int32 X, int32 Y, double Drop) {
         const FVector DX = Place(X + 1, Y) - Place(X - 1, Y);
         const FVector Normal = FVector::CrossProduct(DX, Place(X, Y + 1) - Place(X, Y - 1)).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::UpVector);
         const FVector Tangent = (DX - Normal * FVector::DotProduct(DX, Normal)).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::ForwardVector);
+        const FVector Here = Place(X, Y);
         const FVertexID Id = Mesh.CreateVertex();
-        Positions[Id] = FVector3f(Place(X, Y) - Normal * Drop);
+        Positions[Id] = FVector3f(Here + (bRadialSkirt && Drop > 0.0 ? (Tile.BodyCentreCm - Here).GetSafeNormal() : -Normal) * Drop);
         const FVertexInstanceID Corner = Mesh.CreateVertexInstance(Id);
         Normals[Corner] = FVector3f(Normal);
         Tangents[Corner] = FVector3f(Tangent);

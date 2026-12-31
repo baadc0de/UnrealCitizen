@@ -22,6 +22,10 @@ struct SCBRIDGE_API FSCTerrainTile
     TArray<FVector2f> Cover;  // optional, living cover and litter in UV1
     TArray<FVector2f> Climate; // optional, moisture and warmth in UV2; without Cover, UV1 is left zero (WP-W9 §5.3)
     int32 SkirtMm = 0;        // optional, the skirt's depth in mm; 0 keeps a quarter of a step
+    /** The body's centre from this tile's centre, in cm. With it set, every skirt vertex drops the full depth toward
+     *  it — on a round body down is radial, and a coarse tile's edges bend by tens of degrees — while the skirt's
+     *  normals stay those of its edge; zero keeps the drop along the surface normal, as today. */
+    FVector BodyCentreCm = FVector::ZeroVector;
     bool bUV0FromCentre = false; // optional, UV0 in metres from the tile's centre along the lattice, not from the whole ground's origin
     int32 Stride() const { return Quads + 3; }
 };
@@ -33,14 +37,15 @@ namespace SCTerrainTile
  *  an offset modulo the period. */
 constexpr int64 PeriodMm = 9984000;
 
-/** The tile's offset in the whole ground, along the lattice, taken in whole posts modulo one period: metres, each
- *  value in [0, P), right for places on either side of zero. What a component hands to the material as custom
- *  primitive data, so that (offset + UV0) mod P is one material coordinate on both sides of a period. */
+/** The tile's offset in the whole ground, along the lattice, reduced to one period: metres, each value in [0, P),
+ *  right for places on either side of zero. What a component hands to the material as custom primitive data, so
+ *  that (offset + UV0) mod P is one material coordinate on both sides of a period. */
 SCBRIDGE_API FVector2f OffsetM(int64 Xmm, int64 Ymm);
 
 /** The tile's triangles, on any thread: vertices from the tile's centre, UV0 the grid's X and Y in metres from the origin
  *  of the whole ground (or from the tile's centre, FSCTerrainTile::bUV0FromCentre), vertex colour the layer weights, and
- *  a skirt around the edge that covers the cracks between neighbours drawn with different detail. */
+ *  a skirt around the edge that covers the cracks between neighbours drawn with different detail: it drops toward the
+ *  body's centre when the tile names one (FSCTerrainTile::BodyCentreCm), and along the surface normal otherwise. */
 SCBRIDGE_API bool Describe(const FSCTerrainTile& Tile, FSCDerivedMesh& Out, FString& Error);
 /** Describe, then the static mesh (game thread, without collision). Null, with the reason in the log, for a tile whose
  *  arrays do not fit its size. */
@@ -50,6 +55,7 @@ SCBRIDGE_API void SetUp(UStaticMeshComponent& Component, UMaterialInterface* Mat
 /** How a component shows a planet tile (WP-W9 §5.3): static mobility, a shadow cache never invalidated, no collision,
  *  no height field for Lumen, seen by ray tracing, and the tile's offset — along the lattice and its radial height,
  *  each modulo one period — as custom primitive data (indices 0 to 2) for the material to wrap its pattern with.
- *  The mesh is set on the component before it is registered, so the static component registers once, mesh and all. */
+ *  Called before the component is registered, with the mesh already set on it, so a static component registers once,
+ *  mesh and all. */
 SCBRIDGE_API void SetUpPlanet(UStaticMeshComponent& Component, UMaterialInterface* Material, int64 CentreXmm, int64 CentreYmm, int64 RadialMm);
 }

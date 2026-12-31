@@ -1,14 +1,19 @@
 // WP-W6: the terrain tile (SCTerrainTile.h). WP-W9 §5.3 added what a planet tile needs; everything is optional, so the
 // valley's tiles keep today's description (Same).
-//   SCBridge.TerrainTile.Grid    a hill of 4 x 4 quads: its posts, metres, layer weights, faces and skirt; a neighbour has the
-//                                same normals along the common edge; the built mesh and how a component shows it
-//   SCBridge.TerrainTile.Round   posts given by their places on a ball: every normal points away from its middle
-//   SCBridge.TerrainTile.Same    a tile without the planet's fields gives the description of today's kind, built here by hand
-//   SCBridge.TerrainTile.Leaf    a leaf 1,000 km out: UV0 from the centre within 25 m, Nanite's 14-bit UV step computed,
-//                                moisture and warmth on UV2 with UV1 left zero
-//   SCBridge.TerrainTile.Period  neighbours across a multiple of P and across 0: one material coordinate at the common edge
-//   SCBridge.TerrainTile.Skirt   the skirt has the depth the tile asked for
-//   SCBridge.TerrainTile.Planet  a planet tile's UVs, and how SetUpPlanet leaves its component
+//   SCBridge.TerrainTile.Grid        a hill of 4 x 4 quads: its posts, metres, layer weights, faces and skirt; a neighbour
+//                                    has the same normals along the common edge; the built mesh and how a component shows it
+//   SCBridge.TerrainTile.Round       posts given by their places on a ball: every normal points away from its middle
+//   SCBridge.TerrainTile.Same        a tile without the planet's fields gives the description of today's kind, built here by hand
+//   SCBridge.TerrainTile.Leaf        a leaf 1,000 km out: UV0 from the centre within 25 m, Nanite's 14-bit UV step computed,
+//                                    moisture and warmth on UV2 with UV1 left zero
+//   SCBridge.TerrainTile.Period      neighbours across a multiple of P, across 0 and beyond int32, tiles of 1,536 m whose
+//                                    size does not divide P: one material coordinate at the common edge, wrapped
+//                                    positively, in the material's float precision, on both axes
+//   SCBridge.TerrainTile.Skirt       the skirt has the depth the tile asked for
+//   SCBridge.TerrainTile.RadialSkirt a planet tile's skirt drops toward the body's centre: the full depth nearer it, on
+//                                    the same ray (the same latitude and longitude), its normals those of its edge — a
+//                                    leaf with a 60-degree wall crossing its edge and a coarse tile spanning 40 degrees
+//   SCBridge.TerrainTile.Planet      a planet tile's UVs, and how SetUpPlanet leaves its component
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 #include "SCTerrainTile.h"
 #include "SCMeshes.h"
@@ -47,7 +52,8 @@ FSCTerrainTile Hill(int32 OriginX)
 }
 
 /** A tile of Quads x Quads quads whose centre sits at (CentreXmm, CentreYmm, 4096) of the whole ground, its heights
- *  from FarHeight, so that two tiles around the same post agree along a shared edge. */
+ *  from FarHeight, so that two tiles around the same post agree along a shared edge. The centre's X and Y are never
+ *  read once the tile asks for UV0 from its centre, so places beyond int32 wrap there unread. */
 FSCTerrainTile TileAt(int64 CentreXmm, int64 CentreYmm, int32 Quads, int32 StepMm)
 {
     FSCTerrainTile Tile;
@@ -61,6 +67,31 @@ FSCTerrainTile TileAt(int64 CentreXmm, int64 CentreYmm, int32 Quads, int32 StepM
             Tile.Heights.Add(FarHeight(int32(LowX + X), int32(LowY + Y)));
             Tile.Weights.Add(FColor(77, 40, 3, 135));
         }
+    return Tile;
+}
+
+/** A tile on a ball of RadiusCm whose centre looks along Face, its posts at the angles U and V (PostRad a post), with
+ *  a wall of WallSlope degrees rising eastward from WallAtPosts inside the east edge, so that the wall crosses the
+ *  tile's edge. Positions are from the tile's centre as a planet tile's are (WP-W9 §5.1), and the body's centre is
+ *  named, as a planet tile's is. */
+FSCTerrainTile BallTile(const FVector& Face, double RadiusCm, int32 Quads, double PostRad, double WallSlope, int32 WallAtPosts)
+{
+    const FVector East = FVector::CrossProduct(FVector::UpVector, Face).GetSafeNormal();
+    const FVector North = FVector::CrossProduct(Face, East).GetSafeNormal();
+    FSCTerrainTile Tile;
+    Tile.Quads = Quads;
+    Tile.StepMm = 750; // only UV0 and the skirt's default read it, and this tile asks for its own depth
+    const double WallAt = (Quads / 2 - WallAtPosts) * PostRad;
+    for (int32 Y = -1; Y <= Quads + 1; ++Y)
+        for (int32 X = -1; X <= Quads + 1; ++X)
+        {
+            const double U = (X - Quads / 2) * PostRad, V = (Y - Quads / 2) * PostRad;
+            const FVector Direction = FQuat(East, -V).RotateVector(FQuat(North, U).RotateVector(Face)); // -V so that the grid keeps the ball's handedness
+            const double Rise = FMath::Max(0.0, FMath::Sin(U) - FMath::Sin(WallAt)) * RadiusCm * FMath::Tan(FMath::DegreesToRadians(WallSlope));
+            Tile.Positions.Add(FVector3f(Direction * (RadiusCm + Rise) - Face * RadiusCm));
+            Tile.Weights.Add(FColor(77, 40, 3, 135));
+        }
+    Tile.BodyCentreCm = -Face * RadiusCm;
     return Tile;
 }
 
@@ -331,40 +362,64 @@ bool FSCTerrainTileLeafTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCTerrainTilePeriodTest, "SCBridge.TerrainTile.Period", Flags)
 bool FSCTerrainTilePeriodTest::RunTest(const FString&)
 {
-    // The material coordinate is (offset + UV0) mod P, and it is one value on both sides of a period and of zero.
-    const double P = double(SCTerrainTile::PeriodMm) / 1000.;
-    const FVector2f Wrapped = SCTerrainTile::OffsetM(-2000, -9985000);
-    TestTrue(TEXT("an offset in [0, P), right for negative places"), Wrapped.Equals(FVector2f(9982.f, 9983.f), 1e-3f));
-    TestTrue(TEXT("an offset past one period starts it over"), SCTerrainTile::OffsetM(SCTerrainTile::PeriodMm + 500, 0).Equals(FVector2f(0.5f, 0.f), 1e-4f));
-    const auto Pair = [&](int64 LeftXmm, int64 RightXmm, const TCHAR* What) {
-        FSCTerrainTile Left = TileAt(LeftXmm, 3000000, 4, 1000), Right = TileAt(RightXmm, 3000000, 4, 1000);
-        Left.bUV0FromCentre = Right.bUV0FromCentre = true;
-        FSCDerivedMesh L, R;
+    // The material coordinate is (offset + UV0) wrapped positively into one period, in the material's own precision:
+    // the offset and UV0 are floats and their sum is a float. Two neighbours give one value for it at their common
+    // edge, on both axes, on both sides of a period and of zero, for tiles whose size divides the period and for
+    // tiles of 1,536 m whose size does not (9,984 / 1,536 = 6.5), and for places beyond the range of int32 on both
+    // sides of zero.
+    const float P = float(SCTerrainTile::PeriodMm) / 1000.f;
+    const auto Lifted = [P](float Value) { const float A = FMath::Fmod(Value, P); return A < 0.f ? A + P : A; };
+    const auto Expected = [](double Metres) { const double A = FMath::Fmod(Metres, 9984.); return A < 0. ? A + 9984. : A; }; // the same rule, in double
+    const FVector2f Near = SCTerrainTile::OffsetM(-2000, -9985000);
+    TestTrue(TEXT("a small negative place, lifted into [0, P)"), Near.Equals(FVector2f(float(Expected(-2.)), float(Expected(-9985.))), 1e-3f));
+    const FVector2f Far = SCTerrainTile::OffsetM(-2156544500, -5000000000); // 216 periods and more, negative, beyond int32
+    TestTrue(TEXT("a negative place beyond int32, lifted into [0, P)"), Far.Equals(FVector2f(float(Expected(-2156544.5)), float(Expected(-5000000.))), 1e-3f));
+    TestTrue(TEXT("a positive place beyond int32, wrapped into [0, P)"),
+             SCTerrainTile::OffsetM(2156544500, 10000000000).Equals(FVector2f(float(Expected(2156544.5)), float(Expected(10000000.))), 1e-3f));
+    const auto ShareEdge = [&](int32 Axis, int64 LowMm, int64 HighMm, int64 OtherMm, int32 StepMm, const TCHAR* What) {
+        const int64 LowX = Axis == 0 ? LowMm : OtherMm, LowY = Axis == 0 ? OtherMm : LowMm;
+        const int64 HighX = Axis == 0 ? HighMm : OtherMm, HighY = Axis == 0 ? OtherMm : HighMm;
+        FSCTerrainTile Low = TileAt(LowX, LowY, 4, StepMm), High = TileAt(HighX, HighY, 4, StepMm);
+        Low.bUV0FromCentre = High.bUV0FromCentre = true;
+        FSCDerivedMesh L, H;
         FString Error;
-        if (!TestTrue(FString::Printf(TEXT("%s: the left tile: %s"), What, *Error), SCTerrainTile::Describe(Left, L, Error)) ||
-            !TestTrue(FString::Printf(TEXT("%s: the right tile: %s"), What, *Error), SCTerrainTile::Describe(Right, R, Error)))
+        if (!TestTrue(FString::Printf(TEXT("%s: the low tile: %s"), What, *Error), SCTerrainTile::Describe(Low, L, Error)) ||
+            !TestTrue(FString::Printf(TEXT("%s: the high tile: %s"), What, *Error), SCTerrainTile::Describe(High, H, Error)))
             return;
-        const FVector2f OffsetL = SCTerrainTile::OffsetM(LeftXmm, 3000000), OffsetR = SCTerrainTile::OffsetM(RightXmm, 3000000);
-        for (int32 Axis = 0; Axis < 2; ++Axis)
-            TestTrue(FString::Printf(TEXT("%s: the offset lies in one period, axis %d"), What, Axis),
-                     OffsetL[Axis] >= 0.f && OffsetL[Axis] < P && OffsetR[Axis] >= 0.f && OffsetR[Axis] < P);
-        const FStaticMeshAttributes LA(L.Description), RA(R.Description);
-        for (int32 Y = 0; Y <= 4; ++Y)
+        const FVector2f OffsetL = SCTerrainTile::OffsetM(LowX, LowY), OffsetH = SCTerrainTile::OffsetM(HighX, HighY);
+        for (int32 AxisIndex = 0; AxisIndex < 2; ++AxisIndex)
+            TestTrue(FString::Printf(TEXT("%s: axis %d's offset in [0, P)"), What, AxisIndex),
+                     OffsetL[AxisIndex] >= 0.f && OffsetL[AxisIndex] < P && OffsetH[AxisIndex] >= 0.f && OffsetH[AxisIndex] < P);
+        const FStaticMeshAttributes LA(L.Description), HA(H.Description);
+        for (int32 Row = 0; Row <= 4; ++Row) // along the shared edge
         {
-            const FVector2f EdgeL = LA.GetVertexInstanceUVs().Get(FVertexInstanceID(Y * 5 + 4), 0); // the left tile's east edge
-            const FVector2f EdgeR = RA.GetVertexInstanceUVs().Get(FVertexInstanceID(Y * 5), 0);     // the right tile's west edge
-            for (int32 Axis = 0; Axis < 2; ++Axis)
+            const FVertexInstanceID LowCorner(Axis == 0 ? Row * 5 + 4 : 4 * 5 + Row); // the low tile's far edge
+            const FVertexInstanceID HighCorner(Axis == 0 ? Row * 5 : Row);           // the high tile's near edge
+            const FVector2f UVL = LA.GetVertexInstanceUVs().Get(LowCorner, 0), UVH = HA.GetVertexInstanceUVs().Get(HighCorner, 0);
+            for (int32 AxisIndex = 0; AxisIndex < 2; ++AxisIndex)
             {
-                const double Here = FMath::Fmod(double(OffsetL[Axis]) + double(EdgeL[Axis]), P), There = FMath::Fmod(double(OffsetR[Axis]) + double(EdgeR[Axis]), P);
-                const double Apart = FMath::Min(FMath::Abs(Here - There), P - FMath::Abs(Here - There)); // the coordinate lives on a circle
-                if (Apart > 0.001)
+                const float Here = Lifted((AxisIndex == 0 ? OffsetL.X : OffsetL.Y) + (AxisIndex == 0 ? UVL.X : UVL.Y));
+                const float There = Lifted((AxisIndex == 0 ? OffsetH.X : OffsetH.Y) + (AxisIndex == 0 ? UVH.X : UVH.Y));
+                // A true distance on the circle: both values already lie in [0, P).
+                const float Apart = FMath::Min(FMath::Abs(Here - There), P - FMath::Abs(Here - There));
+                if (Apart > 0.001f)
                     AddError(FString::Printf(TEXT("%s: the material coordinate at the common edge, row %d, axis %d, is apart by %.2f mm"),
-                                             What, Y, Axis, Apart * 1000.));
+                                             What, Row, AxisIndex, Apart * 1000.f));
             }
         }
     };
-    Pair(SCTerrainTile::PeriodMm - 2000, SCTerrainTile::PeriodMm + 2000, TEXT("neighbours across a multiple of P"));
-    Pair(-2000, 2000, TEXT("neighbours across 0"));
+    ShareEdge(0, SCTerrainTile::PeriodMm - 2000, SCTerrainTile::PeriodMm + 2000, 3000000, 1000, TEXT("4 m tiles across a multiple of P"));
+    ShareEdge(0, -2000, 2000, 3000000, 1000, TEXT("4 m tiles across 0"));
+    ShareEdge(0, SCTerrainTile::PeriodMm - 768000, SCTerrainTile::PeriodMm + 768000, 3000000, 384000,
+              TEXT("1,536 m tiles across a multiple of P (their size does not divide it)"));
+    ShareEdge(0, 216 * SCTerrainTile::PeriodMm - 768000, 216 * SCTerrainTile::PeriodMm + 768000, 3000000, 384000,
+              TEXT("1,536 m tiles across a multiple of P beyond int32"));
+    ShareEdge(0, -216 * SCTerrainTile::PeriodMm - 768000, -216 * SCTerrainTile::PeriodMm + 768000, 3000000, 384000,
+              TEXT("1,536 m tiles across a negative multiple of P beyond int32"));
+    ShareEdge(0, SCTerrainTile::PeriodMm - 1536000, SCTerrainTile::PeriodMm, 3000000, 384000,
+              TEXT("1,536 m tiles, the high one lying across a multiple of P"));
+    ShareEdge(1, SCTerrainTile::PeriodMm - 768000, SCTerrainTile::PeriodMm + 768000, 5000000, 384000,
+              TEXT("1,536 m tiles across a multiple of P, north-south"));
     return true;
 }
 
@@ -391,6 +446,52 @@ bool FSCTerrainTileSkirtTest::RunTest(const FString&)
             AddError(FString::Printf(TEXT("the skirt post %d %d is %.1f cm below its edge post, not 250 along its normal"),
                                      Loop[I].X, Loop[I].Y, Down.Size()));
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCTerrainTileRadialSkirtTest, "SCBridge.TerrainTile.RadialSkirt", Flags)
+bool FSCTerrainTileRadialSkirtTest::RunTest(const FString&)
+{
+    // A planet tile's skirt goes to the body's centre (WP-W9 §5.3): a leaf with a wall of 60 degrees crossing its
+    // edge on a ball of 1,000 km, and one coarse tile that spans 40 degrees of the same ball. Every skirt vertex is
+    // the asked depth nearer to the body's centre than the edge vertex it hangs from, on the same ray out of that
+    // centre (the same latitude and longitude), and the skirt's normals stay those of its edge. With today's drop
+    // along the surface normal the wall's posts fall short by the depth times (1 - cos 60) and lean off their ray.
+    const FVector Face = FVector(1, 0.3, 0.2).GetSafeNormal();
+    constexpr double RadiusCm = 1e8; // a ball of 1,000 km
+    const auto OnBall = [&](int32 Quads, double PostRad, const TCHAR* What) {
+        FSCTerrainTile Tile = BallTile(Face, RadiusCm, Quads, PostRad, 60, 4);
+        Tile.SkirtMm = 100000;
+        FSCDerivedMesh Data;
+        FString Error;
+        if (!TestTrue(FString::Printf(TEXT("%s: the tile: %s"), What, *Error), SCTerrainTile::Describe(Tile, Data, Error))) return;
+        const FStaticMeshAttributes A(Data.Description);
+        TArray<FIntPoint> Loop;
+        for (int32 I = 0; I < Quads; ++I) Loop.Add({I, 0});
+        for (int32 I = 0; I < Quads; ++I) Loop.Add({Quads, I});
+        for (int32 I = 0; I < Quads; ++I) Loop.Add({Quads - I, Quads});
+        for (int32 I = 0; I < Quads; ++I) Loop.Add({0, Quads - I});
+        const int32 Side = Quads + 1, Edge = 4 * Quads;
+        double Widest = 0;
+        for (const FIntPoint& P : Loop) Widest = FMath::Max(Widest, FVector(A.GetVertexPositions()[FVertexID(P.Y * Side + P.X)]).Size());
+        // The leaf's places are exact to its own scale (within 1 mm); the coarse tile's places are float32 from its
+        // centre, so its check allows four steps of the float at its half width (say which: the tolerance below).
+        const double Tolerance = FMath::Max(0.1, 4 * FMath::Exp2(FMath::FloorToInt32(FMath::Log2(Widest)) - 23.));
+        for (int32 I = 0; I < Edge; ++I)
+        {
+            const FIntPoint& P = Loop[I];
+            const FVector Top = Face * RadiusCm + FVector(A.GetVertexPositions()[FVertexID(P.Y * Side + P.X)]);
+            const FVector Bottom = Face * RadiusCm + FVector(A.GetVertexPositions()[FVertexID(Side * Side + I)]);
+            if (FMath::Abs(Top.Size() - Bottom.Size() - 10000.) > Tolerance)
+                AddError(FString::Printf(TEXT("%s: the skirt post %d %d is %.1f cm nearer the body's centre, not 10000"), What, P.X, P.Y, Top.Size() - Bottom.Size()));
+            if (FMath::Acos(FMath::Clamp(Top.GetSafeNormal() | Bottom.GetSafeNormal(), -1., 1.)) > 1e-6)
+                AddError(FString::Printf(TEXT("%s: the skirt post %d %d leaves the ray out of the body's centre (its latitude and longitude)"), What, P.X, P.Y));
+            if (!A.GetVertexInstanceNormals()[FVertexInstanceID(Side * Side + I)].Equals(A.GetVertexInstanceNormals()[FVertexInstanceID(P.Y * Side + P.X)], 1e-6f))
+                AddError(FString::Printf(TEXT("%s: the skirt post %d %d does not keep its edge's normal"), What, P.X, P.Y));
+        }
+    };
+    OnBall(64, 0.75 / 1e6, TEXT("the leaf"));                     // 48 m across
+    OnBall(64, FMath::DegreesToRadians(40.) / 64, TEXT("the coarse tile")); // 40 degrees across
     return true;
 }
 
