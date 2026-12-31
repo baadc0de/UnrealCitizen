@@ -61,8 +61,8 @@ fn pinned() {
     // Another line is another version of the weather: every stored picture and forecast is void.
     assert_eq!(
         witness(),
-        "sky v1 nodes=7d8eaf5fe4f3f0e0970009e0e4c9ddee storms=a4c13124634b4ceb72016e36f323ae9d \
-         strikes=7c328594595db78296f4314f530fec83 samples=2a3acaa18f33d086b0f28749c18defcd"
+        "sky v1 nodes=caff2624a7f4f560fbd506e96e59419a storms=a4c13124634b4ceb72016e36f323ae9d \
+         strikes=7c328594595db78296f4314f530fec83 samples=97f6b1ff22e64530375417a2e2dd6de4"
     );
 }
 
@@ -560,6 +560,40 @@ fn clouds_are_bands() {
         assert!(share > 0.3, "{share}");
         assert!(ways.iter().all(|&way| way < 0.3), "{ways:?}");
     }
+}
+
+/// A band does not end from one node to the next: its cover falls over several, frayed, with veils and small clumps
+/// round it. With the hard step that there was before, 12 % of the ground had thin cover and half the flanks were two
+/// nodes wide. Wide regions stay clear all the same.
+#[test]
+fn bands_have_thin_flanks() {
+    let weather = weather();
+    let (mut thin, mut clear, mut all, mut flanks) = (0, 0, 0, vec![]);
+    for keyframe in [TODAY, TODAY + 500, TODAY + 5_000] {
+        for (face, row) in (0..6).flat_map(|f| (0..8).map(move |r| (f, 32 + 64 * r))) {
+            let nodes = batch(&weather, node(face, 0, row), [SIDE, 1], 0, keyframe);
+            let covers = nodes.iter().map(|n| f64::from(n.cover_low) / 255.0);
+            // The last clear node before cloud that is all but closed.
+            let mut open = None;
+            for (i, cover) in covers.enumerate() {
+                thin += i32::from(cover > 0.05 && cover < 0.6);
+                clear += i32::from(cover <= 0.05);
+                all += 1;
+                if cover <= 0.1 {
+                    open = Some(i);
+                } else if cover >= 0.8 {
+                    flanks.extend(open.take().map(|open| i - open));
+                }
+            }
+        }
+    }
+    flanks.sort_unstable();
+    let share = |n: i32| f64::from(n) / f64::from(all);
+    let (thin, clear, flank) = (share(thin), share(clear), flanks[flanks.len() / 2]);
+    println!("{thin:.2} thin, {clear:.2} clear, flanks of {flank} nodes");
+    assert!((0.25..0.45).contains(&thin), "{thin}");
+    assert!(clear > 0.2, "{clear}");
+    assert!((4..=8).contains(&flank), "{flank}");
 }
 
 /// The clouds travel with the wind at their height: after two hours the cover is found again where that wind has taken it,

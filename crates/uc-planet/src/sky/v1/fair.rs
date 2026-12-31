@@ -6,7 +6,9 @@
 //! bands that run side by side; the place is bent twice before the noise is read, so they bend together and hook round.
 //! There are three axes, and by regions another one rules, so bands of different directions meet at angles. A band is a
 //! line where the noise is zero, and such a line never ends: so the spacing changes from place to place, one flank grows
-//! flat until two bands are one, and the bands stand in groups with open areas between them.
+//! flat until two bands are one, and the bands stand in groups with open areas between them. Along with every band goes
+//! finer noise in sheets of its own direction, which frays its flanks and its ends; the streaks of the high deck lie
+//! across the bands.
 use super::{Ball, climate::Belt};
 use crate::{
     climate,
@@ -43,10 +45,15 @@ const CREST: i64 = noise::ONE * 415 / 1_000;
 /// the bands up into clumps, the last two are crests, which billow the edges and fray the ends.
 const FINE: [i64; 4] = [8_000, 28_000, 14_600, 11_000];
 const CRESTS_FROM: usize = 2;
-/// The same for the streaks of the high deck.
-const STREAKS: [i64; 4] = [26_000, 18_000, 12_000, 8_000];
-/// The streaks are this much longer along the parallels, at 2^16.
-const STRETCH: i64 = 20_000;
+/// Strength of the streaks of the high deck, from a sixteenth of the broadest on (33 km), and how thin they are for their
+/// length, at 2^16.
+const STREAKS: [i64; 3] = [26_000, 22_000, 14_000];
+const STRETCH: i64 = 16_000;
+/// How far a place is shifted before the streaks are read, as below: less, for with more they curl.
+const BENT: i64 = 18_000;
+/// The way by which a low shifts a place, in metres along the three axes together: there the frays and the streaks begin
+/// to go, and there they are gone. Wound up any further they are thinner than the nodes are apart.
+const WOUND: [i64; 2] = [20_000, 90_000];
 /// How far a place is shifted before the finer noise is read, in cells of the shifting noise, at 2^16.
 const WARP: i64 = 36_000;
 /// Spread of the time of rebirth over the body, in lives, at 2^16.
@@ -65,6 +72,7 @@ pub(super) struct Fair {
     /// Where which axis rules, and the bands across it.
     rulers: Vec3Noise,
     sheets: Vec3Noise,
+    frays: Vec3Noise,
     /// What makes the bands uneven: their spacing, their width, and where a group of them stands.
     uneven: Vec3Noise,
     fine: Vec<Noise>,
@@ -81,8 +89,9 @@ type Vec3Noise = [Noise; 3];
 pub(super) struct Fields {
     pub broad: i64,
     pub low: i64,
-    /// The finer octaves of the low deck alone.
+    /// The finer octaves of the low deck alone, and what frays its bands.
     pub clumps: i64,
+    pub frays: i64,
     pub high: i64,
     pub mist: i64,
 }
@@ -107,8 +116,8 @@ impl Fair {
         let top = ball.radius.ilog2();
         let noise = |salt: u32, m: u32| Noise::new(stream(seed, body, 9_000 + salt), m);
         let three = |salt: u32, m: u32| std::array::from_fn(|x| noise(salt + x as u32, m));
-        let down = |salt: u32, count: usize| {
-            (least(0)..=top - 3)
+        let down = |salt: u32, from: u32, count: usize| {
+            (least(0)..=from)
                 .rev()
                 .take(count)
                 .map(|m| noise(salt + m, m))
@@ -121,10 +130,11 @@ impl Fair {
             bend: [three(70, top), three(20, top - 1)],
             rulers: three(80, top),
             sheets: three(90, (top - 2).max(25)),
+            frays: three(150, (top - 3).max(23)),
             uneven: three(140, top - 1),
-            fine: down(100, FINE.len()),
+            fine: down(100, top - 3, FINE.len()),
             fine_warp: three(30, top - 3),
-            streaks: down(200, STREAKS.len()),
+            streaks: down(200, (top - 4).max(23), STREAKS.len()),
             mist: [noise(40, (top - 4).max(23)), noise(41, (top - 5).max(23))],
             when: noise(50, top),
             eddies: three(60, top - 1),
@@ -200,7 +210,8 @@ impl Fair {
             .sum()
     }
 
-    fn bands(&self, ball: &Ball, [from, aslant]: [Vec3; 2]) -> i64 {
+    /// The bands, what frays them, and the share of each axis in ruling them.
+    fn bands(&self, ball: &Ball, [from, aslant]: [Vec3; 2]) -> (i64, i64, Vec3) {
         let ruler: Vec3 = std::array::from_fn(|axis| self.rulers[axis].sample(from) >> 6);
         let [spacing, width, group] = std::array::from_fn(|k| self.uneven[k].sample(from) >> 6);
         let group = smooth(group, GROUP[0], GROUP[1]);
@@ -211,7 +222,7 @@ impl Fair {
             let upright = (aslant[axis] << 16) / ball.radius;
             ruler[axis] - mul(mul(upright, upright), UPRIGHT)
         });
-        let (mut value, mut squares) = (0, 0);
+        let (mut value, mut squares, mut frays, mut rule) = (0, 0, 0, [0; 3]);
         for axis in 0..3 {
             let (next, last) = ((axis + 1) % 3, (axis + 2) % 3);
             let lead = score[axis] - score[next].max(score[last]);
@@ -226,9 +237,12 @@ impl Fair {
             let gain = mul(BANDS, WEAKEST + mul(ONE - WEAKEST, group));
             value += mul((crest * gain) >> 22, weight);
             squares += weight * weight;
+            frays += mul(self.frays[axis].sample(at) >> 6, weight);
+            rule[axis] = weight;
         }
         // (where two axes meet, the spread stays)
-        (value << 16) / squares.isqrt() + mul(group - GROUPED, OPEN)
+        let value = (value << 16) / squares.isqrt() + mul(group - GROUPED, OPEN);
+        (value, frays, rule)
     }
 
     /// All fields at a place. `twist(over)` is the shift by the lows when a share `over` of a copy's life has passed.
@@ -241,27 +255,34 @@ impl Fair {
         level: u8,
         twist: impl Fn(i64) -> Vec3,
     ) -> Fields {
-        let (mut broad, mut bands) = (0, 0);
-        let wound = add(p, twist(0));
+        let (mut broad, mut bands, mut frays, mut rules) = (0, 0, 0, [0; 3]);
+        let shift = twist(0);
+        let wound = add(p, shift);
+        let still = shift.iter().map(|c| c.abs()).sum::<i64>() >> 10;
+        let still = ONE - smooth(still, WOUND[0], WOUND[1]);
         for copy in self.copies(p, now, true) {
             let read = self.bent(ball, wound, belt, &copy);
             broad += mul(sum(&self.broad, &BROAD, read[0]), copy.weight);
             if self.has_bands(level) {
-                bands += mul(self.bands(ball, read), copy.weight);
+                let (value, torn, rule) = self.bands(ball, read);
+                bands += mul(value, copy.weight);
+                frays += mul(torn, copy.weight);
+                let square = mul(copy.weight, copy.weight);
+                rules = add(rules, rule.map(|weight| mul(weight, square)));
             }
         }
-        let kept = |octaves: &[Noise]| {
-            let finest = self.top - 2 - octaves.len() as u32;
+        // (the finest octave of both is the one that level 0 needs)
+        let kept = |octaves: &[Noise], from: u32| {
+            let finest = from + 1 - octaves.len() as u32;
             octaves.len() - (least(level).saturating_sub(finest) as usize).min(octaves.len())
         };
-        let (fine, streaks) = (
-            &self.fine[..kept(&self.fine)],
-            &self.streaks[..kept(&self.streaks)],
-        );
+        let fine = &self.fine[..kept(&self.fine, self.top - 3)];
+        let streaks = &self.streaks[..kept(&self.streaks, (self.top - 4).max(23))];
         let mut fields = Fields {
             broad,
             low: broad + bands,
             clumps: 0,
+            frays: mul(frays, still),
             high: 0,
             mist: 0,
         };
@@ -279,12 +300,16 @@ impl Fair {
                 clumps += ((CREST - 2 * noise.sample(low).abs()) * gain) >> 22;
             }
             fields.clumps += mul(clumps, copy.weight);
-            let [x, y, z] = ball.carried_from(q, belt.east[1], 0, copy.ticks);
-            let high = add(askew([mul(x, STRETCH), mul(y, STRETCH), z]), copy.jump);
-            let high = add(high, warp(&self.fine_warp, high, WARP, self.top - 3));
-            fields.high += mul(sum(streaks, &STREAKS, high), copy.weight);
+            let high = ball.carried_from(q, belt.east[1], 0, copy.ticks);
+            let high = add(askew(high), copy.jump);
+            let high = add(high, warp(&self.fine_warp, high, BENT, self.top - 3));
+            for axis in (0..3).filter(|&axis| rules[axis] > 0) {
+                let mut at = high;
+                at[axis] = mul(at[axis], STRETCH);
+                let share = mul(mul(rules[axis], still), copy.weight);
+                fields.high += mul(sum(streaks, &STREAKS, at), share);
+            }
         }
-        fields.low += fields.clumps;
         fields
     }
 
