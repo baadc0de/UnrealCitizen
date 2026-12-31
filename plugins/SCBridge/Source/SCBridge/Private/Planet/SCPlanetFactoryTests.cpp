@@ -616,6 +616,138 @@ bool FSCPlanetFactoryInstallBudgetRefusalTest::RunTest(const FString&)
         Factory.Shutdown();
     }
 
+    // Part A3 (ready swaps respect the 2 ms frame budget): when multiple ready swaps obtain proxies on the same
+    // frame and retiring all of them would exceed 2 ms, excess swaps wait for the next frame with both parent and
+    // children still standing (parent never retired early, family stays together, <= 2 ms/frame).
+    {
+        FStandInPlanetBuilder Builder;
+        Builder.bSupportsNanite = false;
+        Builder.PlainBuildDurationS = 0.005;
+        Builder.PlainInstallMs = 0.1;
+        Builder.RegisterComponentMs = 0.05;
+        Builder.DestroyComponentMs = 0.75; // 2 retirements = 1.50 ms <= 2.0 ms; 3rd would be 2.25 ms -> waits!
+        Builder.ReleaseMeshMs = 0.05;
+        Builder.ProxyDelayFrames = 1;
+
+        FSCPlanetFactoryConfig Cfg;
+        Cfg.PlainWorkers = 32;
+        Cfg.ColdStartPlainWorkers = 32;
+        Cfg.InstallBudgetMs = 2.0;
+
+        const FSCPlanetBody Body = SmallFactoryBody(/*LeafLevel*/ 2, 10000.0);
+        FSCPlanetFactory Factory(Body, Builder, Cfg);
+        const FVector CamPos(Body.RadiusM + 2000.0, 0.0, 0.0);
+
+        // Run until settled: 4 level-1 parents refine simultaneously into 16 level-2 children, so all 4 ready
+        // swaps arrive with proxies on the same frame and must be split across 2 frames under the 2 ms budget.
+        bool bSawMultiReadySwapSplit = false;
+        for (int32 K = 0; K < 80 && !Factory.IsSettled(); ++K)
+        {
+            const int32 ActiveBefore = Factory.Stats().ActiveSwaps;
+            Builder.AdvanceFrame(0.016);
+            Factory.Step(CamPos, FVector::ZeroVector, Builder.NowS, 0.016);
+            const int32 ActiveAfter = Factory.Stats().ActiveSwaps;
+            if (ActiveBefore >= 3 && ActiveAfter > 0 && ActiveAfter < ActiveBefore)
+            {
+                bSawMultiReadySwapSplit = true;
+            }
+        }
+        const FSCPlanetFactoryStats St = Factory.Stats();
+        TestTrue(TEXT("ready-swap budget test settled"), Factory.IsSettled());
+        TestTrue(TEXT("simultaneous ready swaps split across frames under 2 ms budget"), bSawMultiReadySwapSplit);
+        TestTrue(FString::Printf(TEXT("ready swaps stayed within 2 ms budget (worst %.3f ms)"), St.GtWorstInstallTickMs),
+                 St.GtWorstInstallTickMs <= 2.0 + 1e-6);
+        TestEqual(TEXT("zero holes while deferred ready swaps kept both parent and children standing"),
+                  St.HolesSeen, int64(0));
+        Factory.Shutdown();
+    }
+
+    // Part A4 (fairness / no starving): under a steady stream of cheap pieces across queues, one 3 ms Nanite
+    // install (> 2 ms budget) still gets its frame within at most NumQueues + 2 (6) frames.
+    {
+        FStandInPlanetBuilder Builder;
+        Builder.bSupportsNanite = true;
+        Builder.PlainBuildDurationS = 0.005;
+        Builder.NaniteBuildDurationS = 0.05;
+        Builder.PlainInstallMs = 0.4;
+        Builder.NaniteInstallMs = 3.0; // dearer than the 2 ms budget: can only run as the first piece of a frame
+        Builder.RegisterComponentMs = 0.1;
+        Builder.DestroyComponentMs = 0.1;
+        Builder.ReleaseMeshMs = 0.1;
+        Builder.ProxyDelayFrames = 0;
+
+        FSCPlanetFactoryConfig Cfg;
+        Cfg.PlainWorkers = 16;
+        Cfg.ColdStartPlainWorkers = 16;
+        Cfg.NaniteWorkers = 1;
+        Cfg.InstallBudgetMs = 2.0;
+
+        // At altitude 5,000 m on a 10,000 m sphere (horizon 48.2 deg > 45 deg), polar roots {4,0,0,0} and {5,0,0,0}
+        // stay in Wanted at Level 0 for every equatorial camera pose (never splitting, coarsening, or dropping),
+        // while moving along the equator continuously streams cheap fine plain tiles, swaps, and releases on Face 0.
+        const FSCPlanetBody Body = SmallFactoryBody(/*LeafLevel*/ 5, 10000.0);
+        FSCPlanetFactory Factory(Body, Builder, Cfg);
+        auto EquatorCam = [&Body](double LonRad) {
+            const double R = Body.RadiusM + 5000.0;
+            return FVector(R * std::cos(LonRad), R * std::sin(LonRad), 0.0);
+        };
+        const FVector CamPosA = EquatorCam(0.0);
+
+        // 1. Settle plain tiles and let 1 coarse Nanite tile install so EstNaniteInstallMs is calibrated at 3.0 ms (> 2 ms).
+        for (int32 K = 0; K < 240; ++K)
+        {
+            Builder.AdvanceFrame(0.016);
+            Factory.Step(CamPosA, FVector::ZeroVector, Builder.NowS, 0.016);
+            if (Factory.IsSettled() && Factory.Stats().TilesInstalledNanite >= 1) break;
+        }
+        const int64 InitialNaniteInstalled = Factory.Stats().TilesInstalledNanite;
+        TestTrue(TEXT("calibrated 3 ms Nanite install estimator"), InitialNaniteInstalled >= 1);
+
+        // 2. Wait for the next Level-0 polar Nanite worker to start, then shift along the equator so a large batch
+        //    of cheap plain workers completes on the SAME frame as the 3 ms Nanite tile.
+        for (int32 K = 0; K < 20 && Builder.ActiveNaniteWorkers.IsEmpty(); ++K)
+        {
+            Builder.AdvanceFrame(0.016);
+            Factory.Step(CamPosA, FVector::ZeroVector, Builder.NowS, 0.016);
+        }
+        TestTrue(TEXT("a second 3 ms Nanite build is active"), !Builder.ActiveNaniteWorkers.IsEmpty());
+
+        double LonRad = 0.25;
+        Builder.AdvanceFrame(0.016);
+        Factory.Step(EquatorCam(LonRad), FVector::ZeroVector, Builder.NowS, 0.016);
+        TestTrue(TEXT("cheap plain workers launched to compete with Nanite"), Builder.PendingPlainJobs.Num() >= 6);
+
+        // Complete the 3 ms Nanite tile right alongside the cheap plain batch on the next frame.
+        Builder.RunFirstNaniteWorkerNow();
+        constexpr int32 MaxAllowedWaitFrames = 4 + 2; // 4 queues + 2
+        int32 WaitFrames = 0;
+        bool bInstalledExpensiveNanite = false;
+        bool bSawCompetingCheapWork = false;
+        for (int32 K = 1; K <= MaxAllowedWaitFrames + 4; ++K)
+        {
+            LonRad += 0.12;
+            Builder.AdvanceFrame(0.016);
+            Factory.Step(EquatorCam(LonRad), FVector::ZeroVector, Builder.NowS, 0.016);
+            const FSCPlanetFactoryStats Cur = Factory.Stats();
+            if (K == 1 && Cur.TilesInstalledNanite == InitialNaniteInstalled && Cur.PlainPendingInstall > 0)
+            {
+                bSawCompetingCheapWork = true;
+            }
+            if (Cur.TilesInstalledNanite > InitialNaniteInstalled)
+            {
+                WaitFrames = K;
+                bInstalledExpensiveNanite = true;
+                break;
+            }
+        }
+        TestTrue(TEXT("cheap work genuinely competed on frame 1 while 3 ms Nanite waited"), bSawCompetingCheapWork);
+        TestTrue(TEXT("3 ms Nanite install was not starved by steady cheap work"), bInstalledExpensiveNanite);
+        TestTrue(FString::Printf(TEXT("3 ms Nanite install completed in %d frames (<= %d)"),
+                                 WaitFrames, MaxAllowedWaitFrames),
+                 bInstalledExpensiveNanite && WaitFrames <= MaxAllowedWaitFrames);
+        Factory.Shutdown();
+    }
+
     // Part B: page-budget refusal keeps the parent drawn, does NOT retry on the next frame, and retries after 1 s.
     {
         FStandInPlanetBuilder Builder;

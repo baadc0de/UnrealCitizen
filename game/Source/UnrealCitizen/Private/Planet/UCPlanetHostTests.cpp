@@ -584,6 +584,60 @@ bool FUCPlanetPipelineWarmupTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetHiddenHostTest, "UnrealCitizen.Planet.HiddenHost", HostTestFlags)
+bool FUCPlanetHiddenHostTest::RunTest(const FString&)
+{
+    if (!TestTrue(TEXT("ucsim supports UC_CAP_PLANET"), UCSim::HasPlanet())) return false;
+
+    FPlanetTestWorld TestWorld;
+    UWorld* World = TestWorld.World;
+    FEnablePlanetGuard Guard(1);
+
+    const TSharedRef<FJsonObject> Loaded = UCPlanetRpc::Dispatch(World, TEXT("/planet/load"), MakeCorpusLoadJson());
+    if (!TestTrue(TEXT("loaded corpus for hidden host test"), Loaded->GetBoolField(TEXT("ok")))) return false;
+    AUCPlanetHost* Host = AUCPlanetHost::Find(World);
+    if (!TestNotNull(TEXT("host exists"), Host)) return false;
+
+    // Hide the planet host before tiles register: Unreal creates no scene proxy for hidden actors,
+    // so the factory must treat hidden components as standing, enter roots, and settle cleanly.
+    Host->SetActorHiddenInGame(true);
+    if (!TestTrue(TEXT("high orbit pose set"), UCPlanetRpc::Dispatch(World, TEXT("/planet/pose"), MakePoseJson(0.0, 0.0, 30000.0))->GetBoolField(TEXT("ok"))))
+        return false;
+    if (!TestTrue(TEXT("hidden host settles without stalling on missing proxies"),
+                  PumpUntil(Host, [Host] { return Host->IsSettled(); })))
+        return false;
+
+    TArray<AUCPlanetHost::FDrawnTileInfo> Drawn;
+    Host->GetDrawnTiles(Drawn);
+    TestTrue(TEXT("roots entered Drawn while host is hidden"), Drawn.Num() > 0);
+    for (const AUCPlanetHost::FDrawnTileInfo& Info : Drawn)
+    {
+        TestFalse(TEXT("hidden host component ShouldRender is false"), Info.Component->ShouldRender());
+        TestFalse(TEXT("hidden host component ShouldComponentAddToScene is false"), Info.Component->ShouldComponentAddToScene());
+        // With bNoRendering=false (real GPU path), hidden component with null proxy must count as standing.
+        TestTrue(TEXT("hidden component counts as proxy-ready even with rendering enabled"),
+                 FUCPlanetTileBuilder::IsComponentProxyReady(Info.Component, /*bNoRendering*/ false));
+    }
+
+    // Show the host again: every drawn tile component becomes renderable and expects a real scene proxy.
+    Host->SetActorHiddenInGame(false);
+    Host->StepHost(0.016f);
+    for (const AUCPlanetHost::FDrawnTileInfo& Info : Drawn)
+    {
+        TestTrue(TEXT("shown component is registered"), Info.Component->IsRegistered());
+        TestNotNull(TEXT("shown component holds its static mesh"), Info.Component->GetStaticMesh().Get());
+        TestTrue(TEXT("shown component ShouldRender is true"), Info.Component->ShouldRender());
+        TestTrue(TEXT("shown component ShouldComponentAddToScene is true"), Info.Component->ShouldComponentAddToScene());
+        // Under -nullrhi GetSceneProxy() is null, so bNoRendering=false now properly requires a real proxy.
+        TestFalse(TEXT("visible component with null proxy waits for a real proxy when rendering is enabled"),
+                  FUCPlanetTileBuilder::IsComponentProxyReady(Info.Component, /*bNoRendering*/ false));
+    }
+
+    UCPlanetRpc::Dispatch(World, TEXT("/planet/unload"), MakeShared<FJsonObject>());
+    TestEqual(TEXT("zero open handles after hidden host test"), AUCPlanetHost::OpenHandleCount(), 0);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetLegPlaybackStatusTest, "UnrealCitizen.Planet.LegPlayback", HostTestFlags)
 bool FUCPlanetLegPlaybackStatusTest::RunTest(const FString&)
 {

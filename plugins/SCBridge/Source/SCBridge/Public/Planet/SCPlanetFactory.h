@@ -367,18 +367,32 @@ private:
     bool HasActionablePlainRequests() const;
     bool IsNodeInActiveSwap(const FSCPlanetNode& N) const;
     bool HasActiveSwapInSubtree(const FSCPlanetNode& Ancestor) const;
+    enum class EGtQueue : uint8
+    {
+        Swaps = 0,
+        PlainInstalls = 1,
+        NaniteInstalls = 2,
+        Releases = 3,
+        Count = 4,
+    };
+
     void RecordTileFailure(const FSCPlanetNode& Node, double NowWallS);
     void AddToDrawn(const FSCPlanetNode& Node);
     void RemoveFromDrawn(const FSCPlanetNode& Node);
     void RunSelection(const FVector& CameraPositionM, const FVector& CameraVelocityMps, double NowWallS);
     bool HarvestWorkers(double NowWallS);
-    void ProcessInstalls(double NowWallS, FFrameGtBudget& Budget, bool& bOutDeferred);
+    void ProcessPlainInstalls(double NowWallS, FFrameGtBudget& Budget, bool& bOutDidWork, bool& bOutDeferred);
+    void ProcessNaniteInstalls(double NowWallS, FFrameGtBudget& Budget, bool& bOutDidWork, bool& bOutDeferred);
     void AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, double NowWallS, FFrameGtBudget& Budget,
-                            bool& bOutHadOverlap, bool& bOutChanged);
+                            bool& bOutHadOverlap, bool& bOutDidWork, bool& bOutDeferred);
     void LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double NowWallS, FFrameGtBudget& Budget,
-                        bool& bOutHadOverlap, bool& bOutChanged, bool& bOutDeferred);
+                        bool& bOutHadOverlap, bool& bOutDidWork, bool& bOutDeferred);
     void LaunchNaniteUpgradeSwaps(double NowWallS, FFrameGtBudget& Budget, bool& bOutHadOverlap,
-                                  bool& bOutChanged, bool& bOutDeferred);
+                                  bool& bOutDidWork, bool& bOutDeferred);
+    void ProcessSwaps(const TSet<uint64>& VisibleRoots, double NowWallS, FFrameGtBudget& Budget,
+                      bool& bOutHadOverlap, bool& bOutDidWork, bool& bOutDeferred);
+    void ProcessReleases(const TSet<uint64>& VisibleRoots, FFrameGtBudget& Budget,
+                         bool& bOutDidWork, bool& bOutDeferred);
     void RetireAndDropBuiltNode(const FSCPlanetNode& Node, FFrameGtBudget* Budget);
     void CheckPartitionAndTelemetry(const TSet<uint64>& VisibleRoots, double NowWallS);
     void LaunchPlainWorkers(double NowWallS);
@@ -416,6 +430,7 @@ private:
     bool bNeedSelection = true;
     bool bWorkDirty = true;
     bool bSawPipelinesWarm = false;
+    bool bLastSwapHadImmediateProxy = true;
     bool bCoveredOnce = false;
     bool bShutdown = false;
 
@@ -427,6 +442,7 @@ private:
     FRollingMs EstRegisterMs;
     FRollingMs EstDestroyMs;
     FRollingMs EstReleaseMs;
+    int32 QueueWaitFrames[static_cast<int32>(EGtQueue::Count)] = {0, 0, 0, 0};
 
     int64 FullWorkSteps = 0;
     int64 IdleStepsSkipped = 0;

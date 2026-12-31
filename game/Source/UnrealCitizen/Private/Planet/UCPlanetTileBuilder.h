@@ -92,6 +92,8 @@ public:
 
     /** Lookup a registered component by opaque ComponentHandle (for GetDrawnTiles / 1 cm gate). */
     const UStaticMeshComponent* FindComponent(uint64 ComponentHandle) const;
+    /** True when Comp has a standing scene proxy, or when no proxy is expected (no rendering, hidden actor/component). */
+    static bool IsComponentProxyReady(const UPrimitiveComponent* Comp, bool bNoRendering);
 
     /** Test hooks matching J2 host tests. */
     void SetTileFailFilterForTest(TFunction<bool(const FSCPlanetNode&)> Filter);

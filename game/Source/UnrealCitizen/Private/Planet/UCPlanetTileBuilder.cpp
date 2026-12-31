@@ -509,14 +509,20 @@ uint64 FUCPlanetTileBuilder::RegisterTileComponent(const FSCPlanetNode& /*Node*/
     return CompHandle;
 }
 
+bool FUCPlanetTileBuilder::IsComponentProxyReady(const UPrimitiveComponent* Comp, bool bNoRendering)
+{
+    if (!Comp || !Comp->IsRegistered()) return false;
+    // When rendering is disabled (-nullrhi) or the component/actor will not be added to the scene (hidden actor
+    // or hidden component), Unreal creates no scene proxy; treat it as standing so swaps and waits do not stall.
+    if (bNoRendering || !Comp->ShouldComponentAddToScene() || !Comp->ShouldRender()) return true;
+    return Comp->GetSceneProxy() != nullptr;
+}
+
 bool FUCPlanetTileBuilder::HasSceneProxy(uint64 ComponentHandle) const
 {
     const TWeakObjectPtr<UStaticMeshComponent>* Found = Components.Find(ComponentHandle);
     if (!Found || !Found->IsValid()) return false;
-    const UStaticMeshComponent* Comp = Found->Get();
-    if (!Comp->IsRegistered()) return false;
-    if (GUsingNullRHI || !FApp::CanEverRender()) return true; // FNullScene creates no scene proxies
-    return Comp->GetSceneProxy() != nullptr;
+    return IsComponentProxyReady(Found->Get(), GUsingNullRHI || !FApp::CanEverRender());
 }
 
 void FUCPlanetTileBuilder::DestroyTileComponent(uint64 ComponentHandle, double* OutMs)
