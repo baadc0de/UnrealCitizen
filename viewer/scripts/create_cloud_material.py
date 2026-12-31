@@ -83,6 +83,26 @@ link(occlusion, advanced, "MultiScatteringOcclusion")
 
 extinction = custom(240, """
     if (Shape.x <= 0) return 0;
+    #if SHADER_SHADOW_PS
+    float fade = 1;
+    uint map = RenderVolumetricCloudParameters.TraceShadowmapMode;
+    if (map > 0)
+    {
+        // Measure from the unsnapped ground point in the light's projection.
+        float3 eyeKm = DFDemote(PrimaryView.WorldCameraOrigin) * 0.00001;
+        float3 radial = eyeKm - RenderVolumetricCloudParameters.CloudLayerCenterKm;
+        float altitudeKm = length(radial) - RenderVolumetricCloudParameters.PlanetRadiusKm;
+        float3 sampleKm = DFDemote(Parameters.AbsoluteWorldPosition) * 0.00001;
+        float3 fromGround = sampleKm - eyeKm + normalize(radial) * altitudeKm;
+        float3 light = RenderVolumetricCloudParameters.CloudShadowmapLightDir[map - 1].xyz;
+        float alongLight = dot(fromGround, light);
+        float across2 = dot(fromGround, fromGround) - alongLight * alongLight;
+        float reach2 = ShadowReachKm * ShadowReachKm;
+        if (reach2 <= 0 || across2 >= reach2) return 0;
+        float fullDensityKm = 0.65 * ShadowReachKm;
+        fade = 1 - smoothstep(fullDensityKm * fullDensityKm, reach2, across2);
+    }
+    #endif
     float altitude = MaterialExpressionCloudSampleAltitude(Parameters) * 0.00001;
     float3 p = float3(Shape.zw, altitude);
     float broad = Noise.SampleLevel(NoiseSampler, p / 18.8, 0).r;
@@ -112,18 +132,11 @@ extinction = custom(240, """
         }
     }
     #if SHADER_SHADOW_PS
-    // Fade optical depth inside the camera-centered shadow map before its edge is clamped.
-    float3 eyeKm = DFDemote(PrimaryView.WorldCameraOrigin) * 0.00001;
-    float3 groundKm = eyeKm - dot(eyeKm, ShadowUp.xyz) * ShadowUp.xyz;
-    float3 fromGround = DFDemote(Parameters.AbsoluteWorldPosition) * 0.00001 - groundKm;
-    float alongSun = dot(fromGround, ShadowSun.xyz);
-    float acrossSun2 = dot(fromGround, fromGround) - alongSun * alongSun;
-    float fade = 1 - smoothstep(64, 400, acrossSun2);
     density *= fade * fade * fade * fade;
     #endif
     return 0.022 * density;
 """, unreal.CustomMaterialOutputType.CMOT_FLOAT1, Shape=shape, Noise=noise,
-    ShadowSun=vector(1170, "ShadowSun", (0, 0, 1)), ShadowUp=vector(1300, "ShadowUp", (0, 0, 1)))
+    ShadowReachKm=node(unreal.MaterialExpressionScalarParameter, -900, 1170, parameter_name="ShadowReachKm"))
 albedo = node(unreal.MaterialExpressionConstant, -540, 460, r=0.985)
 fill = node(unreal.MaterialExpressionScalarParameter, -900, 910, parameter_name="DiffuseBounce", default_value=350)
 sky = node(unreal.MaterialExpressionScalarParameter, -900, 1040, parameter_name="SkyBounce", default_value=1)

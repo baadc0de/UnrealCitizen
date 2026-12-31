@@ -437,13 +437,15 @@ opens by itself at start when the command line asks for no scene. The command li
 `-SCEnvironment=<container path> -SCLoad=<entity> -SCSkin=<index|default|name part>`. The viewer always imports from
 the archive through the local cache; it does not cook or stream cooked levels.
 
-**Outdoors** is a place of ours: plain ground to the horizon under a sun that you move (`SCSky.h`, `SCOutdoors.h`). It waits
-for its clouds (`docs/07-sky-and-weather.md` section 12), so the menu lists it only with `-SCOutdoors`;
-`FSCOutdoors::bReleased` is the one switch for all. `-SCEnvironment=outdoors`, `sc.Environment outdoors` and RPC
-`/environment @{ folder = 'outdoors' }` go there too, but a Shipping build refuses while the menu does not list the place. The
-menu's Sun panel shows there: the height from noon (55°) to sunset (0°) and the heading, clockwise from the ship's nose; both are
-saved. RPC `/sky @{ sun_height = 15; sun_heading = 40 }` sets the same two and answers with them; `save = $false` turns the sun without
-writing the settings. The sun moves in steps of 0.1°, so that shadows are not drawn again in every frame.
+**Outdoors** has open ground, a movable sun and four cloud weathers (`SCSky.h`, `SCOutdoors.h`). The development menu lists it
+with `-SCOutdoors` while `FSCOutdoors::bReleased` is off. `-SCEnvironment=outdoors`, `sc.Environment outdoors` and RPC
+`/environment @{ folder = 'outdoors' }` also open it in a development build.
+
+The Sun panel sets the sun's height (55° at noon, 0° at sunset), its heading clockwise from the ship's nose, the weather and
+the cloud quality (Default or Low). The sun moves in 0.1° steps so shadow maps can be reused between steps. RPC `/sky` takes
+`sun_height`, `sun_heading`, `weather` (`clear`, `broken`, `deck` or `storm`), and the boolean `low_cloud_quality`. It returns
+the selected settings. Set `cloud_time` to nonnegative seconds to hold cloud drift at that point for a capture. `save = $false`
+skips the immediate settings write.
 
 ### Animation
 

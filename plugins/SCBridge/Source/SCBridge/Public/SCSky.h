@@ -8,6 +8,7 @@ class AActor;
 class ADirectionalLight;
 class ASkyAtmosphere;
 class ASkyLight;
+class USCCloudCoverageData;
 class UVolumetricCloudComponent;
 class UWorld;
 
@@ -68,7 +69,7 @@ private:
     void RemoveClouds();
     TWeakObjectPtr<AActor> Cloud;
     FSCSkyCloudState ShownClouds;
-    TArray<FColor> WeatherCells;
+    TWeakObjectPtr<USCCloudCoverageData> WeatherCoverage;
     FVector CloudUp = FVector::UpVector;
     TFunction<void()> RestoreCloudSun;
     TSharedPtr<class FSCCloudSampling> CloudSampling;

@@ -1,4 +1,5 @@
 #include "SCSky.h"
+#include "SCCloudCoverageData.h"
 #include "Async/ParallelFor.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/VolumetricCloudComponent.h"
@@ -10,36 +11,61 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Math/RotationMatrix.h"
 
+#if WITH_EDITOR
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "Misc/PackageName.h"
+#include "RenderCooker/TextureBuildData.h"
+#include "UObject/SavePackage.h"
+#endif
+
+DEFINE_LOG_CATEGORY_STATIC(LogSCClouds, Log, All);
+
 namespace
 {
 constexpr float LayerBaseKm = 1.5f;
 constexpr float LayerHeightKm = 5.f;
 constexpr float WeatherTileKm = 96.f;
 constexpr int32 WeatherSide = 256;
+constexpr int32 NoiseSide = 128;
+constexpr TCHAR NoiseAsset[] = TEXT("T_SC_CloudNoise");
+constexpr const TCHAR* CoverageAssets[] = {nullptr, TEXT("T_SC_CloudBroken"), TEXT("T_SC_CloudDeck"), TEXT("T_SC_CloudStorm")};
+FString CloudAssetPath(const TCHAR* Name) { return FString(TEXT("/SCBridge/Materials/")) + Name; }
+
+template <typename T> T* LoadCloudTexture(const TCHAR* Name, uint32 Flags = LOAD_None)
+{
+    const FString Path = CloudAssetPath(Name) + TEXT(".") + Name;
+    return LoadObject<T>(nullptr, *Path, nullptr, Flags);
+}
+
+FVector2D CloudOffset(const FSCSkyCloudState& State)
+{
+    if (State.Seed == 0) return State.WindKm;
+    FRandomStream Random(State.Seed);
+    const double X = Random.GetFraction(), Y = Random.GetFraction();
+    return State.WindKm + FVector2D(X, Y) * WeatherTileKm;
+}
 constexpr float ShadowExtentKm = 12.f;
+constexpr float ShadowSnapKm = 3.f;
+constexpr TCHAR ShadowSnapSetting[] = TEXT("r.VolumetricCloud.ShadowMap.SnapLength");
 constexpr struct { float Sun, Sky, Bounce; } CloudLighting[] = {
     {}, {1.12f, 0.9f, 590.f}, {1.48f, 0.62f, 210.f}, {0.26f, 0.16f, 45.f}};
 
+#if WITH_EDITOR
 uint8 Pack(float Value)
 {
     return uint8(FMath::RoundToInt(255 * FMath::Clamp(Value, 0.f, 1.f)));
 }
 
 // The fixed weathers have the same coverage, base and top channels as the material's weather input.
-UTexture2D* MakeCoverage(ESCSkyWeather Weather, int32 Seed, TArray<FColor>& Cells)
+void FillCoverage(ESCSkyWeather Weather, TArray<FColor>& Cells)
 {
     constexpr int32 Side = WeatherSide;
     struct FProfile { float Cover, Contrast, Base, Top, Relief; };
     const FProfile Profiles[] = {{}, {0.49f, 1.45f, 0.06f, 0.62f, 0.46f},
         {0.89f, 0.39f, 0.03f, 0.54f, 0.18f}, {0.95f, 0.24f, 0.02f, 0.88f, 0.23f}};
     const FProfile& Profile = Profiles[uint8(Weather)];
-    UTexture2D* Map = UTexture2D::CreateTransient(Side, Side, PF_B8G8R8A8);
-    if (!Map) return nullptr;
-    Map->SRGB = false;
-    Map->Filter = TF_Bilinear;
-    Map->AddressX = Map->AddressY = TA_Wrap;
     Cells.SetNumUninitialized(Side * Side);
-    FRandomStream Random(Seed);
+    FRandomStream Random(0);
     const FVector2D Phase(Random.FRandRange(-256, 256), Random.FRandRange(-256, 256));
     const auto Periodic = [&](FVector2D UV, double Scale) {
         const FVector2D P = UV * Scale + Phase;
@@ -64,11 +90,6 @@ UTexture2D* MakeCoverage(ESCSkyWeather Weather, int32 Seed, TArray<FColor>& Cell
             Cells[Y * Side + X] = FColor(Pack(Cover),
                 Pack(Profile.Base + 0.05f * Periodic(UV, 9)), Pack(Top), 255);
         }
-    auto& Bulk = Map->GetPlatformData()->Mips[0].BulkData;
-    FMemory::Memcpy(Bulk.Lock(LOCK_READ_WRITE), Cells.GetData(), Cells.Num() * sizeof(FColor));
-    Bulk.Unlock();
-    Map->UpdateResource();
-    return Map;
 }
 
 class FCellNoise
@@ -123,18 +144,9 @@ private:
     TArray<FVector3f> Points, Gradients;
 };
 
-UVolumeTexture* DetailNoise()
+void FillNoise(FColor* Voxels)
 {
-    static TWeakObjectPtr<UVolumeTexture> Cached;
-    if (Cached.IsValid()) return Cached.Get();
-    constexpr int32 Side = 128;
-    UVolumeTexture* Texture = UVolumeTexture::CreateTransient(Side, Side, Side, PF_B8G8R8A8);
-    if (!Texture) return nullptr;
-    Texture->SRGB = false;
-    Texture->Filter = TF_Bilinear;
-    Texture->AddressMode = TA_Wrap;
-    auto& Bulk = Texture->GetPlatformData()->Mips[0].BulkData;
-    auto* Voxels = static_cast<FColor*>(Bulk.Lock(LOCK_READ_WRITE));
+    constexpr int32 Side = NoiseSide;
     FRandomStream Random(39517);
     const FCellNoise Broad(4, Random), Middle(8, Random), Fine(16, Random);
     ParallelFor(Side, [&](int32 Z) {
@@ -148,11 +160,61 @@ UVolumeTexture* DetailNoise()
                     Pack(FMath::Lerp(Billows, 1.f, 0.65f * Broad.Gradient(P))), Pack(G), Pack(B), 255);
             }
     });
-    Bulk.Unlock();
-    Texture->UpdateResource();
-    Cached = Texture;
+}
+
+template <typename T> T* CloudTextureForBake(const TCHAR* Name)
+{
+    const FString Path = CloudAssetPath(Name);
+    if (auto* Existing = LoadCloudTexture<T>(Name, LOAD_NoWarn | LOAD_Quiet)) return Existing;
+    auto* Texture = NewObject<T>(CreatePackage(*Path), Name, RF_Public | RF_Standalone);
+    FAssetRegistryModule::AssetCreated(Texture);
     return Texture;
 }
+
+bool SaveCloudTexture(UTexture& Texture, int32 Side, int32 Slices, const FColor* Pixels)
+{
+    Texture.PreEditChange(nullptr);
+    Texture.SRGB = false;
+    Texture.Filter = TF_Bilinear;
+    Texture.CompressionSettings = TC_VectorDisplacementmap;
+    Texture.NeverStream = true;
+    FTextureBuildData& Build = Texture.GetPartial<FTextureBuildData>();
+    Build.MipGenSettings = TMGS_NoMipmaps;
+    Build.Source.Init(Side, Side, Slices, 1, TSF_BGRA8, reinterpret_cast<const uint8*>(Pixels));
+    Texture.PostEditChange();
+    UPackage* Package = Texture.GetOutermost();
+    const FString File = FPackageName::LongPackageNameToFilename(Package->GetName(), FPackageName::GetAssetPackageExtension());
+    FSavePackageArgs Args;
+    Args.TopLevelFlags = RF_Public | RF_Standalone;
+    if (UPackage::SavePackage(Package, &Texture, *File, Args)) return true;
+    UE_LOGF(LogSCClouds, Error, "Could not save cloud texture %ls", *Texture.GetName());
+    return false;
+}
+
+void BakeCloudTextures()
+{
+    TArray<FColor> Voxels;
+    Voxels.SetNumUninitialized(NoiseSide * NoiseSide * NoiseSide);
+    FillNoise(Voxels.GetData());
+    auto* Noise = CloudTextureForBake<UVolumeTexture>(NoiseAsset);
+    Noise->AddressMode = TA_Wrap;
+    if (!SaveCloudTexture(*Noise, NoiseSide, NoiseSide, Voxels.GetData())) return;
+    for (int32 Index = 1; Index < UE_ARRAY_COUNT(CoverageAssets); ++Index)
+    {
+        auto* Map = CloudTextureForBake<UTexture2D>(CoverageAssets[Index]);
+        Map->AddressX = Map->AddressY = TA_Wrap;
+        Map->RemoveUserDataOfClass(USCCloudCoverageData::StaticClass());
+        auto* Data = NewObject<USCCloudCoverageData>(Map);
+        FillCoverage(ESCSkyWeather(Index), Data->Cells);
+        Map->AddAssetUserData(Data);
+        if (!SaveCloudTexture(*Map, WeatherSide, 1, Data->Cells.GetData())) return;
+    }
+    UE_LOGF(LogSCClouds, Display, "SC_CLOUD_TEXTURES_OK");
+}
+
+FAutoConsoleCommand BakeCloudTexturesCommand(TEXT("sc.Cloud.BakeTextures"), TEXT("Bake the fixed cloud textures for cooking."),
+    FConsoleCommandDelegate::CreateStatic(&BakeCloudTextures));
+#endif
 }
 
 // The renderer's ray-length ramp and history apply to the process while a shared sky draws clouds.
@@ -182,7 +244,7 @@ private:
         const struct { const TCHAR* Name; float Value; } Settings[] = {
             {TEXT("r.VolumetricCloud.DistanceToSampleMaxCount"), 5.f},
             {TEXT("r.VolumetricCloud.SampleMinCount"), 12.f},
-            {TEXT("r.VolumetricCloud.ShadowMap.SnapLength"), 3.f},
+            {ShadowSnapSetting, ShadowSnapKm},
             {TEXT("r.VolumetricRenderTarget.MinimumDistanceKmToEnableReprojection"), 4.f}};
         for (const auto& Setting : Settings)
             if (auto* C = IConsoleManager::Get().FindConsoleVariable(Setting.Name)) Apply(*C, Setting.Value);
@@ -206,7 +268,7 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
     {
         RemoveClouds();
         auto* Master = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_Cloud.M_SC_Cloud"));
-        UVolumeTexture* Noise = Master ? DetailNoise() : nullptr;
+        UVolumeTexture* Noise = Master ? LoadCloudTexture<UVolumeTexture>(NoiseAsset) : nullptr;
         if (!Noise) return;
         FActorSpawnParameters Params;
         Params.ObjectFlags |= RF_Transient;
@@ -262,10 +324,12 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
             C->MarkRenderStateDirty();
         }
     }
-    if (Next.Weather != ShownClouds.Weather || Next.Seed != ShownClouds.Seed)
+    if (Next.Weather != ShownClouds.Weather)
     {
-        auto* Map = MakeCoverage(Next.Weather, Next.Seed, WeatherCells);
-        if (!Map) { RemoveClouds(); return; }
+        auto* Map = LoadCloudTexture<UTexture2D>(CoverageAssets[uint8(Next.Weather)]);
+        auto* Data = Map ? Cast<USCCloudCoverageData>(Map->GetAssetUserDataOfClass(USCCloudCoverageData::StaticClass())) : nullptr;
+        if (!Data || Data->Cells.Num() != WeatherSide * WeatherSide) { RemoveClouds(); return; }
+        WeatherCoverage = Data;
         Material->SetTextureParameterValue(TEXT("Coverage"), Map);
     }
     if (ShownClouds.Weather == ESCSkyWeather::Clear || Next.bLow != ShownClouds.bLow)
@@ -282,12 +346,14 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
     const FMatrix Basis = FRotationMatrix::MakeFromZ(State.Up.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector));
     const FVector X = Basis.GetUnitAxis(EAxis::X), Y = Basis.GetUnitAxis(EAxis::Y);
     CloudUp = Basis.GetUnitAxis(EAxis::Z);
-    const FVector LightDirection = ToSun.Get(State.ToSun);
     Material->SetVectorParameterValue(TEXT("East"), FLinearColor(X.X, X.Y, X.Z, 0));
     Material->SetVectorParameterValue(TEXT("North"), FLinearColor(Y.X, Y.Y, Y.Z, 0));
-    Material->SetVectorParameterValue(TEXT("WindKm"), FLinearColor(Next.WindKm.X, Next.WindKm.Y, Next.bDrift ? 1 : 0, 0));
-    Material->SetVectorParameterValue(TEXT("ShadowSun"), FLinearColor(LightDirection.X, LightDirection.Y, LightDirection.Z, 0));
-    Material->SetVectorParameterValue(TEXT("ShadowUp"), FLinearColor(CloudUp.X, CloudUp.Y, CloudUp.Z, 0));
+    const FVector2D Offset = CloudOffset(Next);
+    Material->SetVectorParameterValue(TEXT("WindKm"), FLinearColor(Offset.X, Offset.Y, Next.bDrift ? 1 : 0, 0));
+    static const auto* Snap = IConsoleManager::Get().FindConsoleVariable(ShadowSnapSetting);
+    const float SnapKm = Snap ? FMath::Max(ShadowSnapKm, Snap->GetFloat()) : ShadowSnapKm;
+    // Reserve a full snap for the projected shift and texel alignment.
+    Material->SetScalarParameterValue(TEXT("ShadowReachKm"), FMath::Max(0.f, ShadowExtentKm - SnapKm));
     const float SunUp = State.ToSun.GetSafeNormal() | Basis.GetUnitAxis(EAxis::Z);
     const float Daylight = FMath::GetMappedRangeValueClamped(FVector2f(0, 0.55f), FVector2f(0, 1), SunUp);
     Material->SetScalarParameterValue(TEXT("DiffuseBounce"), Daylight * Lighting.Bounce);
@@ -301,10 +367,11 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
 
 float FSCSky::CoverAbove(const FVector& Position) const
 {
-    if (WeatherCells.IsEmpty()) return 0;
+    const auto* Data = WeatherCoverage.Get();
+    if (!Data) return 0;
     const FMatrix Basis = FRotationMatrix::MakeFromZ(CloudUp);
     const FVector Km = Position * 1e-5;
-    FVector2D Offset = ShownClouds.WindKm;
+    FVector2D Offset = CloudOffset(ShownClouds);
     if (ShownClouds.bDrift && Installed.IsValid()) Offset += Installed->GetTimeSeconds() * FVector2D(0.014, 0.005);
     const FVector2D XY(Km | Basis.GetUnitAxis(EAxis::X), Km | Basis.GetUnitAxis(EAxis::Y));
     const FVector2D Pixel = ((XY - Offset) / WeatherTileKm + FVector2D(0.5)) * WeatherSide - FVector2D(0.5);
@@ -312,7 +379,7 @@ float FSCSky::CoverAbove(const FVector& Position) const
     const double U = FMath::SmoothStep(0.0, 1.0, Pixel.X - X), V = FMath::SmoothStep(0.0, 1.0, Pixel.Y - Y);
     const double Altitude = Km | CloudUp;
     const auto Weight = [&](int32 I, int32 J) {
-        const FColor Cell = WeatherCells[(J & (WeatherSide - 1)) * WeatherSide + (I & (WeatherSide - 1))];
+        const FColor Cell = Data->Cells[(J & (WeatherSide - 1)) * WeatherSide + (I & (WeatherSide - 1))];
         const double Top = LayerBaseKm + LayerHeightKm * Cell.B / 255.0;
         const double Base = LayerBaseKm + LayerHeightKm * Cell.G / 255.0;
         return FMath::SmoothStep(0.25, 0.7, Cell.R / 255.0) * (1.0 - FMath::SmoothStep(Base, Top, Altitude));
@@ -336,7 +403,7 @@ void FSCSky::RemoveClouds()
     }
     RestoreCloudSun = nullptr;
     Cloud.Reset();
-    WeatherCells.Reset();
+    WeatherCoverage.Reset();
     CloudSampling.Reset();
     ShownClouds = {};
 }
