@@ -153,6 +153,12 @@ impl Painter {
         self.sun.map(|v| if v == 0.0 { 0 } else { v.to_bits() })
     }
 
+    /// Star latitude quantized to the C ABI's Q22 fixed-point radians (`sun_lat_q22`), so `ground_maps`
+    /// (`Painter::new(0.18)`) and `ucsim` (`sun_lat_q22`) derive the exact same orbit identity digest.
+    pub(crate) fn sun_lat_q22(&self) -> i32 {
+        libm::round(libm::atan2(self.sun[1], self.sun[0]) * (1u32 << 22) as f64) as i32
+    }
+
     /// Fine albedo variation for the example, faded out as the pixel grows.
     pub fn preview_colour(
         &self,
@@ -374,6 +380,11 @@ fn average(samples: [PaintTexel; 4]) -> PaintTexel {
 }
 
 const PALETTE_JSON: &str = include_str!("../../../viewer/scripts/planet_palette.json");
+
+/// BLAKE3 digest of the shared planet colour table (`viewer/scripts/planet_palette.json`).
+pub fn palette_digest() -> [u8; 32] {
+    *blake3::hash(PALETTE_JSON.as_bytes()).as_bytes()
+}
 
 struct Palette {
     layers: [[f64; 3]; 4],
