@@ -396,3 +396,140 @@ fn cancelled_save_leaves_no_half_file_and_smallest_body_steps_match() {
     // Expected 1,000 km body cache size (k = 21, orbit level 10): 160 + 235,020,774 + 119,537,664.
     assert_eq!(cache::expected_file_size(21, 10), Some(354_558_598));
 }
+
+#[test]
+fn orbit_key_identifies_body_and_paint_inputs() {
+    let planet = Planet::test_body();
+    let painter = Painter::new(0.18);
+    let base = cache::orbit_key(&planet, &painter);
+    let hex = cache::orbit_key_hex(&planet, &painter);
+    assert_eq!(hex.len(), 64);
+    assert!(hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+
+    // Re-baking the exact same body gives the exact same digest.
+    let same = Planet::corpus_body(CORPUS_SEED, SMALL_BODY, 2);
+    assert_eq!(cache::orbit_key(&same, &Painter::new(0.18)), base);
+
+    // Every body, paint, library, version or palette input moves the key.
+    let other_seed = Planet::corpus_body(CORPUS_SEED ^ 1, SMALL_BODY, 2);
+    assert_ne!(cache::orbit_key(&other_seed, &painter), base);
+
+    let other_radius = Planet::corpus_body(
+        CORPUS_SEED,
+        Body {
+            radius_m: SMALL_BODY.radius_m + 1_000,
+            ..SMALL_BODY
+        },
+        2,
+    );
+    assert_ne!(cache::orbit_key(&other_radius, &painter), base);
+    assert_ne!(cache::orbit_key(&planet, &Painter::new(0.0)), base);
+
+    // Q22-quantized star latitude (ucsim C ABI) matches the raw f64 latitude used by ground_maps.
+    let q22_painter = Painter::new(f64::from(754_975) / f64::from(1u32 << 22));
+    assert_eq!(cache::orbit_key(&planet, &q22_painter), base);
+
+    let pieces = Pieces::sample().digest();
+    let pal = uc_planet::paint::palette_digest();
+    let sun = 754_975i32;
+    let direct = cache::orbit_key_for(
+        uc_planet::GENERATOR_VERSION,
+        uc_planet::paint::PAINT_VERSION,
+        CORPUS_SEED,
+        SMALL_BODY,
+        sun,
+        pieces,
+        pal,
+    );
+    assert_eq!(direct, base);
+
+    // Different generator version, paint version, body id, sea level, relief, pieces digest, or palette digest.
+    assert_ne!(
+        cache::orbit_key_for(
+            uc_planet::GENERATOR_VERSION + 1,
+            uc_planet::paint::PAINT_VERSION,
+            CORPUS_SEED,
+            SMALL_BODY,
+            sun,
+            pieces,
+            pal
+        ),
+        base
+    );
+    assert_ne!(
+        cache::orbit_key_for(
+            uc_planet::GENERATOR_VERSION,
+            uc_planet::paint::PAINT_VERSION + 1,
+            CORPUS_SEED,
+            SMALL_BODY,
+            sun,
+            pieces,
+            pal
+        ),
+        base
+    );
+    assert_ne!(
+        cache::orbit_key_for(
+            uc_planet::GENERATOR_VERSION,
+            uc_planet::paint::PAINT_VERSION,
+            CORPUS_SEED,
+            Body { id: 1, ..SMALL_BODY },
+            sun,
+            pieces,
+            pal
+        ),
+        base
+    );
+    assert_ne!(
+        cache::orbit_key_for(
+            uc_planet::GENERATOR_VERSION,
+            uc_planet::paint::PAINT_VERSION,
+            CORPUS_SEED,
+            Body { sea_mm: 1_000, ..SMALL_BODY },
+            sun,
+            pieces,
+            pal
+        ),
+        base
+    );
+    assert_ne!(
+        cache::orbit_key_for(
+            uc_planet::GENERATOR_VERSION,
+            uc_planet::paint::PAINT_VERSION,
+            CORPUS_SEED,
+            Body { relief_q16: 32_768, ..SMALL_BODY },
+            sun,
+            pieces,
+            pal
+        ),
+        base
+    );
+    let mut other_pieces = pieces;
+    other_pieces[0] ^= 1;
+    assert_ne!(
+        cache::orbit_key_for(
+            uc_planet::GENERATOR_VERSION,
+            uc_planet::paint::PAINT_VERSION,
+            CORPUS_SEED,
+            SMALL_BODY,
+            sun,
+            other_pieces,
+            pal
+        ),
+        base
+    );
+    let mut other_pal = pal;
+    other_pal[0] ^= 1;
+    assert_ne!(
+        cache::orbit_key_for(
+            uc_planet::GENERATOR_VERSION,
+            uc_planet::paint::PAINT_VERSION,
+            CORPUS_SEED,
+            SMALL_BODY,
+            sun,
+            pieces,
+            other_pal
+        ),
+        base
+    );
+}

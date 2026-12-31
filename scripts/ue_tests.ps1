@@ -146,7 +146,8 @@ $left = @()
 # What a run that selects by the change leaves to the nightly one, unless the change is in the test's own file: these export from the archive (cold after every
 # change of the exporter) or play whole sessions, and take longer than all the others together.
 $nightlyTests = 'SCBridge.FirstPerson.SkeletalCollision', 'SCBridge.Player.BlendWeights', 'SCBridge.Player.KitRigAndWeapons', 'SCBridge.Rpc.Server',
-    'UnrealCitizen.Grants.PIE', 'UnrealCitizen.Sim.PIE', 'UnrealCitizen.Prepare.DeepRefusals'
+    'UnrealCitizen.Grants.PIE', 'UnrealCitizen.Sim.PIE', 'UnrealCitizen.Prepare.DeepRefusals',
+    'UnrealCitizen.Planet.Gate1Cm', 'UnrealCitizen.Planet.HostLifecycle'
 if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
 if ($RequireLine -and -not $RequireWitness) { throw '-RequireLine belongs to a dedicated gate: give it with -RequireWitness' }
 if ($Full) {

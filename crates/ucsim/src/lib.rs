@@ -178,9 +178,11 @@ v30!(
     UcLocalSun = UC_LOCAL_SUN_SIZE_V3_0,
     UcPlanetConfig = UC_PLANET_CONFIG_SIZE_V3_0,
     UcPlanetStatus = UC_PLANET_STATUS_SIZE_V3_0,
-    UcPlanetBodyInfo = UC_PLANET_BODY_INFO_SIZE_V3_0,
     UcPlanetTile = UC_PLANET_TILE_SIZE_V3_0
 );
+impl Sizes for UcPlanetBodyInfo {
+    const SIZES: &'static [u32] = &[UC_PLANET_BODY_INFO_SIZE_V3_0, UC_PLANET_BODY_INFO_SIZE_V3_1];
+}
 impl Sizes for UcStatus {
     const SIZES: &'static [u32] = &[UC_STATUS_SIZE_V3_0, UC_STATUS_SIZE_V3_4];
 }
@@ -1476,7 +1478,8 @@ const _: () = {
     assert!(size_of::<UcPlanetStatus>() == UC_PLANET_STATUS_SIZE_V3_0 as usize && align_of::<UcPlanetStatus>() == 8);
     assert!(offset_of!(UcPlanetStatus, pieces_digest) == 32 && offset_of!(UcPlanetStatus, map_digests) == 64);
     assert!(UC_PLANET_BODIES_MAX == 8 && size_of::<UcPlanetStatus>() == 64 + 32 * 8);
-    assert!(size_of::<UcPlanetBodyInfo>() == UC_PLANET_BODY_INFO_SIZE_V3_0 as usize && align_of::<UcPlanetBodyInfo>() == 8);
+    assert!(size_of::<UcPlanetBodyInfo>() == UC_PLANET_BODY_INFO_SIZE_V3_1 as usize && align_of::<UcPlanetBodyInfo>() == 8);
+    assert!(offset_of!(UcPlanetBodyInfo, orbit_key) == UC_PLANET_BODY_INFO_SIZE_V3_0 as usize);
     assert!(size_of::<UcPlanetTile>() == UC_PLANET_TILE_SIZE_V3_0 as usize);
     assert!(offset_of!(UcPlanetTile, center_mm) == 32 && offset_of!(UcPlanetTile, axes) == 56);
     assert!(offset_of!(UcPlanetTile, height_range_mm) == 128 && offset_of!(UcPlanetTile, skirt_mm) == 136);

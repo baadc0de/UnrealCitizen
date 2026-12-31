@@ -221,15 +221,28 @@ fn the_corpus_body_through_the_abi_equals_the_crate() {
     let ground = Planet::test_body();
     let painter = painter();
 
-    // The body's numbers.
+    // The body's numbers and orbit identity key (v3.1) plus v3.0 prefix compatibility.
     let mut info = UcPlanetBodyInfo::default();
     assert_eq!(unsafe { uc_planet_body(planet, 0, &mut info) }, UC_OK);
+    assert_eq!(info.size, UC_PLANET_BODY_INFO_SIZE_V3_1);
     assert_eq!(info.k, u32::from(ground.k()));
     assert_eq!(info.levels, u32::from(ground.k()) - 5);
     assert_eq!(
         (info.id, info.radius_m, info.sea_mm, info.relief_q16),
         (0, 10_000, 0, 65_536)
     );
+    assert_eq!(info.orbit_key, cache::orbit_key(&ground, &painter));
+
+    // A v3.0 caller passing size 40 receives the 40-byte prefix without touching bytes beyond size.
+    let mut old_info = UcPlanetBodyInfo {
+        size: UC_PLANET_BODY_INFO_SIZE_V3_0,
+        orbit_key: [0xA5; 32],
+        ..Default::default()
+    };
+    assert_eq!(unsafe { uc_planet_body(planet, 0, &mut old_info) }, UC_OK);
+    assert_eq!(old_info.size, UC_PLANET_BODY_INFO_SIZE_V3_0);
+    assert_eq!(old_info.k, info.k);
+    assert_eq!(old_info.orbit_key, [0xA5; 32]);
 
     // A tile: positions, heights, painted records and rock tints, bit for bit.
     let (code, head, posts) = tile(planet, 0, 1, 4, 3, 2);

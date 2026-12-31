@@ -7,8 +7,9 @@
 //   SCBridge.Planet.Selection.DeterminismAndHysteresis identical inputs -> identical cut; 1 m wobble swaps zero tiles
 //   SCBridge.Planet.Selection.Flight1000             1,000-step flight: median/worst selection ms and tile churn
 //   SCBridge.Planet.Selection.BuiltRangeNotBound     peak between root posts keeps root wanted before/after built; children inherit safe bound
-//   SCBridge.Planet.Selection.FactorySwaps           stand-in factory orbit->2m->sideways->orbit: no hole/overlap, converges, 0 requests at rest
+//   SCBridge.Planet.Selection.FactorySwaps           stand-in factory orbit->2m->sideways->orbit: no hole/overlap, 2:1 drawn neighbours, converges
 //   SCBridge.Planet.Selection.PartialCoverRequestsRoot root returning from under horizon with partial built tiles is requested, drawn and converges
+//   SCBridge.Planet.Selection.CoarsenNeighborGuard   coarsening holds back until drawn neighbours stay within one level, then converges without deadlock
 #if WITH_DEV_AUTOMATION_TESTS
 #include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
@@ -211,7 +212,7 @@ bool CheckCutInvariants(FAutomationTestBase& Test, const FString& Label, const F
     return true;
 }
 
-/** Stand-in factory implementing WP-W9 §5.4 Swap for selection tests. */
+/** Stand-in factory driving the shared SCPlanetSelection::StepSwap for selection tests. */
 struct FStandInPlanetFactory
 {
     FSCPlanetBody Body;
@@ -221,12 +222,21 @@ struct FStandInPlanetFactory
     FSCPlanetBoundCache Cache;
     TMap<FSCPlanetNode, FSCPlanetHeightBound> Built;
     TSet<FSCPlanetNode> Drawn;
+    /** Newly-risen roots entering from under the horizon next to an already-drawn finer face until their seam catches up. */
+    TSet<uint64> CatchingUpRoots;
     bool bCoveredOnce = false;
     int64 TotalBuiltLeaves = 0;
     int64 TotalBuiltInner = 0;
     int64 RefineSwaps = 0;
     int64 CoarsenSwaps = 0;
-    int64 GuardWaits = 0;
+    int64 RefineGuardWaits = 0;
+    int64 CoarsenGuardWaits = 0;
+
+    FSCPlanetNode RootOf(const FSCPlanetNode& N) const
+    {
+        const uint32 Shift = uint32(N.Level - Body.CoarsestLevel);
+        return {N.Face, Body.CoarsestLevel, N.I >> Shift, N.J >> Shift};
+    }
 
     FSCPlanetHeightBound SimulatedBuiltRange(const FSCPlanetNode& Node) const
     {
@@ -244,7 +254,7 @@ struct FStandInPlanetFactory
         return {Lo, Hi};
     }
 
-    bool CheckDrawnPartition(FAutomationTestBase& Test, const FString& Label, const TSet<uint64>& VisibleRoots) const
+    bool CheckDrawnPartitionAndLevels(FAutomationTestBase& Test, const FString& Label, const TSet<uint64>& VisibleRoots)
     {
         TSet<uint64> DrawnKeys;
         DrawnKeys.Reserve(Drawn.Num());
@@ -285,6 +295,50 @@ struct FStandInPlanetFactory
                 return false;
             }
         }
+
+        // Check 2:1 level balance across every shared cardinal edge in Drawn.
+        // Only a brand-new root that just rose from under the horizon next to an already-drawn face at level >= 2
+        // may be coarser across that face seam while it refines; once balanced it leaves CatchingUpRoots for good.
+        auto CoveringLevel = [&](const FSCPlanetNode& Target, uint64& OutRootKey) -> int32 {
+            FSCPlanetNode Cur = Target;
+            while (true)
+            {
+                if (DrawnKeys.Contains(Cur.Key()))
+                {
+                    OutRootKey = RootOf(Cur).Key();
+                    return int32(Cur.Level);
+                }
+                if (Cur.Level <= Body.CoarsestLevel) return -1;
+                Cur = Cur.Parent();
+            }
+        };
+
+        constexpr int32 Cardinal[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        TSet<uint64> StillCatchingUp;
+        for (const FSCPlanetNode& N : Drawn)
+        {
+            const uint64 NRoot = RootOf(N).Key();
+            for (const auto& D : Cardinal)
+            {
+                const FSCPlanetNode Nbr = SCPlanetLattice::StepNode(N, D[0], D[1]);
+                uint64 MRoot = 0;
+                const int32 MLv = CoveringLevel(Nbr, MRoot);
+                if (MLv < 0) continue; // finer (checked from its side) or invisible root
+                if (int32(N.Level) - MLv > 1)
+                {
+                    // Allow only across a cross-face seam where the coarser face is still catching up from horizon entry.
+                    if (NRoot != MRoot && CatchingUpRoots.Contains(MRoot))
+                    {
+                        StillCatchingUp.Add(MRoot);
+                        continue;
+                    }
+                    Test.AddError(FString::Printf(TEXT("%s: drawn neighbour jump %u -> %d across (%d,%d) from (%u,%u,%u,%u)"),
+                                                  *Label, N.Level, MLv, D[0], D[1], N.Face, N.Level, N.I, N.J));
+                    return false;
+                }
+            }
+        }
+        CatchingUpRoots = MoveTemp(StillCatchingUp);
         return true;
     }
 
@@ -311,20 +365,16 @@ struct FStandInPlanetFactory
 
         TSet<uint64> WantedSet;
         WantedSet.Reserve(OutSel.Wanted.Num());
-        TSet<uint64> WantedInnerSet;
-        WantedInnerSet.Reserve(OutSel.Wanted.Num());
         TSet<uint64> VisibleRoots;
         for (const FSCPlanetNode& W : OutSel.Wanted)
         {
             WantedSet.Add(W.Key());
-            FSCPlanetNode Cur = W;
-            while (Cur.Level > Body.CoarsestLevel)
-            {
-                Cur = Cur.Parent();
-                WantedInnerSet.Add(Cur.Key());
-            }
-            VisibleRoots.Add(Cur.Key());
+            VisibleRoots.Add(RootOf(W).Key());
         }
+
+        // Remember which roots were already drawn before this step so any newly risen root is noted once.
+        TSet<uint64> PrevDrawnRoots;
+        for (const FSCPlanetNode& D : Drawn) PrevDrawnRoots.Add(RootOf(D).Key());
 
         // Build the first K requests of this call.
         const int32 ToBuild = FMath::Min(BuildsPerCall, OutSel.Requests.Num());
@@ -339,155 +389,39 @@ struct FStandInPlanetFactory
             }
         }
 
-        // Drop drawn tiles whose root went under the horizon.
-        for (auto It = Drawn.CreateIterator(); It; ++It)
+        // Run the shared swap function used by the game's planet host.
+        TSet<FSCPlanetNode> BuiltSet;
+        BuiltSet.Reserve(Built.Num());
+        for (const TPair<FSCPlanetNode, FSCPlanetHeightBound>& Pair : Built) BuiltSet.Add(Pair.Key);
+        const FSCPlanetSwapResult Swap = SCPlanetSelection::StepSwap(Body, OutSel.Wanted, BuiltSet, Drawn);
+        RefineSwaps += Swap.RefineSwaps;
+        CoarsenSwaps += Swap.CoarsenSwaps;
+        RefineGuardWaits += Swap.RefineGuardWaits;
+        CoarsenGuardWaits += Swap.CoarsenGuardWaits;
+        for (const FSCPlanetNode& Drop : Swap.DroppedFromBuilt) Built.Remove(Drop);
+
+        TSet<uint64> NowDrawnRoots;
+        for (const FSCPlanetNode& D : Drawn) NowDrawnRoots.Add(RootOf(D).Key());
+        if (bCoveredOnce)
         {
-            const uint32 Shift = uint32(It->Level - Body.CoarsestLevel);
-            const FSCPlanetNode Root{It->Face, Body.CoarsestLevel, It->I >> Shift, It->J >> Shift};
-            if (!VisibleRoots.Contains(Root.Key())) It.RemoveCurrent();
+            for (const uint64 RK : NowDrawnRoots)
+            {
+                if (!PrevDrawnRoots.Contains(RK)) CatchingUpRoots.Add(RK);
+            }
+        }
+        // Drop any hidden root from CatchingUpRoots.
+        for (auto It = CatchingUpRoots.CreateIterator(); It; ++It)
+        {
+            if (!VisibleRoots.Contains(*It)) It.RemoveCurrent();
         }
 
-        // Enter any newly visible root once built, if not yet covered in Drawn.
-        TSet<uint64> CoveredRoots;
-        for (const FSCPlanetNode& D : Drawn)
-        {
-            const uint32 Shift = uint32(D.Level - Body.CoarsestLevel);
-            CoveredRoots.Add(FSCPlanetNode{D.Face, Body.CoarsestLevel, D.I >> Shift, D.J >> Shift}.Key());
-        }
-        for (const uint64 RK : VisibleRoots)
-        {
-            if (CoveredRoots.Contains(RK)) continue;
-            const FSCPlanetNode Root{uint8((RK >> 53) & 7u), uint8((RK >> 48) & 31u), uint32((RK >> 24) & 0xFFFFFFu), uint32(RK & 0xFFFFFFu)};
-            if (Built.Contains(Root))
-            {
-                Drawn.Add(Root);
-                CoveredRoots.Add(RK);
-            }
-        }
-
-        TSet<uint64> DrawnKeys;
-        DrawnKeys.Reserve(Drawn.Num() * 2);
-        for (const FSCPlanetNode& D : Drawn) DrawnKeys.Add(D.Key());
-
-        // Refine swaps: parent goes when all four children are built and no drawn cardinal neighbour is coarser.
-        constexpr int32 Cardinal[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-        bool bRefined = true;
-        while (bRefined)
-        {
-            bRefined = false;
-            TArray<FSCPlanetNode> Candidates;
-            for (const FSCPlanetNode& P : Drawn)
-            {
-                if (!WantedInnerSet.Contains(P.Key())) continue;
-                bool bAllBuilt = true;
-                for (int32 Q = 0; Q < 4; ++Q) bAllBuilt &= Built.Contains(P.Child(Q));
-                if (bAllBuilt) Candidates.Add(P);
-            }
-            Candidates.Sort([](const FSCPlanetNode& A, const FSCPlanetNode& B) {
-                return A.Level != B.Level ? A.Level < B.Level : A.Key() < B.Key();
-            });
-            for (const FSCPlanetNode& P : Candidates)
-            {
-                if (!DrawnKeys.Contains(P.Key())) continue;
-                bool bBlocked = false;
-                for (const auto& D : Cardinal)
-                {
-                    FSCPlanetNode Cur = SCPlanetLattice::StepNode(P, D[0], D[1]);
-                    while (Cur.Level > Body.CoarsestLevel)
-                    {
-                        Cur = Cur.Parent();
-                        if (DrawnKeys.Contains(Cur.Key()))
-                        {
-                            bBlocked = true;
-                            break;
-                        }
-                    }
-                    if (bBlocked) break;
-                }
-                if (bBlocked)
-                {
-                    ++GuardWaits;
-                    continue;
-                }
-                Drawn.Remove(P);
-                DrawnKeys.Remove(P.Key());
-                for (int32 Q = 0; Q < 4; ++Q)
-                {
-                    const FSCPlanetNode C = P.Child(Q);
-                    Drawn.Add(C);
-                    DrawnKeys.Add(C.Key());
-                }
-                ++RefineSwaps;
-                bRefined = true;
-            }
-        }
-
-        // Coarsen swaps: a coarser wanted leaf replaces all of its drawn descendants once built.
-        for (const FSCPlanetNode& W : OutSel.Wanted)
-        {
-            if (!Built.Contains(W) || DrawnKeys.Contains(W.Key())) continue;
-            TArray<FSCPlanetNode> Descendants;
-            for (const FSCPlanetNode& D : Drawn)
-            {
-                if (D.Face == W.Face && D.Level > W.Level)
-                {
-                    const uint32 Shift = uint32(D.Level - W.Level);
-                    if ((D.I >> Shift) == W.I && (D.J >> Shift) == W.J) Descendants.Add(D);
-                }
-            }
-            if (!Descendants.IsEmpty())
-            {
-                for (const FSCPlanetNode& D : Descendants)
-                {
-                    Drawn.Remove(D);
-                    DrawnKeys.Remove(D.Key());
-                }
-                Drawn.Add(W);
-                DrawnKeys.Add(W.Key());
-                ++CoarsenSwaps;
-            }
-        }
-
-        // Drop from Built anything that is neither drawn, nor wanted, nor an inner node needed for an active swap.
-        TSet<uint64> DrawnAncestors;
-        DrawnAncestors.Reserve(Drawn.Num());
-        for (const FSCPlanetNode& D : Drawn)
-        {
-            FSCPlanetNode Cur = D;
-            while (Cur.Level > Body.CoarsestLevel)
-            {
-                Cur = Cur.Parent();
-                bool bSeen = false;
-                DrawnAncestors.Add(Cur.Key(), &bSeen);
-                if (bSeen) break;
-            }
-        }
-        auto HasDrawnAncestor = [&](const FSCPlanetNode& N) -> bool {
-            FSCPlanetNode Cur = N;
-            while (Cur.Level > Body.CoarsestLevel)
-            {
-                Cur = Cur.Parent();
-                if (DrawnKeys.Contains(Cur.Key())) return true;
-            }
-            return false;
-        };
-        for (auto It = Built.CreateIterator(); It; ++It)
-        {
-            const FSCPlanetNode& N = It.Key();
-            const uint64 NK = N.Key();
-            const bool bKeep = DrawnKeys.Contains(NK) || WantedSet.Contains(NK) ||
-                               (WantedInnerSet.Contains(NK) && (HasDrawnAncestor(N) || !DrawnAncestors.Contains(NK)));
-            if (!bKeep) It.RemoveCurrent();
-        }
-
-        // Once every visible root is covered for the first time, check zero holes and zero overlap on every step.
         if (!bCoveredOnce)
         {
             bool bAllCovered = !VisibleRoots.IsEmpty();
-            for (const uint64 RK : VisibleRoots) bAllCovered &= CoveredRoots.Contains(RK);
+            for (const uint64 RK : VisibleRoots) bAllCovered &= NowDrawnRoots.Contains(RK);
             if (bAllCovered) bCoveredOnce = true;
         }
-        if (bCoveredOnce && !CheckDrawnPartition(Test, Label, VisibleRoots)) return false;
+        if (bCoveredOnce && !CheckDrawnPartitionAndLevels(Test, Label, VisibleRoots)) return false;
         return true;
     }
 
@@ -506,6 +440,10 @@ struct FStandInPlanetFactory
             }
         }
         if (!Test.TestTrue(FString::Printf(TEXT("%s: converged to Wanted within %d calls (used %d)"), *Phase, MaxCalls, Calls + 1), bConverged))
+        {
+            return false;
+        }
+        if (!Test.TestTrue(FString::Printf(TEXT("%s: no catching-up roots remain at rest"), *Phase), CatchingUpRoots.IsEmpty()))
         {
             return false;
         }
@@ -1256,8 +1194,9 @@ bool FSCPlanetSelectionFactorySwapsTest::RunTest(const FString&)
     const double ColdReliefPct = ColdReliefLeaves > 0 ? 100.0 * double(ColdReliefInner) / double(ColdReliefLeaves) : 0.0;
     const double FlightExtraPct = Factory.TotalBuiltLeaves > 0 ? 100.0 * double(Factory.TotalBuiltInner) / double(Factory.TotalBuiltLeaves) : 0.0;
     UE_LOGF(LogSCPlanetSelectionTest, Display,
-            "SELECT_FACTORY refine=%lld coarsen=%lld guard_waits=%lld built_leaves=%lld built_inner=%lld flight_extra=%.1f%% cold2m_smooth=%d/%d(%.1f%%) cold2m_relief=%d/%d(%.1f%%)",
-            Factory.RefineSwaps, Factory.CoarsenSwaps, Factory.GuardWaits, Factory.TotalBuiltLeaves, Factory.TotalBuiltInner, FlightExtraPct,
+            "SELECT_FACTORY refine=%lld coarsen=%lld refine_waits=%lld coarsen_waits=%lld built_leaves=%lld built_inner=%lld flight_extra=%.1f%% cold2m_smooth=%d/%d(%.1f%%) cold2m_relief=%d/%d(%.1f%%)",
+            Factory.RefineSwaps, Factory.CoarsenSwaps, Factory.RefineGuardWaits, Factory.CoarsenGuardWaits,
+            Factory.TotalBuiltLeaves, Factory.TotalBuiltInner, FlightExtraPct,
             ColdSmoothInner, ColdSmoothLeaves, ColdSmoothPct, ColdReliefInner, ColdReliefLeaves, ColdReliefPct);
 
     TestTrue(TEXT("performed refine swaps during descent and sideways flight"), Factory.RefineSwaps > 0);
@@ -1351,6 +1290,29 @@ bool FSCPlanetSelectionPartialCoverTest::RunTest(const FString&)
     const FSCPlanetSelection PartialBelow = SCPlanetSelection::Select(OrbitIn);
     TestTrue(TEXT("15/16 level-2 cover below unbuilt level-1 leaves requests root face 2"),
              PartialBelow.Requests.Contains(Face2Root));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlanetSelectionCoarsenGuardTest, "SCBridge.Planet.Selection.CoarsenNeighborGuard", SelectionTestFlags)
+bool FSCPlanetSelectionCoarsenGuardTest::RunTest(const FString&)
+{
+    // Jump directly from 2 m (level-15 drawn leaves on face 0) to 10 km (level-8..10 wanted leaves on face 0) with
+    // BuildsPerCall = 4: only face 0 is visible throughout (no horizon entry), so every single drawn cardinal edge
+    // must remain within one level on every step while coarser tiles arrive incrementally, then converge at rest.
+    const FSCPlanetBody Body = BigBody();
+    const FSmoothBounds Smooth;
+    const FVector Dir = SCPlanetLattice::DirectionUV(0, 0.17, 0.29);
+
+    FStandInPlanetFactory Factory;
+    Factory.Body = Body;
+    Factory.Oracle = &Smooth;
+    Factory.BuildsPerCall = 16;
+    if (!Factory.SettleAndVerifyRest(*this, TEXT("ground 2m"), Dir * (Body.RadiusM + 2.0), 80)) return false;
+
+    Factory.BuildsPerCall = 4;
+    if (!Factory.SettleAndVerifyRest(*this, TEXT("jump to 10km"), Dir * (Body.RadiusM + 10000.0), 120)) return false;
+    TestTrue(TEXT("coarsen 2:1 neighbour guard held back early tiles before simultaneous wave"), Factory.CoarsenGuardWaits > 0);
+    TestTrue(TEXT("coarsen swaps completed after neighbours caught up"), Factory.CoarsenSwaps > 0);
     return true;
 }
 #endif

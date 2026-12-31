@@ -89,6 +89,21 @@ struct SCBRIDGE_API FSCPlanetSelection
     uint8 FinestAllowedLevel = 0;
 };
 
+/** Output of one atomic swap step (WP-W9 §5.4 Swap). Shared by the game's planet host and selection tests. */
+struct SCBRIDGE_API FSCPlanetSwapResult
+{
+    /** Tiles newly added to Drawn during this step (net delta). */
+    TArray<FSCPlanetNode> AddedToDrawn;
+    /** Tiles removed from Drawn during this step (net delta). */
+    TArray<FSCPlanetNode> RemovedFromDrawn;
+    /** Tiles dropped from Built because they are neither drawn, nor wanted, nor needed for an active swap. */
+    TArray<FSCPlanetNode> DroppedFromBuilt;
+    int32 RefineSwaps = 0;
+    int32 CoarsenSwaps = 0;
+    int32 RefineGuardWaits = 0;
+    int32 CoarsenGuardWaits = 0;
+};
+
 namespace SCPlanetSelection
 {
 /** Distance-to-edge split ratio (WP-W9 §5.4, docs/06 §10). */
@@ -108,4 +123,13 @@ SCBRIDGE_API bool IsNodeAboveHorizon(const FVector& CameraPositionM, double Hori
 
 /** Compute the wanted quadtree leaves and ordered build requests for one camera state. */
 SCBRIDGE_API FSCPlanetSelection Select(const FSCPlanetSelectionInput& Input);
+
+/** Apply WP-W9 §5.4 Swap rules to InOutDrawn for the current Wanted cut and BuiltNodes set:
+ *  - drops drawn tiles whose root went under the horizon and inserts newly visible built roots;
+ *  - refines a drawn inner node into its four direct built children only if no drawn edge neighbour is coarser;
+ *  - coarsens built wanted leaves over their drawn descendants only when no drawn edge neighbour would then be more
+ *    than one level finer (evaluated as a simultaneous wave so adjacent coarsening tiles never deadlock);
+ *  - reports BuiltNodes entries to drop (neither drawn, nor wanted, nor needed for an active swap). */
+SCBRIDGE_API FSCPlanetSwapResult StepSwap(const FSCPlanetBody& Body, const TArray<FSCPlanetNode>& Wanted,
+                                          const TSet<FSCPlanetNode>& BuiltNodes, TSet<FSCPlanetNode>& InOutDrawn);
 } // namespace SCPlanetSelection

@@ -437,4 +437,280 @@ FSCPlanetSelection Select(const FSCPlanetSelectionInput& Input)
 
     return Out;
 }
+
+FSCPlanetSwapResult StepSwap(const FSCPlanetBody& Body, const TArray<FSCPlanetNode>& Wanted,
+                             const TSet<FSCPlanetNode>& BuiltNodes, TSet<FSCPlanetNode>& InOutDrawn)
+{
+    FSCPlanetSwapResult Result;
+    if (Body.CoarsestLevel > Body.LeafLevel || Body.LeafLevel > SCPlanetLattice::MaxLevel)
+    {
+        return Result;
+    }
+
+    const TSet<FSCPlanetNode> PrevDrawn = InOutDrawn;
+
+    auto RootOf = [&Body](const FSCPlanetNode& N) -> FSCPlanetNode {
+        const uint32 Shift = uint32(N.Level - Body.CoarsestLevel);
+        return {N.Face, Body.CoarsestLevel, N.I >> Shift, N.J >> Shift};
+    };
+
+    TSet<uint64> WantedSet;
+    WantedSet.Reserve(Wanted.Num());
+    TSet<uint64> WantedInnerSet;
+    WantedInnerSet.Reserve(Wanted.Num());
+    TSet<uint64> VisibleRoots;
+    for (const FSCPlanetNode& W : Wanted)
+    {
+        if (!W.IsValid() || W.Level < Body.CoarsestLevel) continue;
+        WantedSet.Add(W.Key());
+        FSCPlanetNode Cur = W;
+        while (Cur.Level > Body.CoarsestLevel)
+        {
+            Cur = Cur.Parent();
+            WantedInnerSet.Add(Cur.Key());
+        }
+        VisibleRoots.Add(Cur.Key());
+    }
+
+    // 1. Drop drawn tiles whose root went under the horizon.
+    for (auto It = InOutDrawn.CreateIterator(); It; ++It)
+    {
+        if (It->Level < Body.CoarsestLevel || !VisibleRoots.Contains(RootOf(*It).Key()))
+        {
+            It.RemoveCurrent();
+        }
+    }
+
+    // 2. Enter any newly visible built root into Drawn if that root is not yet covered.
+    TSet<uint64> CoveredRoots;
+    for (const FSCPlanetNode& D : InOutDrawn) CoveredRoots.Add(RootOf(D).Key());
+    for (const uint64 RK : VisibleRoots)
+    {
+        if (CoveredRoots.Contains(RK)) continue;
+        const FSCPlanetNode Root{uint8((RK >> 53) & 7u), uint8((RK >> 48) & 31u), uint32((RK >> 24) & 0xFFFFFFu), uint32(RK & 0xFFFFFFu)};
+        if (BuiltNodes.Contains(Root))
+        {
+            InOutDrawn.Add(Root);
+            CoveredRoots.Add(RK);
+        }
+    }
+
+    TSet<uint64> DrawnKeys;
+    DrawnKeys.Reserve(InOutDrawn.Num() * 2 + 16);
+    for (const FSCPlanetNode& D : InOutDrawn) DrawnKeys.Add(D.Key());
+
+    // 3. Refine swaps: a drawn inner node of the wanted tree goes when all four direct children are built and no
+    //    drawn cardinal edge neighbour is strictly coarser than the parent.
+    constexpr int32 Cardinal[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+    bool bRefined = true;
+    while (bRefined)
+    {
+        bRefined = false;
+        TArray<FSCPlanetNode> Candidates;
+        for (const FSCPlanetNode& P : InOutDrawn)
+        {
+            if (!WantedInnerSet.Contains(P.Key())) continue;
+            bool bAllBuilt = true;
+            for (int32 Q = 0; Q < 4; ++Q) bAllBuilt &= BuiltNodes.Contains(P.Child(Q));
+            if (bAllBuilt) Candidates.Add(P);
+        }
+        Candidates.Sort([](const FSCPlanetNode& A, const FSCPlanetNode& B) {
+            return A.Level != B.Level ? A.Level < B.Level : A.Key() < B.Key();
+        });
+        for (const FSCPlanetNode& P : Candidates)
+        {
+            if (!DrawnKeys.Contains(P.Key())) continue;
+            bool bBlocked = false;
+            for (const auto& D : Cardinal)
+            {
+                FSCPlanetNode Cur = SCPlanetLattice::StepNode(P, D[0], D[1]);
+                while (Cur.Level > Body.CoarsestLevel)
+                {
+                    Cur = Cur.Parent();
+                    if (DrawnKeys.Contains(Cur.Key()))
+                    {
+                        bBlocked = true;
+                        break;
+                    }
+                }
+                if (bBlocked) break;
+            }
+            if (bBlocked)
+            {
+                ++Result.RefineGuardWaits;
+                continue;
+            }
+            InOutDrawn.Remove(P);
+            DrawnKeys.Remove(P.Key());
+            for (int32 Q = 0; Q < 4; ++Q)
+            {
+                const FSCPlanetNode C = P.Child(Q);
+                InOutDrawn.Add(C);
+                DrawnKeys.Add(C.Key());
+            }
+            ++Result.RefineSwaps;
+            bRefined = true;
+        }
+    }
+
+    // 4. Coarsen swaps: built wanted leaves replace their drawn descendants only when no drawn cardinal edge neighbour
+    //    would then be more than one level finer. Evaluated as a simultaneous wave (greatest valid subset) so adjacent
+    //    coarsening tiles never deadlock when jumping multiple levels.
+    TMap<uint64, TArray<FSCPlanetNode>> ReadyDescendants;
+    TArray<FSCPlanetNode> ReadyList;
+    for (const FSCPlanetNode& W : Wanted)
+    {
+        if (!BuiltNodes.Contains(W) || DrawnKeys.Contains(W.Key())) continue;
+        TArray<FSCPlanetNode> Descendants;
+        for (const FSCPlanetNode& D : InOutDrawn)
+        {
+            if (D.Face == W.Face && D.Level > W.Level)
+            {
+                const uint32 Shift = uint32(D.Level - W.Level);
+                if ((D.I >> Shift) == W.I && (D.J >> Shift) == W.J) Descendants.Add(D);
+            }
+        }
+        if (!Descendants.IsEmpty())
+        {
+            ReadyDescendants.Add(W.Key(), MoveTemp(Descendants));
+            ReadyList.Add(W);
+        }
+    }
+
+    if (!ReadyList.IsEmpty())
+    {
+        // True when TrialKeys has a drawn tile touching W along a cardinal edge at level >= W.Level + 2.
+        auto HasFinerThanPlusOneNeighbor = [&](const FSCPlanetNode& W, const TSet<uint64>& TrialKeys) -> bool {
+            if (W.Level >= SCPlanetLattice::MaxLevel) return false;
+            for (const auto& D : Cardinal)
+            {
+                const FSCPlanetNode Nbr = SCPlanetLattice::StepNode(W, D[0], D[1]);
+                if (!CoveredRoots.Contains(RootOf(Nbr).Key())) continue;
+                bool bCoveredAtOrAbove = false;
+                FSCPlanetNode Cur = Nbr;
+                while (true)
+                {
+                    if (TrialKeys.Contains(Cur.Key()))
+                    {
+                        bCoveredAtOrAbove = true;
+                        break;
+                    }
+                    if (Cur.Level <= Body.CoarsestLevel) break;
+                    Cur = Cur.Parent();
+                }
+                if (bCoveredAtOrAbove) continue;
+                // Nbr is partitioned by strict descendants in TrialKeys: check its two level-(L+1) children that touch W.
+                for (int32 Q = 0; Q < 4; ++Q)
+                {
+                    const FSCPlanetNode C = Nbr.Child(Q);
+                    bool bTouchesW = false;
+                    for (const auto& CD : Cardinal)
+                    {
+                        if (SCPlanetLattice::StepNode(C, CD[0], CD[1]).Parent() == W)
+                        {
+                            bTouchesW = true;
+                            break;
+                        }
+                    }
+                    if (bTouchesW && !TrialKeys.Contains(C.Key()))
+                    {
+                        // C itself is further split in TrialKeys -> drawn neighbour along this edge has level >= L + 2.
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+
+        TSet<uint64> Accepted;
+        Accepted.Reserve(ReadyList.Num());
+        TSet<uint64> TrialKeys = DrawnKeys;
+        for (const FSCPlanetNode& W : ReadyList)
+        {
+            const uint64 WK = W.Key();
+            Accepted.Add(WK);
+            for (const FSCPlanetNode& D : ReadyDescendants[WK]) TrialKeys.Remove(D.Key());
+            TrialKeys.Add(WK);
+        }
+
+        bool bPruned = true;
+        while (bPruned && !Accepted.IsEmpty())
+        {
+            bPruned = false;
+            for (const FSCPlanetNode& W : ReadyList)
+            {
+                const uint64 WK = W.Key();
+                if (!Accepted.Contains(WK)) continue;
+                if (HasFinerThanPlusOneNeighbor(W, TrialKeys))
+                {
+                    Accepted.Remove(WK);
+                    TrialKeys.Remove(WK);
+                    for (const FSCPlanetNode& D : ReadyDescendants[WK]) TrialKeys.Add(D.Key());
+                    ++Result.CoarsenGuardWaits;
+                    bPruned = true;
+                }
+            }
+        }
+
+        for (const FSCPlanetNode& W : ReadyList)
+        {
+            const uint64 WK = W.Key();
+            if (!Accepted.Contains(WK)) continue;
+            for (const FSCPlanetNode& D : ReadyDescendants[WK])
+            {
+                InOutDrawn.Remove(D);
+                DrawnKeys.Remove(D.Key());
+            }
+            InOutDrawn.Add(W);
+            DrawnKeys.Add(WK);
+            ++Result.CoarsenSwaps;
+        }
+    }
+
+    // 5. Net Drawn deltas.
+    for (const FSCPlanetNode& D : InOutDrawn)
+    {
+        if (!PrevDrawn.Contains(D)) Result.AddedToDrawn.Add(D);
+    }
+    for (const FSCPlanetNode& D : PrevDrawn)
+    {
+        if (!InOutDrawn.Contains(D)) Result.RemovedFromDrawn.Add(D);
+    }
+    Result.AddedToDrawn.Sort([](const FSCPlanetNode& A, const FSCPlanetNode& B) { return A.Key() < B.Key(); });
+    Result.RemovedFromDrawn.Sort([](const FSCPlanetNode& A, const FSCPlanetNode& B) { return A.Key() < B.Key(); });
+
+    // 6. Drop from Built anything neither drawn, nor wanted, nor an inner node needed for an active swap.
+    TSet<uint64> DrawnAncestors;
+    DrawnAncestors.Reserve(InOutDrawn.Num());
+    for (const FSCPlanetNode& D : InOutDrawn)
+    {
+        FSCPlanetNode Cur = D;
+        while (Cur.Level > Body.CoarsestLevel)
+        {
+            Cur = Cur.Parent();
+            bool bSeen = false;
+            DrawnAncestors.Add(Cur.Key(), &bSeen);
+            if (bSeen) break;
+        }
+    }
+    auto HasDrawnAncestor = [&](const FSCPlanetNode& N) -> bool {
+        FSCPlanetNode Cur = N;
+        while (Cur.Level > Body.CoarsestLevel)
+        {
+            Cur = Cur.Parent();
+            if (DrawnKeys.Contains(Cur.Key())) return true;
+        }
+        return false;
+    };
+    for (const FSCPlanetNode& N : BuiltNodes)
+    {
+        const uint64 NK = N.Key();
+        const bool bKeep = DrawnKeys.Contains(NK) || WantedSet.Contains(NK) ||
+                           (WantedInnerSet.Contains(NK) && (HasDrawnAncestor(N) || !DrawnAncestors.Contains(NK)));
+        if (!bKeep) Result.DroppedFromBuilt.Add(N);
+    }
+    Result.DroppedFromBuilt.Sort([](const FSCPlanetNode& A, const FSCPlanetNode& B) { return A.Key() < B.Key(); });
+
+    return Result;
+}
 } // namespace SCPlanetSelection
