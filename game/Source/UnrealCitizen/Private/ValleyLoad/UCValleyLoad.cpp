@@ -625,6 +625,7 @@ bool AUCValleyLoad::Finish(const TCHAR* Reason)
     bRunning = false;
     End = Reason;
     if (End == TEXT("done") && DrawnRect() != Resolution) End = TEXT("drawn viewport changed during the leg");
+    const double SunDegrees = Sun.IsValid() ? FRotator::NormalizeAxis(Sun->GetActorRotation().Yaw - OriginalSun.Yaw) : 0.0;
     if (Leg == TEXT("repose"))
     {
         SetActorTransform(ReposeOrigin, false, nullptr, ETeleportType::TeleportPhysics);
@@ -673,7 +674,7 @@ bool AUCValleyLoad::Finish(const TCHAR* Reason)
         if (const auto* Component = Plant.Component.Get())
             CullEnd = !CullEnd || *CullEnd == Component->InstanceEndCullDistance ? Component->InstanceEndCullDistance : -1;
     Settings->SetNumberField(TEXT("plants_end_cm"), CullEnd.Get(0));
-    Settings->SetNumberField(TEXT("sun_degrees"), Sun.IsValid() ? FRotator::NormalizeAxis(Sun->GetActorRotation().Yaw - OriginalSun.Yaw) : 0.0);
+    Settings->SetNumberField(TEXT("sun_degrees"), SunDegrees);
     O->SetObjectField(TEXT("settings"), Settings);
 
     int32 Late = 0;
