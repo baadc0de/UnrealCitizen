@@ -113,6 +113,8 @@ GLB light extras:
 - `affects_objects`, `affects_fog`, `focused_beam: Option<bool>`, `fov_deg: Option<f32>` (cache format 48, WP-L3 part 4): what the
   light lights, and the projector's or planar light's field of view. Each state's `color` is the one the light has, of its
   temperature with `use_temperature`; `authored_color` is the `<color>` child.
+- `fog_multiplier: Option<f32>` (cache format 86, WP-L4 PR 1) scales the light's contribution to volumetric fog.
+  It comes from `miscParams.fogMultiplier` and is omitted if absent from both the component and class.
 - `attenuation_tweak: f32` (default 1), `plane_softness: Option<f32>`,
   `fade_min_distance_m`, `fade_max_distance_m`: optional metres.
 - `importance: Option<i32>`, `glow_multiplier: Option<f32>`.
