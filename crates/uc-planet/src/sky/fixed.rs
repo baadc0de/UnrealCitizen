@@ -1,4 +1,5 @@
 //! Whole-number arithmetic of the weather: shares at 2^16, unit vectors at 2^30, a turn as a wrapping `u32`.
+use crate::climate;
 
 pub(super) const ONE: i64 = 1 << 16;
 pub(super) const UNIT: i64 = 1 << 30;
@@ -75,8 +76,8 @@ pub(super) fn blend(p: Vec3, a: i64, q: Vec3, b: i64) -> Vec3 {
 pub(super) fn axes(place: Vec3) -> [Vec3; 2] {
     let [x, y, z] = place;
     let level = sqrt(x * x + y * y).max(1);
-    let east = [-(y << 30) / level, (x << 30) / level, 0];
-    let north = cross(place, east);
+    let east = climate::east(place).map(|c| (c << 30) / level);
+    let north = cross(east, place);
     [east, if z < 0 { north.map(|c| -c) } else { north }]
 }
 
