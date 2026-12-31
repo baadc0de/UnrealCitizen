@@ -1,6 +1,7 @@
 // FSCSkyShelter: snapped top-down orthographic sky-openness height capture, exterior/canopy M_SC_Glass
 // capture-only depth proxies, MPC_SCWeather parameter push and the sc.Weather.ShelterView debug overlay (WP-Y6 PR 1).
 #include "SCSkyShelter.h"
+#include "SCDirt.h"
 #include "SCLook.h"
 #include "SCMaterialBuilder.h"
 #include "SCMeshes.h"
@@ -33,12 +34,24 @@
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionCollectionParameter.h"
 #include "Materials/MaterialExpressionComponentMask.h"
+#include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionCustom.h"
+#include "Materials/MaterialExpressionFunctionInput.h"
+#include "Materials/MaterialExpressionFunctionOutput.h"
+#include "Materials/MaterialExpressionLinearInterpolate.h"
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
+#include "Materials/MaterialExpressionNormalize.h"
+#include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionSceneTexture.h"
 #include "Materials/MaterialExpressionSubstrate.h"
+#include "Materials/MaterialExpressionSubstrateEngineTypes.h"
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureObject.h"
+#include "Materials/MaterialExpressionTransform.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
+#include "Materials/MaterialFunction.h"
+#include "Materials/MaterialFunctionBuildData.h"
 #include "Misc/PackageName.h"
 #include "UObject/SavePackage.h"
 #endif
@@ -60,12 +73,43 @@ TAutoConsoleVariable<int32> CVarShelterEveryFrame(
 // Scalar and vector names in MPC_SCWeather (shared across WP-Y6 PRs 1..4).
 constexpr const TCHAR* ScalarNames[] = {
     TEXT("ShelterActive"), TEXT("ShelterInvWidth"), TEXT("ShelterTopOffset"), TEXT("ShelterSpan"), TEXT("ShelterBias"),
-    TEXT("Wetness"), TEXT("RainIntensity"), TEXT("SnowAmount"), TEXT("SnowIntensity"), TEXT("WeatherTime"),
+    TEXT("Wetness"), TEXT("Drying"), TEXT("RainIntensity"), TEXT("SnowAmount"), TEXT("SnowIntensity"), TEXT("WeatherTime"),
+    TEXT("PuddleRoughnessFloor"),
 };
 constexpr const TCHAR* VectorNames[] = {
     TEXT("ShelterOriginHi"), TEXT("ShelterOriginLo"), TEXT("ShelterRight"), TEXT("ShelterForward"), TEXT("ShelterUp"),
     TEXT("WeatherWind"),
 };
+
+// Session wetness override (sc.Weather.Wetness <0..1|auto>) and active shelter instances notified on change.
+TOptional<float> GWetnessOverride;
+TArray<FSCSkyShelter*> GActiveShelters;
+
+int32 EffectiveReflectionQuality()
+{
+    const IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("sg.ReflectionQuality"));
+    return Var ? Var->GetInt() : 3;
+}
+
+FAutoConsoleCommand GWetnessCmd(
+    TEXT("sc.Weather.Wetness"),
+    TEXT("sc.Weather.Wetness [0..1|auto]: show or force surface wetness in Outdoors (auto restores weather ramp)."),
+    FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args) {
+        if (Args.IsValidIndex(0))
+        {
+            const FString& Arg = Args[0];
+            if (Arg.Equals(TEXT("auto"), ESearchCase::IgnoreCase) || Arg.Equals(TEXT("off"), ESearchCase::IgnoreCase) ||
+                Arg.Equals(TEXT("reset"), ESearchCase::IgnoreCase) || FCString::Atof(*Arg) < 0.f)
+                FSCSkyShelter::SetWetnessOverride({});
+            else
+                FSCSkyShelter::SetWetnessOverride(FMath::Clamp(FCString::Atof(*Arg), 0.f, 1.f));
+        }
+        const float Effective = FSCSkyShelter::GetReportedWetness();
+        const float Floor = FSCSkyShelter::ComputePuddleRoughnessFloor(EffectiveReflectionQuality(), false);
+        const FString OverrideStr = GWetnessOverride.IsSet() ? FString::Printf(TEXT("%.3f"), *GWetnessOverride) : TEXT("auto");
+        UE_LOGF(LogSCSkyShelter, Display, "WEATHER_WETNESS wetness=%.3f override=%ls reflection_quality=%d puddle_floor=%.3f",
+                Effective, *OverrideStr, EffectiveReflectionQuality(), Floor);
+    }));
 
 // Game-thread list of live canopy depth proxies so other scene captures exclude them in O(proxies).
 TArray<TWeakObjectPtr<UPrimitiveComponent>> GLiveShelterProxies;
@@ -153,6 +197,319 @@ float3 tint = sheltered > 0.5 ? float3(0.95, 0.22, 0.12) : float3(0.12, 0.72, 0.
 float alpha = sheltered > 0.5 ? 0.52 : 0.16;
 float3 outCol = lerp(col, tint, alpha);
 return lerp(outCol, float3(1.0, 0.92, 0.25), border * 0.85);
+)");
+
+constexpr const TCHAR* WeatherSurfaceHlsl = TEXT(R"(
+[branch] if ((Wetness <= 0.001 && SnowAmount <= 0.001) || Exterior <= 0.001 || (Ship > 0.5 && ShelterActive <= 0.5))
+{
+    OutRoughness = Roughness;
+    OutWorldNormal = WorldNormal;
+    OutWetBlend = 0.0;
+    return Albedo;
+}
+if (Wetness <= 0.001)
+{
+    OutRoughness = Roughness;
+    OutWorldNormal = WorldNormal;
+    OutWetBlend = 0.0;
+    return Albedo;
+}
+struct SCWetUtil
+{
+    float hash2(int2 p)
+    {
+        uint h = (uint)p.x * 1597334677u ^ (uint)p.y * 3812015801u;
+        h = (h ^ (h >> 16)) * 0x7feb352du;
+        return float((h ^ (h >> 15)) & 0xffffu) / 65535.0;
+    }
+    int2 wrap(int2 p, int period)
+    {
+        int2 m = p % period;
+        return m + select(m < 0, period, 0);
+    }
+    int2 wrap2(int2 p, int2 period)
+    {
+        int2 m = p % period;
+        return m + select(m < 0, period, 0);
+    }
+    float noise2p(float2 uv, int2 period)
+    {
+        int2 p = (int2)floor(uv);
+        float2 f = frac(uv);
+        float2 t = f * f * (3.0 - 2.0 * f);
+        float a = hash2(wrap2(p, period));
+        float b = hash2(wrap2(p + int2(1, 0), period));
+        float c = hash2(wrap2(p + int2(0, 1), period));
+        float d = hash2(wrap2(p + int2(1, 1), period));
+        return lerp(lerp(a, b, t.x), lerp(c, d, t.x), t.y);
+    }
+    float noise2(float2 uv, int period)
+    {
+        return noise2p(uv, int2(period, period));
+    }
+    float rotNoise(float2 uTile, int a, int b, int period, float2 off)
+    {
+        float2 q = float2(a * uTile.x + b * uTile.y, -b * uTile.x + a * uTile.y) * float(period) + off;
+        return noise2(q, period);
+    }
+    float sampleOpen(Texture2D tex, SamplerState samp, float2 uv, float h, float topOff, float bias)
+    {
+        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 1.0;
+        float d = Texture2DSampleLevel(tex, samp, uv, 0).r;
+        if (d <= 0.0) return 1.0;
+        float sh = topOff - d;
+        return smoothstep(-bias - 4.0, -bias + 2.0, h - sh);
+    }
+    float2 rippleSlope(float2 xyCm, float cellCm, int period, float timeS, float seed)
+    {
+        float2 g = xyCm / cellCm;
+        int2 cell = (int2)floor(g);
+        float2 f = frac(g);
+        float2 slope = float2(0.0, 0.0);
+        [unroll] for (int dy = -1; dy <= 1; ++dy)
+        {
+            [unroll] for (int dx = -1; dx <= 1; ++dx)
+            {
+                int2 c = cell + int2(dx, dy);
+                int2 cw = wrap(c, period);
+                float h1 = hash2(cw + int2(int(seed * 17.0), 3));
+                float h2 = hash2(cw + int2(11, int(seed * 31.0)));
+                float h3 = hash2(cw + int2(23, int(seed * 53.0)));
+                float2 center = float2(dx, dy) + float2(0.18 + 0.64 * h1, 0.18 + 0.64 * h2);
+                float2 diff = f - center;
+                float dist = length(diff);
+                float age = frac(timeS * (0.75 + 0.35 * h3) + h3);
+                float ringR = age * 0.85;
+                float band = abs(dist - ringR);
+                float env = (1.0 - age) * (1.0 - age) * exp(-band * band * 160.0) * step(dist, 0.92);
+                float wave = sin((dist - ringR) * 42.0);
+                float2 dir = diff / max(dist, 1e-4);
+                slope += dir * (wave * env);
+            }
+        }
+        return slope;
+    }
+};
+SCWetUtil U;
+
+float3 tilePos = RelPos + ShelterOriginLo.xyz;
+float2 pXY = float2(dot(tilePos, ShelterRight.xyz), dot(tilePos, ShelterForward.xyz));
+float pH = dot(tilePos, ShelterUp.xyz);
+float2 uTile = pXY / 65536.0;
+
+// Ground pixel footprint in cm (computed in quad-uniform flow before any pixel-divergent return).
+float2 dpx = ddx(pXY);
+float2 dpy = ddy(pXY);
+float lx = length(dpx);
+float ly = length(dpy);
+float footMax = max(lx, ly);
+float footMean = sqrt(max(lx * ly, 1.0));
+
+float3 nW = normalize(WorldNormal);
+float upDot = dot(nW, ShelterUp.xyz);
+float steepMask = smoothstep(-0.15, 0.12, upDot) * (1.0 - smoothstep(0.48, 0.82, upDot));
+float levelMask = smoothstep(0.84, 0.94, upDot);
+
+float fineOpen = 1.0;
+float dampOpen = 1.0;
+float edgeRunoff = 0.0;
+)");
+const TCHAR* WeatherSurfaceHlslPart2 = TEXT(R"(
+// Precompute macro/medium/small basin octaves once when level (reused for both shelter creep breakup and puddles).
+float b0 = 0.5, b1 = 0.5, b2 = 0.5, b3 = 0.5;
+float s3 = 0.0;
+if (levelMask > 0.001)
+{
+    b0 = U.rotNoise(uTile, 1, 0, 32, float2(1.7, 9.3));
+    float wY = U.rotNoise(uTile, 0, 1, 48, float2(13.4, 5.1));
+    float2 uW = uTile + float2(b0 - 0.5, wY - 0.5) * (165.0 / 65536.0);
+    float s1 = 1.0 - smoothstep(240.0, 740.0, footMean);
+    float s2 = 1.0 - smoothstep(85.0, 260.0, footMean);
+    s3 = 1.0 - smoothstep(22.0, 72.0, footMean);
+    b1 = s1 > 0.01 ? lerp(0.5, U.rotNoise(uW, 2, 1, 48, float2(11.3, 4.9)), s1) : 0.5;
+    b2 = s2 > 0.01 ? lerp(0.5, U.rotNoise(uW, 1, 3, 96, float2(23.1, 17.6)), s2) : 0.5;
+    b3 = s3 > 0.01 ? lerp(0.5, U.rotNoise(uW, 3, 2, 288, float2(7.9, 31.4)), s3) : 0.5;
+}
+
+bool bInShelterMap = false;
+if (ShelterActive > 0.5)
+{
+    float2 uv = float2(dot(RelPos, ShelterRight.xyz), dot(RelPos, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
+    bInShelterMap = (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0);
+    if (uv.x >= -0.02 && uv.x <= 1.02 && uv.y >= -0.02 && uv.y <= 1.02)
+    {
+        float h = dot(RelPos, ShelterUp.xyz);
+        // Flat surfaces (floors under thin roofs, flat decks) use base ShelterBias (~8 cm); sloped exteriors add slope bias.
+        float slopeTan = upDot > 0.05 ? clamp(sqrt(max(0.0, 1.0 - upDot * upDot)) / max(upDot, 0.25), 0.0, 1.6) : 0.0;
+        float effBias = ShelterBias + slopeTan * 12.5;
+        if (Ship > 0.5)
+        {
+            // On ship meshes, sample unwarped so closed holds and cockpits never leak across thin hull walls.
+            float centerOpen = U.sampleOpen(ShelterTex, ShelterTexSampler, uv, h, ShelterTopOffset, effBias);
+            float2 tc = uv * 512.0 - 0.5;
+            float2 i0 = floor(tc);
+            float2 f = frac(tc);
+            float o00 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(0.5, 0.5)) / 512.0, h, ShelterTopOffset, effBias);
+            float o10 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(1.5, 0.5)) / 512.0, h, ShelterTopOffset, effBias);
+            float o01 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(0.5, 1.5)) / 512.0, h, ShelterTopOffset, effBias);
+            float o11 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(1.5, 1.5)) / 512.0, h, ShelterTopOffset, effBias);
+            float fineRaw = lerp(lerp(o00, o10, f.x), lerp(o01, o11, f.x), f.y);
+            fineOpen = upDot < -0.15 ? 0.0 : lerp(fineRaw, min(fineRaw, centerOpen), levelMask);
+            dampOpen = fineOpen;
+        }
+        else
+        {
+)");
+const TCHAR* WeatherSurfaceHlslPart2b = TEXT(R"(
+            float w1x = (U.noise2(pXY / 256.0, 256) - 0.5) * 34.0;
+            float w1y = (U.noise2(pXY / 256.0 + 13.7, 256) - 0.5) * 34.0;
+            float2 tc = (uv + float2(w1x, w1y) * ShelterInvWidth) * 512.0 - 0.5;
+            float2 i0 = floor(tc);
+            float2 f = frac(tc);
+            float o00 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(0.5, 0.5)) / 512.0, h, ShelterTopOffset, effBias);
+            float o10 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(1.5, 0.5)) / 512.0, h, ShelterTopOffset, effBias);
+            float o01 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(0.5, 1.5)) / 512.0, h, ShelterTopOffset, effBias);
+            float o11 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(1.5, 1.5)) / 512.0, h, ShelterTopOffset, effBias);
+            float fineRaw = lerp(lerp(o00, o10, f.x), lerp(o01, o11, f.x), f.y);
+            fineOpen = smoothstep(0.08, 0.92, fineRaw + (b3 - 0.5) * 0.22);
+
+            // Wind-drift and capillary creep on level ground: soft 0.5-1.5 m organic transition, never a hard wing contour.
+            if (levelMask > 0.001)
+            {
+                float2 uvC = uv + float2(w1x, w1y) * (1.6 * ShelterInvWidth);
+                float r1 = 44.0 * ShelterInvWidth;
+                float r2 = 104.0 * ShelterInvWidth;
+                float ring1 = 0.25 * (
+                    U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2( 0.9239,  0.3827) * r1, h, ShelterTopOffset, effBias) +
+                    U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2(-0.3827,  0.9239) * r1, h, ShelterTopOffset, effBias) +
+                    U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2(-0.9239, -0.3827) * r1, h, ShelterTopOffset, effBias) +
+                    U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2( 0.3827, -0.9239) * r1, h, ShelterTopOffset, effBias));
+                float ring2 = 0.25 * (
+                    U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2( 0.3827,  0.9239) * r2, h, ShelterTopOffset, effBias) +
+                    U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2(-0.9239,  0.3827) * r2, h, ShelterTopOffset, effBias) +
+                    U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2(-0.3827, -0.9239) * r2, h, ShelterTopOffset, effBias) +
+                    U.sampleOpen(ShelterTex, ShelterTexSampler, uvC + float2( 0.9239, -0.3827) * r2, h, ShelterTopOffset, effBias));
+                float s = fineRaw * 0.16 + ring1 * 0.42 + ring2 * 0.42;
+                float creepN = (b2 - 0.5) * 0.65 + (b3 - 0.5) * 0.35;
+                dampOpen = saturate(s + creepN * (3.6 * s * (1.0 - s)));
+            }
+        }
+
+        float3 horizN = nW - ShelterUp.xyz * upDot;
+        float hLen = length(horizN);
+        if (steepMask > 0.001 && hLen > 0.05 && fineOpen < 0.95 && bInShelterMap)
+        {
+            float3 outDir = horizN / hLen;
+            float2 outUV = float2(dot(outDir, ShelterRight.xyz), dot(outDir, ShelterForward.xyz)) * ShelterInvWidth;
+            float o1 = U.sampleOpen(ShelterTex, ShelterTexSampler, uv + outUV * 20.0, h, ShelterTopOffset, effBias);
+            float o2 = U.sampleOpen(ShelterTex, ShelterTexSampler, uv + outUV * 40.0, h, ShelterTopOffset, effBias);
+            float dCenter = Texture2DSampleLevel(ShelterTex, ShelterTexSampler, uv, 0).r;
+            float drop = dCenter > 0.0 ? max(0.0, (ShelterTopOffset - dCenter) - h) : 0.0;
+            edgeRunoff = max(o1, o2 * 0.85) * exp(-drop / 280.0) * steepMask;
+        }
+    }
+}
+
+// A ship's part gets wet only when it counts as outside of every room and, inside the map, lies under the open sky.
+float surfaceGate = Exterior;
+if (surfaceGate <= 0.001)
+{
+    OutRoughness = Roughness;
+    OutWorldNormal = WorldNormal;
+    OutWetBlend = 0.0;
+    return Albedo;
+}
+
+float dryR = saturate(Roughness);
+float porous = smoothstep(0.66, 0.86, dryR);
+float hullOpen = saturate(max(fineOpen, edgeRunoff * 0.88));
+float surfOpen = lerp(hullOpen, dampOpen, porous * levelMask);
+float maxW = saturate(Wetness * max(surfOpen, hullOpen));
+if (maxW <= 0.001)
+{
+    OutRoughness = Roughness;
+    OutWorldNormal = WorldNormal;
+    OutWetBlend = 0.0;
+    return Albedo;
+}
+
+// Drying order on porous ground: continuous Drying state (0 = wetting, 1 = drying) avoids curve pops on weather change.
+float raining = saturate(1.0 - Drying);
+float groundCurve = lerp(smoothstep(0.34, 0.92, Wetness), smoothstep(0.02, 0.65, Wetness), raining);
+float puddleCurve = lerp(smoothstep(0.04, 0.78, Wetness), smoothstep(0.18, 0.98, Wetness), raining);
+float wHull = saturate(Wetness * hullOpen);
+float groundW = lerp(wHull, saturate(groundCurve * surfOpen), porous);
+
+float darken = lerp(0.84, 0.38, dryR);
+float3 wetCol = lerp(Albedo, Albedo * darken, groundW);
+// Non-porous hulls keep a glossy wet film; porous matte ground stays dark and damp with a dull shine (no mirror).
+float hullFilmR = lerp(min(dryR, 0.24), 0.11, saturate(dryR / 0.68));
+float dampGroundR = lerp(0.48, 0.56, saturate((dryR - 0.72) / 0.28));
+float targetR = lerp(max(hullFilmR, PuddleRoughnessFloor * 0.65), dampGroundR, porous);
+float wetR = lerp(dryR, targetR, groundW);
+float3 wetN = nW;
+)");
+const TCHAR* WeatherSurfaceHlslPart3 = TEXT(R"(
+if (levelMask > 0.001)
+{
+    float smallPocket = smoothstep(0.78, 0.96, b3) * 0.075 * s3;
+    float basin = b0 * 0.26 + b1 * 0.36 + b2 * 0.24 + b3 * 0.14 + smallPocket;
+
+    if (porous > 0.01 && groundW > 0.001)
+    {
+        wetR = saturate(wetR + (0.5 - (b0 * 0.55 + b1 * 0.45)) * (0.14 * porous * groundW));
+    }
+
+    float puddleSupply = lerp(fineOpen, smoothstep(0.18, 0.92, dampOpen), porous);
+    float puddleFill = puddleCurve * puddleSupply;
+    float slopePenalty = (1.0 - smoothstep(0.86, 0.992, upDot)) * 0.22;
+    float pThresh = lerp(0.765, 0.558, puddleFill) + slopePenalty;
+    float edgeW = lerp(0.018, 0.052, smoothstep(10.0, 220.0, footMean));
+    float puddle = levelMask * smoothstep(pThresh - edgeW, pThresh + edgeW, basin) * smoothstep(0.02, 0.12, puddleFill);
+
+    float puddleRim = porous * levelMask * smoothstep(pThresh - 0.042, pThresh + 0.012, basin) * (1.0 - puddle)
+                    * smoothstep(0.02, 0.14, puddleFill);
+    if (puddleRim > 0.001)
+    {
+        float rimW = max(groundW, puddleRim * 0.55);
+        wetCol = lerp(Albedo, Albedo * darken, rimW);
+        wetR = lerp(wetR, min(wetR, 0.52), puddleRim * 0.65 * (1.0 - groundW));
+    }
+
+    if (puddle > 0.001)
+    {
+        float distBlur = smoothstep(70.0, 850.0, footMax);
+        float puddleR = lerp(max(0.015, PuddleRoughnessFloor), max(0.26, PuddleRoughnessFloor), distBlur);
+        wetCol = lerp(wetCol, Albedo * (darken * 0.82), puddle);
+        wetR = lerp(wetR, puddleR, puddle);
+        wetN = normalize(lerp(wetN, ShelterUp.xyz, puddle * lerp(0.95, 0.70, distBlur)));
+        if (RainIntensity > 0.01 && footMax < 45.0)
+        {
+            float ripFade = 1.0 - smoothstep(12.0, 45.0, footMax);
+            float2 r1 = U.rippleSlope(pXY, 64.0, 1024, WeatherTime, 1.0);
+            float2 r2 = U.rippleSlope(pXY + 23.0, 32.0, 2048, WeatherTime * 1.18 + 3.7, 2.0);
+            float2 rSlope = (r1 * 0.65 + r2 * 0.45) * (0.24 * puddle * RainIntensity * ripFade);
+            wetN = normalize(wetN + ShelterRight.xyz * rSlope.x + ShelterForward.xyz * rSlope.y);
+        }
+    }
+}
+
+if (steepMask > 0.01)
+{
+    // Exact integer mixes and periods dividing 65536 cm repeat identically across coarse origin boundaries in X, Y and Z.
+    float s1 = U.noise2p(float2((pXY.x + pXY.y) / 16.0, (pH + WeatherTime * 42.0) / 128.0), int2(4096, 512));
+    float s2 = U.noise2p(float2((2.0 * pXY.x - pXY.y) / 32.0 + 11.4, (pH + WeatherTime * 28.0) / 256.0), int2(2048, 256));
+    float streak = smoothstep(0.54, 0.82, s1 * 0.65 + s2 * 0.35) * steepMask * wHull;
+    float streakR = max(0.06, PuddleRoughnessFloor * 0.55);
+    wetR = lerp(wetR, min(wetR, streakR), streak * 0.85);
+    wetCol = lerp(wetCol, wetCol * 0.88, streak * 0.5);
+    wetN = normalize(wetN + ShelterUp.xyz * ((s1 - 0.5) * 0.14 * streak));
+}
+
+OutRoughness = wetR;
+OutWorldNormal = wetN;
+OutWetBlend = 1.0;
+return wetCol;
 )");
 
 bool SavePluginAsset(UObject* Asset)
@@ -299,6 +656,286 @@ void BakeWeatherAssets()
     Mat->PostEditChange();
     if (!SavePluginAsset(Mat)) return;
 
+    // 4. MF_SC_WeatherSurface (shared material function for all 13 opaque/masked masters, matching create_materials.py)
+    UMaterialFunction* Fn = FindOrCreatePluginAsset<UMaterialFunction>(TEXT("MF_SC_WeatherSurface"));
+    Fn->PreEditChange(nullptr);
+    FMaterialExpressionCollection& FnExprs = Fn->GetPartial<FMaterialFunctionBuildData>().GetExpressionCollection();
+    // Preserve input/output GUIDs across re-bakes so spliced master call nodes stay bound on load.
+    TMap<FName, FGuid> ExistingFnInIds, ExistingFnOutIds;
+    for (UMaterialExpression* E : FnExprs.Expressions)
+    {
+        if (auto* I = Cast<UMaterialExpressionFunctionInput>(E); I && I->Id.IsValid())
+            ExistingFnInIds.Add(I->InputName, I->Id);
+        if (auto* O = Cast<UMaterialExpressionFunctionOutput>(E); O && O->Id.IsValid())
+            ExistingFnOutIds.Add(O->OutputName, O->Id);
+    }
+    FnExprs.Expressions.Reset();
+
+    auto AddFnExpr = [Fn, &FnExprs]<typename T>() -> T* {
+        T* E = NewObject<T>(Fn);
+        FnExprs.Expressions.Add(E);
+        return E;
+    };
+    auto AddFnMpc = [&](const TCHAR* ParamName) -> UMaterialExpressionCollectionParameter* {
+        auto* E = AddFnExpr.template operator()<UMaterialExpressionCollectionParameter>();
+        E->Collection = Mpc;
+        E->ParameterName = ParamName;
+        for (const FCollectionScalarParameter& P : Mpc->ScalarParameters)
+            if (P.ParameterName == E->ParameterName) E->ParameterId = P.Id;
+        for (const FCollectionVectorParameter& P : Mpc->VectorParameters)
+            if (P.ParameterName == E->ParameterName) E->ParameterId = P.Id;
+        return E;
+    };
+    auto AddFnMaskRgb = [&](UMaterialExpression* Src) -> UMaterialExpressionComponentMask* {
+        auto* M = AddFnExpr.template operator()<UMaterialExpressionComponentMask>();
+        M->R = 1; M->G = 1; M->B = 1; M->A = 0;
+        M->Input.Expression = Src;
+        return M;
+    };
+
+    auto MakeFnIn = [&](const TCHAR* Name, EFunctionInputType Type, int32 Sort) -> UMaterialExpressionFunctionInput* {
+        auto* In = AddFnExpr.template operator()<UMaterialExpressionFunctionInput>();
+        In->InputName = Name;
+        In->InputType = Type;
+        In->SortPriority = Sort;
+        if (const FGuid* Prev = ExistingFnInIds.Find(In->InputName)) In->Id = *Prev;
+        else In->ConditionallyGenerateId(true);
+        return In;
+    };
+    auto* InAlbedo = MakeFnIn(TEXT("Albedo"), FunctionInput_Vector3, 0);
+    auto* InRough = MakeFnIn(TEXT("Roughness"), FunctionInput_Scalar, 1);
+    auto* InNormal = MakeFnIn(TEXT("Normal"), FunctionInput_Vector3, 2);
+    auto* InExt = MakeFnIn(TEXT("Exterior"), FunctionInput_Scalar, 3);
+    auto* InShip = MakeFnIn(TEXT("Ship"), FunctionInput_Scalar, 4);
+    InShip->bUsePreviewValueAsDefault = true;
+    InShip->PreviewValue = FVector4f(0.f, 0.f, 0.f, 0.f);
+
+    auto* FnWorldPos = AddFnExpr.template operator()<UMaterialExpressionWorldPosition>();
+    auto* FnSubHi = AddFnExpr.template operator()<UMaterialExpressionSubtract>();
+    FnSubHi->A.Expression = FnWorldPos;
+    FnSubHi->B.Expression = AddFnMaskRgb(AddFnMpc(TEXT("ShelterOriginHi")));
+    auto* FnOriginLo = AddFnMpc(TEXT("ShelterOriginLo"));
+    auto* FnRelPos = AddFnExpr.template operator()<UMaterialExpressionSubtract>();
+    FnRelPos->A.Expression = FnSubHi;
+    FnRelPos->B.Expression = AddFnMaskRgb(FnOriginLo);
+
+    auto* WorldN = AddFnExpr.template operator()<UMaterialExpressionTransform>();
+    WorldN->TransformSourceType = TRANSFORMSOURCE_Tangent;
+    WorldN->TransformType = TRANSFORM_World;
+    WorldN->Input.Expression = InNormal;
+
+    auto* FnTex = AddFnExpr.template operator()<UMaterialExpressionTextureObject>();
+    FnTex->Texture = RT;
+    FnTex->SamplerType = SAMPLERTYPE_LinearColor;
+
+    auto* FnCustom = AddFnExpr.template operator()<UMaterialExpressionCustom>();
+    FnCustom->Description = TEXT("SCWeatherSurface");
+    FnCustom->OutputType = CMOT_Float3;
+    FnCustom->Code = FString(WeatherSurfaceHlsl) + WeatherSurfaceHlslPart2 + WeatherSurfaceHlslPart2b + WeatherSurfaceHlslPart3;
+    FnCustom->Inputs.Reset();
+    auto FnWire = [FnCustom](const TCHAR* Name, UMaterialExpression* Expr) {
+        FCustomInput In;
+        In.InputName = Name;
+        In.Input.Expression = Expr;
+        FnCustom->Inputs.Add(MoveTemp(In));
+    };
+    FnWire(TEXT("Albedo"), InAlbedo);
+    FnWire(TEXT("Roughness"), InRough);
+    FnWire(TEXT("WorldNormal"), WorldN);
+    FnWire(TEXT("Exterior"), InExt);
+    FnWire(TEXT("Ship"), InShip);
+    FnWire(TEXT("RelPos"), FnRelPos);
+    FnWire(TEXT("ShelterTex"), FnTex);
+    FnWire(TEXT("ShelterOriginLo"), FnOriginLo);
+    for (const TCHAR* Name : {TEXT("ShelterActive"), TEXT("ShelterInvWidth"), TEXT("ShelterTopOffset"), TEXT("ShelterBias"),
+                              TEXT("Wetness"), TEXT("Drying"), TEXT("RainIntensity"), TEXT("SnowAmount"), TEXT("WeatherTime"),
+                              TEXT("PuddleRoughnessFloor"), TEXT("ShelterRight"), TEXT("ShelterForward"), TEXT("ShelterUp")})
+        FnWire(Name, AddFnMpc(Name));
+
+    FnCustom->AdditionalOutputs.Reset();
+    auto AddOut = [FnCustom](const TCHAR* Name, ECustomMaterialOutputType Type) {
+        FCustomOutput O;
+        O.OutputName = Name;
+        O.OutputType = Type;
+        FnCustom->AdditionalOutputs.Add(MoveTemp(O));
+    };
+    AddOut(TEXT("OutRoughness"), CMOT_Float1);
+    AddOut(TEXT("OutWorldNormal"), CMOT_Float3);
+    AddOut(TEXT("OutWetBlend"), CMOT_Float1);
+    FnCustom->RebuildOutputs();
+
+    auto* TanN = AddFnExpr.template operator()<UMaterialExpressionTransform>();
+    TanN->TransformSourceType = TRANSFORMSOURCE_World;
+    TanN->TransformType = TRANSFORM_Tangent;
+    TanN->Input.Connect(2, FnCustom); // OutWorldNormal
+    auto* NormTan = AddFnExpr.template operator()<UMaterialExpressionNormalize>();
+    NormTan->VectorInput.Expression = TanN;
+    auto* BlendN = AddFnExpr.template operator()<UMaterialExpressionLinearInterpolate>();
+    BlendN->A.Expression = InNormal;
+    BlendN->B.Expression = NormTan;
+    BlendN->Alpha.Connect(3, FnCustom); // OutWetBlend
+
+    auto MakeFnOut = [&](const TCHAR* Name, int32 Sort) -> UMaterialExpressionFunctionOutput* {
+        auto* Out = AddFnExpr.template operator()<UMaterialExpressionFunctionOutput>();
+        Out->OutputName = Name;
+        Out->SortPriority = Sort;
+        if (const FGuid* Prev = ExistingFnOutIds.Find(Out->OutputName)) Out->Id = *Prev;
+        else Out->ConditionallyGenerateId(true);
+        return Out;
+    };
+    auto* OutAlbedo = MakeFnOut(TEXT("Albedo"), 0);
+    OutAlbedo->A.Connect(0, FnCustom);
+    auto* OutRough = MakeFnOut(TEXT("Roughness"), 1);
+    OutRough->A.Connect(1, FnCustom);
+    auto* OutNormal = MakeFnOut(TEXT("Normal"), 2);
+    OutNormal->A.Expression = BlendN;
+
+    Fn->GetPartial<FMaterialFunctionBuildData>().UpdateDependentFunctionCandidates();
+    Fn->PostEditChange();
+    if (!SavePluginAsset(Fn)) return;
+
+    // 5. Idempotently splice MF_SC_WeatherSurface into all 13 opaque/masked masters (zero new permutations).
+    struct FWeatherTarget { const TCHAR* Name; bool bExteriorGated; };
+    constexpr FWeatherTarget Targets[] = {
+        {TEXT("M_SC_Outdoors"), false},         {TEXT("M_SC_Ground"), false},
+        {TEXT("M_SC_Vegetation"), false},       {TEXT("M_SC_Vegetation_LeafTurn"), false},
+        {TEXT("M_SC_Organic"), false},          {TEXT("M_SC_Organic_Wind"), false},
+        {TEXT("M_SC_Layered"), true},           {TEXT("M_SC_HardSurface"), true},
+        {TEXT("M_SC_Illum"), true},             {TEXT("M_SC_Illum_Blend"), true},
+        {TEXT("M_SC_Fallback"), true},          {TEXT("M_SC_MeshDecal"), true},
+        {TEXT("M_SC_MeshDecal_Relief"), true},
+    };
+    for (const FWeatherTarget& T : Targets)
+    {
+        const FString ObjPath = FString::Printf(TEXT("/SCBridge/Materials/%ls.%ls"), T.Name, T.Name);
+        UMaterial* Master = LoadObject<UMaterial>(nullptr, *ObjPath);
+        if (!Master) { UE_LOGF(LogSCSkyShelter, Error, "WEATHER_SPLICE missing=%ls", T.Name); return; }
+        Master->PreEditChange(nullptr);
+        UMaterialEditorOnlyData* MEd = Master->GetEditorOnlyData();
+
+        UMaterialExpressionSubstrateSlabBSDF* Slab = nullptr;
+        UMaterialExpressionScalarParameter* ExistingDirtExt = nullptr;
+        UMaterialExpressionScalarParameter* ExistingWeatherShip = nullptr;
+        for (UMaterialExpression* E : MEd->ExpressionCollection.Expressions)
+        {
+            if (auto* S = Cast<UMaterialExpressionSubstrateSlabBSDF>(E)) Slab = S;
+            if (auto* SP = Cast<UMaterialExpressionScalarParameter>(E))
+            {
+                if (SP->ParameterName == TEXT("DirtExterior") && SP->bUseCustomPrimitiveData &&
+                    SP->PrimitiveDataIndex == FSCDirt::ExteriorDataIndex)
+                    ExistingDirtExt = SP;
+                if (SP->ParameterName == TEXT("WeatherShip") && SP->bUseCustomPrimitiveData &&
+                    SP->PrimitiveDataIndex == FSCDirt::WeatherShipDataIndex)
+                    ExistingWeatherShip = SP;
+            }
+        }
+        if (!Slab) { UE_LOGF(LogSCSkyShelter, Error, "WEATHER_SPLICE no_slab=%ls", T.Name); return; }
+
+        // If already spliced, unwrap back to the original inputs so re-baking is 100% idempotent.
+        FExpressionInput OrigAlbedo = Slab->DiffuseAlbedo;
+        FExpressionInput OrigRough = Slab->Roughness;
+        FExpressionInput OrigNormal = Slab->Normal;
+        const bool bHasAlbedo = Slab->DiffuseAlbedo.Expression != nullptr;
+        if (auto* OldCall = Cast<UMaterialExpressionMaterialFunctionCall>(Slab->Roughness.Expression);
+            OldCall && OldCall->MaterialFunction == Fn)
+        {
+            for (const FFunctionExpressionInput& FI : OldCall->FunctionInputs)
+            {
+                if (!FI.ExpressionInput) continue;
+                if (FI.ExpressionInput->InputName == TEXT("Albedo") && bHasAlbedo) OrigAlbedo = FI.Input;
+                else if (FI.ExpressionInput->InputName == TEXT("Roughness")) OrigRough = FI.Input;
+                else if (FI.ExpressionInput->InputName == TEXT("Normal")) OrigNormal = FI.Input;
+            }
+            MEd->ExpressionCollection.Expressions.Remove(OldCall);
+        }
+
+        auto* Call = NewObject<UMaterialExpressionMaterialFunctionCall>(Master);
+        MEd->ExpressionCollection.Expressions.Add(Call);
+        Call->SetMaterialFunction(Fn);
+        Call->UpdateFromFunctionResource();
+
+        int32 WiredInputs = 0;
+        auto WireInput = [&](const TCHAR* Name, const FExpressionInput& Src) {
+            for (FFunctionExpressionInput& FI : Call->FunctionInputs)
+                if (FI.ExpressionInput && FI.ExpressionInput->InputName == Name) { FI.Input = Src; ++WiredInputs; return; }
+        };
+        if (bHasAlbedo)
+            WireInput(TEXT("Albedo"), OrigAlbedo);
+        else
+        {
+            auto* Dummy = NewObject<UMaterialExpressionConstant3Vector>(Master);
+            Dummy->Constant = FLinearColor(0.5f, 0.5f, 0.5f, 1.f);
+            MEd->ExpressionCollection.Expressions.Add(Dummy);
+            FExpressionInput In; In.Expression = Dummy;
+            WireInput(TEXT("Albedo"), In);
+        }
+        WireInput(TEXT("Roughness"), OrigRough);
+        if (OrigNormal.Expression)
+            WireInput(TEXT("Normal"), OrigNormal);
+        else
+        {
+            auto* Flat = NewObject<UMaterialExpressionConstant3Vector>(Master);
+            Flat->Constant = FLinearColor(0.f, 0.f, 1.f, 1.f);
+            MEd->ExpressionCollection.Expressions.Add(Flat);
+            FExpressionInput In; In.Expression = Flat;
+            WireInput(TEXT("Normal"), In);
+        }
+
+        FExpressionInput ExtIn, ShipIn;
+        if (T.bExteriorGated)
+        {
+            if (!ExistingDirtExt)
+            {
+                ExistingDirtExt = NewObject<UMaterialExpressionScalarParameter>(Master);
+                ExistingDirtExt->ParameterName = TEXT("DirtExterior");
+                ExistingDirtExt->DefaultValue = 0.f;
+                ExistingDirtExt->Group = TEXT("Dirt");
+                ExistingDirtExt->bUseCustomPrimitiveData = true;
+                ExistingDirtExt->PrimitiveDataIndex = FSCDirt::ExteriorDataIndex;
+                MEd->ExpressionCollection.Expressions.Add(ExistingDirtExt);
+            }
+            ExtIn.Expression = ExistingDirtExt;
+            if (!ExistingWeatherShip)
+            {
+                ExistingWeatherShip = NewObject<UMaterialExpressionScalarParameter>(Master);
+                ExistingWeatherShip->ParameterName = TEXT("WeatherShip");
+                ExistingWeatherShip->DefaultValue = 0.f;
+                ExistingWeatherShip->Group = TEXT("Weather");
+                ExistingWeatherShip->bUseCustomPrimitiveData = true;
+                ExistingWeatherShip->PrimitiveDataIndex = FSCDirt::WeatherShipDataIndex;
+                MEd->ExpressionCollection.Expressions.Add(ExistingWeatherShip);
+            }
+            ShipIn.Expression = ExistingWeatherShip;
+        }
+        else
+        {
+            auto* One = NewObject<UMaterialExpressionConstant>(Master);
+            One->R = 1.f;
+            MEd->ExpressionCollection.Expressions.Add(One);
+            ExtIn.Expression = One;
+            auto* Zero = NewObject<UMaterialExpressionConstant>(Master);
+            Zero->R = 0.f;
+            MEd->ExpressionCollection.Expressions.Add(Zero);
+            ShipIn.Expression = Zero;
+        }
+        WireInput(TEXT("Exterior"), ExtIn);
+        WireInput(TEXT("Ship"), ShipIn);
+
+        auto FindOut = [Call](const TCHAR* Name) -> int32 {
+            for (int32 I = 0; I < Call->FunctionOutputs.Num(); ++I)
+                if (Call->FunctionOutputs[I].ExpressionOutput && Call->FunctionOutputs[I].ExpressionOutput->OutputName == Name)
+                    return I;
+            return INDEX_NONE;
+        };
+        if (bHasAlbedo) Slab->DiffuseAlbedo.Connect(FindOut(TEXT("Albedo")), Call);
+        Slab->Roughness.Connect(FindOut(TEXT("Roughness")), Call);
+        Slab->Normal.Connect(FindOut(TEXT("Normal")), Call);
+
+        Master->PostEditChange();
+        if (!SavePluginAsset(Master)) return;
+        UE_LOGF(LogSCSkyShelter, Display, "WEATHER_SPLICE ok=%ls exterior_gated=%d wired=%d", T.Name, int32(T.bExteriorGated), WiredInputs);
+    }
+
     UE_LOGF(LogSCSkyShelter, Display, "SC_WEATHER_ASSETS_OK");
 }
 
@@ -362,6 +999,97 @@ bool FSCSkyShelterBasis::Project(const FVector& WorldPoint, FVector2D& OutUV, do
     return OutUV.X >= 0.0 && OutUV.X <= 1.0 && OutUV.Y >= 0.0 && OutUV.Y <= 1.0;
 }
 
+float FSCSkyShelter::ComputePuddleRoughnessFloor(int32 ReflectionQuality, bool bLow)
+{
+    // Viewer default top quality is Epic (@3); High (@2) and below or Low weather raise puddle roughness past Lumen's 0.40 trace cutoff.
+    return (bLow || ReflectionQuality < 3) ? DegradedPuddleRoughness : MirrorPuddleRoughness;
+}
+
+void FSCSkyShelter::SetWetnessOverride(TOptional<float> Value)
+{
+    GWetnessOverride = Value.IsSet() ? TOptional<float>(FMath::Clamp(*Value, 0.f, 1.f)) : TOptional<float>();
+    for (FSCSkyShelter* S : GActiveShelters)
+        if (S) S->RefreshDebugView();
+}
+
+TOptional<float> FSCSkyShelter::GetWetnessOverride()
+{
+    return GWetnessOverride;
+}
+
+float FSCSkyShelter::GetReportedWetness()
+{
+    return GActiveShelters.IsEmpty() ? 0.f : GActiveShelters.Last()->GetEffectiveWetness();
+}
+
+void FSCSkyShelter::EvaluateGroundCurves(float Wetness, float Drying, float DryRoughness, float& OutGroundBlend,
+                                         float& OutPuddleFill, float& OutRoughness)
+{
+    const float W = FMath::Clamp(Wetness, 0.f, 1.f);
+    const float DryR = FMath::Clamp(DryRoughness, 0.f, 1.f);
+    const float Porous = FMath::SmoothStep(0.66f, 0.86f, DryR);
+    const float Raining = FMath::Clamp(1.f - Drying, 0.f, 1.f);
+    const float GroundCurve = FMath::Lerp(FMath::SmoothStep(0.34f, 0.92f, W), FMath::SmoothStep(0.02f, 0.65f, W), Raining);
+    const float PuddleCurve = FMath::Lerp(FMath::SmoothStep(0.04f, 0.78f, W), FMath::SmoothStep(0.18f, 0.98f, W), Raining);
+    OutGroundBlend = FMath::Lerp(W, GroundCurve, Porous);
+    OutPuddleFill = PuddleCurve;
+    const float HullFilmR = FMath::Lerp(FMath::Min(DryR, 0.24f), 0.11f, FMath::Clamp(DryR / 0.68f, 0.f, 1.f));
+    const float DampGroundR = FMath::Lerp(0.48f, 0.56f, FMath::Clamp((DryR - 0.72f) / 0.28f, 0.f, 1.f));
+    const float TargetR = FMath::Lerp(FMath::Max(HullFilmR, MirrorPuddleRoughness * 0.65f), DampGroundR, Porous);
+    OutRoughness = FMath::Lerp(DryR, TargetR, OutGroundBlend);
+}
+
+float FSCSkyShelter::EvaluateRunoffNoise(const FVector3f& TilePos, const FVector3f& Right, const FVector3f& Forward,
+                                         const FVector3f& Up, float WeatherTime)
+{
+    auto Hash2 = [](int32 X, int32 Y) -> float {
+        uint32 H = uint32(X) * 1597334677u ^ uint32(Y) * 3812015801u;
+        H = (H ^ (H >> 16)) * 0x7feb352du;
+        return float((H ^ (H >> 15)) & 0xffffu) / 65535.f;
+    };
+    auto Wrap = [](int32 V, int32 Period) -> int32 {
+        const int32 M = V % Period;
+        return M < 0 ? M + Period : M;
+    };
+    auto Noise2P = [&](float U, float V, int32 PeriodX, int32 PeriodY) -> float {
+        const int32 Px = FMath::FloorToInt(U);
+        const int32 Py = FMath::FloorToInt(V);
+        const float Fx = U - float(Px);
+        const float Fy = V - float(Py);
+        const float Tx = Fx * Fx * (3.f - 2.f * Fx);
+        const float Ty = Fy * Fy * (3.f - 2.f * Fy);
+        const float A = Hash2(Wrap(Px, PeriodX), Wrap(Py, PeriodY));
+        const float B = Hash2(Wrap(Px + 1, PeriodX), Wrap(Py, PeriodY));
+        const float C = Hash2(Wrap(Px, PeriodX), Wrap(Py + 1, PeriodY));
+        const float D = Hash2(Wrap(Px + 1, PeriodX), Wrap(Py + 1, PeriodY));
+        return FMath::Lerp(FMath::Lerp(A, B, Tx), FMath::Lerp(C, D, Tx), Ty);
+    };
+    const float Px = FVector3f::DotProduct(TilePos, Right);
+    const float Py = FVector3f::DotProduct(TilePos, Forward);
+    const float Ph = FVector3f::DotProduct(TilePos, Up);
+    const float S1 = Noise2P((Px + Py) / 16.f, (Ph + WeatherTime * 42.f) / 128.f, 4096, 512);
+    const float S2 = Noise2P((2.f * Px - Py) / 32.f + 11.4f, (Ph + WeatherTime * 28.f) / 256.f, 2048, 256);
+    return FMath::SmoothStep(0.54f, 0.82f, S1 * 0.65f + S2 * 0.35f);
+}
+
+float FSCSkyShelter::EvaluateSurfaceOpenness(float Exterior, float Ship, bool bShelterActive, bool bInMap,
+                                             float HeightBelowRoofCm, float UpDot, float BiasCm)
+{
+    if (Exterior <= 0.001f || (Ship > 0.5f && !bShelterActive)) return 0.f;
+    if (!bShelterActive || !bInMap) return 1.f;
+    if (Ship > 0.5f && UpDot < -0.15f) return 0.f;
+    const float SlopeTan = UpDot > 0.05f ? FMath::Clamp(FMath::Sqrt(FMath::Max(0.f, 1.f - UpDot * UpDot)) / FMath::Max(UpDot, 0.25f), 0.f, 1.6f) : 0.f;
+    const float EffBias = BiasCm + SlopeTan * 12.5f;
+    // HeightBelowRoofCm = sh - h, so h - sh = -HeightBelowRoofCm.
+    return FMath::SmoothStep(-EffBias - 4.f, -EffBias + 2.f, -HeightBelowRoofCm);
+}
+
+float FSCSkyShelter::GetEffectiveWetness() const
+{
+    if (!bSkyOn) return 0.f;
+    return FMath::Clamp(GWetnessOverride.IsSet() ? *GWetnessOverride : WeatherState.Wetness, 0.f, 1.f);
+}
+
 void FSCSkyShelter::ZeroParameters(UWorld* World)
 {
     UMaterialParameterCollection* Mpc = LoadWeatherMpc();
@@ -388,7 +1116,8 @@ bool FSCSkyShelter::ShouldCapture() const
 {
     const bool bDebugView = CVarShelterView.GetValueOnGameThread() != 0;
     if (bDebugView) return true;
-    return bSkyOn && WeatherState.bNeedsShelter && !WeatherState.bLow;
+    const bool bHasSurfaceEffect = WeatherState.bNeedsShelter || GetEffectiveWetness() > 0.001f || WeatherState.SnowAmount > 0.001f;
+    return bSkyOn && bHasSurfaceEffect && !WeatherState.bLow;
 }
 
 void FSCSkyShelter::Apply(UWorld& World, const FSCSkyState& State)
@@ -396,6 +1125,7 @@ void FSCSkyShelter::Apply(UWorld& World, const FSCSkyState& State)
     const bool bWorldChanged = Installed.Get() != &World;
     if (bWorldChanged) Remove();
     Installed = &World;
+    GActiveShelters.AddUnique(this);
     bSkyOn = State.bOn;
     WeatherState = State.Weather;
     const FVector NewUp = State.Up.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
@@ -416,13 +1146,41 @@ void FSCSkyShelter::Apply(UWorld& World, const FSCSkyState& State)
         ApplyDebugOverlay(World, false);
         bCaptureActive = false;
         bHasCapturedOnce = false;
-        ZeroParameters(&World);
+        // Low quality still pushes Wetness / PuddleRoughnessFloor (with ShelterActive=0, gated by DirtExterior) when wet.
+        const bool bLowWet = bSkyOn && WeatherState.bLow && (GetEffectiveWetness() > 0.001f || WeatherState.SnowAmount > 0.001f);
+        if (bLowWet) PushParameters(World, false);
+        else ZeroParameters(&World);
         return;
     }
 
     EnsureCaptureActor(World);
     ApplyDebugOverlay(World, bShowDebug);
     if (bHasView || bForceRecapture || !bHasCapturedOnce) UpdateView(LastViewPosition);
+}
+
+void FSCSkyShelter::UpdateWeather(UWorld& World, const FSCSkyWeatherState& Weather)
+{
+    if (Installed.Get() != &World) return;
+    WeatherState = Weather;
+    const bool bShowDebug = CVarShelterView.GetValueOnGameThread() != 0;
+    if (!ShouldCapture())
+    {
+        if (CaptureActor.IsValid() || bCaptureActive)
+        {
+            DestroyCaptureActor();
+            DestroyGlassProxies();
+            ApplyDebugOverlay(World, false);
+            bCaptureActive = false;
+            bHasCapturedOnce = false;
+        }
+        const bool bLowWet = bSkyOn && WeatherState.bLow && (GetEffectiveWetness() > 0.001f || WeatherState.SnowAmount > 0.001f);
+        if (bLowWet) PushParameters(World, false);
+        else ZeroParameters(&World);
+        return;
+    }
+    EnsureCaptureActor(World);
+    ApplyDebugOverlay(World, bShowDebug);
+    PushParameters(World, true);
 }
 
 void FSCSkyShelter::RefreshDebugView()
@@ -437,7 +1195,9 @@ void FSCSkyShelter::RefreshDebugView()
         ApplyDebugOverlay(*World, false);
         bCaptureActive = false;
         bHasCapturedOnce = false;
-        ZeroParameters(World);
+        const bool bLowWet = bSkyOn && WeatherState.bLow && (GetEffectiveWetness() > 0.001f || WeatherState.SnowAmount > 0.001f);
+        if (bLowWet) PushParameters(*World, false);
+        else ZeroParameters(World);
         return;
     }
     EnsureCaptureActor(*World);
@@ -754,7 +1514,8 @@ void FSCSkyShelter::PushParameters(UWorld& World, bool bActive) const
     UMaterialParameterCollectionInstance* Inst = Mpc ? World.GetParameterCollectionInstance(Mpc) : nullptr;
     if (!Inst) return;
 
-    if (!bActive)
+    const float Wet = GetEffectiveWetness();
+    if (!bActive && Wet <= 0.001f && WeatherState.SnowAmount <= 0.001f)
     {
         ZeroParameters(&World);
         return;
@@ -762,16 +1523,19 @@ void FSCSkyShelter::PushParameters(UWorld& World, bool bActive) const
     FVector3f OriginHi, OriginLo;
     FSCSkyShelterBasis::SplitOrigin(Basis.Origin, OriginHi, OriginLo);
 
-    Inst->SetScalarParameterValue(TEXT("ShelterActive"), 1.f);
+    Inst->SetScalarParameterValue(TEXT("ShelterActive"), bActive ? 1.f : 0.f);
     Inst->SetScalarParameterValue(TEXT("ShelterInvWidth"), 1.f / Basis.WidthCm);
     Inst->SetScalarParameterValue(TEXT("ShelterTopOffset"), Basis.TopOffsetCm);
     Inst->SetScalarParameterValue(TEXT("ShelterSpan"), Basis.SpanCm);
     Inst->SetScalarParameterValue(TEXT("ShelterBias"), Basis.BiasCm);
-    Inst->SetScalarParameterValue(TEXT("Wetness"), WeatherState.Wetness);
+    Inst->SetScalarParameterValue(TEXT("Wetness"), Wet);
+    Inst->SetScalarParameterValue(TEXT("Drying"), FMath::Clamp(WeatherState.Drying, 0.f, 1.f));
     Inst->SetScalarParameterValue(TEXT("RainIntensity"), WeatherState.RainIntensity);
     Inst->SetScalarParameterValue(TEXT("SnowAmount"), WeatherState.SnowAmount);
     Inst->SetScalarParameterValue(TEXT("SnowIntensity"), WeatherState.SnowIntensity);
     Inst->SetScalarParameterValue(TEXT("WeatherTime"), WeatherState.WeatherTime);
+    Inst->SetScalarParameterValue(TEXT("PuddleRoughnessFloor"),
+                                  ComputePuddleRoughnessFloor(EffectiveReflectionQuality(), WeatherState.bLow));
 
     Inst->SetVectorParameterValue(TEXT("ShelterOriginHi"), FLinearColor(OriginHi.X, OriginHi.Y, OriginHi.Z, 0.f));
     Inst->SetVectorParameterValue(TEXT("ShelterOriginLo"), FLinearColor(OriginLo.X, OriginLo.Y, OriginLo.Z, 0.f));
@@ -815,6 +1579,7 @@ void FSCSkyShelter::ApplyDebugOverlay(UWorld& World, bool bShow)
 
 void FSCSkyShelter::Remove()
 {
+    GActiveShelters.Remove(this);
     if (DebugToggleHandle.IsValid())
     {
         if (IConsoleVariable* Var = CVarShelterView.AsVariable()) Var->OnChangedDelegate().Remove(DebugToggleHandle);

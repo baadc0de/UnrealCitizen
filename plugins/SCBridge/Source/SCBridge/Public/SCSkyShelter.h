@@ -29,7 +29,7 @@ struct SCBRIDGE_API FSCSkyShelterBasis
     float WidthCm = 8000.f;
     float TopOffsetCm = 50000.f;
     float SpanCm = 100000.f;
-    float BiasCm = 28.f;
+    float BiasCm = 8.f;
 
     /** Builds a deterministic right-handed orthonormal frame from Up; (0,0,1) yields Right=+X, Forward=+Y. */
     static FSCSkyShelterBasis Make(const FVector& InUp, const FVector& SnappedOrigin, float InWidthCm, float InTopOffsetCm,
@@ -51,9 +51,11 @@ struct SCBRIDGE_API FSCSkyWeatherState
 {
     /** True while active weather needs sky-openness shelter (rain, wetness, snow); false in dry weathers and hangars. */
     bool bNeedsShelter = false;
-    /** Low quality disables the depth capture (materials fall back to DirtExterior). */
+    /** Low quality disables the depth capture (only ground gets wet; ships stay dry). */
     bool bLow = false;
     float Wetness = 0.f;
+    /** Continuous 0..1 drying-curve mix (0 = wetting/rain regime, 1 = dry-weather drying regime; avoids curve pops). */
+    float Drying = 0.f;
     float RainIntensity = 0.f;
     float SnowAmount = 0.f;
     float SnowIntensity = 0.f;
@@ -80,16 +82,20 @@ public:
     static constexpr double VerticalSnapCm = 1000.0;         // 10 m vertical snap step
     static constexpr float DefaultTopOffsetCm = 50000.f;     // 500 m above snapped camera along Up (linear 32-bit depth)
     static constexpr float DefaultSpanCm = 100000.f;         // 1,000 m total depth span ([-500 m, +500 m])
-    static constexpr float DefaultBiasCm = 28.f;             // self-shadow / texel step margin
+    static constexpr float DefaultBiasCm = 8.f;              // flat-surface base margin (sloped roofs add slope bias in shader)
     static constexpr float MinCanopyRadiusCm = 20.f;         // skip tiny indicator lenses when proxying M_SC_Glass
     /** Rate limit between any two captures (including right after a 2 s periodic refresh) while in-window geometry moves. */
     static constexpr double MinRecaptureIntervalSec = 0.25;
     static constexpr double MaxRefreshIntervalSec = 2.0;     // periodic refresh while wet for non-vehicle movers
+    static constexpr float MirrorPuddleRoughness = 0.015f;   // full glossy puddles at Epic/Cinematic reflection quality
+    static constexpr float DegradedPuddleRoughness = 0.42f;  // above Lumen's 0.40 reflection trace cutoff below top quality
 
     ~FSCSkyShelter() { Remove(); }
 
     /** Called by FSCSky::Apply on behalf of the active weather. Zeroes MPC_SCWeather and removes capture when inactive. */
     void Apply(UWorld& World, const FSCSkyState& State);
+    /** Updates live weather amounts (wetness, rain, time) without re-applying clouds/sun/rays. */
+    void UpdateWeather(UWorld& World, const FSCSkyWeatherState& Weather);
     /** Called every view tick while a sky is installed; NowSec < 0 reads World.GetTimeSeconds(). */
     void UpdateView(const FVector& ViewPosition, double NowSec = -1.0);
     /** Destroys capture actor, exterior glass proxies and debug overlay, and zeroes MPC_SCWeather. */
@@ -101,6 +107,7 @@ public:
     void RefreshDebugView();
 
     bool IsActive() const { return bCaptureActive; }
+    float GetEffectiveWetness() const;
     const FSCSkyShelterBasis& GetBasis() const { return Basis; }
     USceneCaptureComponent2D* GetCapture() const { return Capture.Get(); }
     UTextureRenderTarget2D* GetRenderTarget() const { return RenderTarget.Get(); }
@@ -108,6 +115,22 @@ public:
     int32 GetCaptureCount() const { return CaptureCount; }
     int32 GetGlassProxyCount() const { return GlassProxies.Num(); }
 
+    /** Puddle roughness floor for the given sg.ReflectionQuality (0..4) and weather low flag; degrades below Epic (@3). */
+    static float ComputePuddleRoughnessFloor(int32 ReflectionQuality, bool bLow);
+    /** Session wetness override (sc.Weather.Wetness); unset restores normal weather wetting/drying. */
+    static void SetWetnessOverride(TOptional<float> Value);
+    static TOptional<float> GetWetnessOverride();
+    /** Effective wetness reported by sc.Weather.Wetness (0 when no sky is active, e.g. in hangars or empty studio). */
+    static float GetReportedWetness();
+    /** Evaluates porous-ground wetting/drying curves (matching MF_SC_WeatherSurface) for continuity tests. */
+    static void EvaluateGroundCurves(float Wetness, float Drying, float DryRoughness, float& OutGroundBlend,
+                                     float& OutPuddleFill, float& OutRoughness);
+    /** Evaluates steep-side runoff noise (matching MF_SC_WeatherSurface) for 65,536 cm origin-grid invariance tests. */
+    static float EvaluateRunoffNoise(const FVector3f& TilePos, const FVector3f& Right, const FVector3f& Forward,
+                                     const FVector3f& Up, float WeatherTime);
+    /** Evaluates the surface weather eligibility and shelter-height gate (matching MF_SC_WeatherSurface). */
+    static float EvaluateSurfaceOpenness(float Exterior, float Ship, bool bShelterActive, bool bInMap,
+                                         float HeightBelowRoofCm, float UpDot, float BiasCm = DefaultBiasCm);
     /** Resets all MPC_SCWeather scalars and vectors to zero for World. */
     static void ZeroParameters(UWorld* World);
     /** Hides all live shelter canopy proxies from another scene capture so they never appear outside RT_SC_SkyShelter. */
