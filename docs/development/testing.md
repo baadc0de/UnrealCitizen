@@ -98,6 +98,11 @@ tests.) "The gate" below is what the nightly run does.
   the Windows Task Scheduler. The result is `out/nightly/<time>/report.md` in that clone, with a log for each gate and, after a failure, `triage.md`; the engine's commit has to be the
   pin's from the first gate to the last. `scripts/nightly.ps1 -Here -Only <gates>` runs gates of the table in this checkout as it stands, for a task that is about one, or to see a
   failure again (it runs nothing that they need: name the build too).
+  After `runtime-mesh`, `viewer-package` builds a Windows Shipping ZIP and `viewer-check` runs the unpacked viewer with an empty private cache.
+  The check loads a Cutlass Black in the default hangar, verifies that the archive and mesh-builder DLLs came from the unpacked ZIP, and saves the log and a screenshot.
+  The screenshot must be at least 640×360. On a 32×24 sample grid, the 95th-percentile luminance must reach 24 out of 255 and be at least 16 above the 5th percentile.
+  The scheduled night publishes a date-stamped GitHub prerelease when both engine pin checks, the viewer build, GPU checks, runtime mesh, ZIP checks, Rust tests and `ue-viewer` pass and viewer files have changed since the preceding release.
+  The result appears in the report and on the nightly card. `ue-game` reports the game's editor tests independently, and `-Here` runs locally.
 - **Wide gates, in the nightly run**, with every switch and scenario named here, whatever has changed. What a gate
   covers is said with it, for the reader of a failure, and for the task that is about it. The commands are the ones #107 and #111 ran. The record-taking
   ones (the determinism switches below and the contact runs) read prepared records
@@ -106,8 +111,9 @@ tests.) "The gate" below is what the nightly run does.
   (`game/Content/SCPacks/c2_hangar`) and only prints `skipped` without them. Only the bare determinism run (the
   corpus) needs no prep.
   - **The rules** (the crates of the replay workspace, `scripts/build_linux.sh`'s list, and the corpus):
-    `scripts/check_determinism.ps1`, the corpus on Windows and Arch (Arch also runs the replay workspace's unit
-    tests there). Its switches add the real-content witnesses:
+    `scripts/check_determinism.ps1`, the corpus on Windows and Arch, the two sides of every mode beside each other
+    after the builds, which go one after the other (Arch also runs the replay workspace's unit tests there, in
+    its build pass). Its switches add the real-content witnesses:
     - `-QuantumRoute game/Content/SCPrepared/phase1_route.json` for the quantum leg or the world it crosses (WP-F6 §12);
     - `-WalkC2 game/Content/SCPrepared/c2_hangar.json` for the motor, its queries, doors, lifts or the broad phase
       (WP-F8 §9.3): the 10-minute walk starts from the exit feet in the record's `player_start`, which `c2_hangar`
@@ -125,3 +131,8 @@ tests.) "The gate" below is what the nightly run does.
     -Environment 0` (WP-F8 §8). These three refuse for now: the game does not yet put ships at rest on their pads
     (WP-F8 note i30, open for WP-F7), and the nightly run passes on exactly that refusal. In Arch it only builds and runs the bot. `-RulesOnly` leaves out the Unreal
     half and is not the gate.
+  - **Round ground** runs in the nightly `planet` gate. The gate makes the canonical piece library under
+    `out/planet/pieces` if absent, then runs the ignored `uc-planet` test in `tests/pin.rs`. One big body
+    supplies the pins and the checks for edges, bounds, chunks, the detail error table and mountain pits.
+    For a local cost run, set `UC_PLANET_PIECES` if the canonical library lives elsewhere and select
+    `-Filter planet_cost` in `scripts/cost.ps1`.

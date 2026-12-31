@@ -1865,6 +1865,56 @@ def ground_master():
     return g.save()
 
 
+OUTDOORS = """struct PlainNoise {
+    float corner(int2 p) {
+        uint h = (uint)p.x * 1597334677u ^ (uint)p.y * 3812015801u;
+        return (((h ^ (h >> 16)) * 0x7feb352du) >> 16) / 65535.0 - 0.5;
+    }
+    float3 value(float2 uv) { // the value and its slope
+        int2 p = (int2)floor(uv);
+        float2 f = frac(uv), t = f * f * (3 - 2 * f), d = 6 * f * (1 - f);
+        float a = corner(p), b = corner(p + int2(1, 0)), c = corner(p + int2(0, 1)), e = corner(p + int2(1, 1));
+        float k = a - b - c + e;
+        return float3(a + (b - a) * t.x + (c - a) * t.y + k * t.x * t.y, d * float2(b - a + k * t.y, c - a + k * t.x));
+    }
+};
+PlainNoise noise;
+// Edge of a grain in metres, share of the lightness, slope of the surface.
+static const float3 octaves[8] = { float3(0.021, 0.16, 0.016), float3(0.067, 0.13, 0.014), float3(0.23, 0.10, 0.009), float3(0.9, 0.08, 0.004),
+                                   float3(4.1, 0.08, 0), float3(19, 0.09, 0), float3(97, 0.10, 0), float3(610, 0.12, 0) };
+// A pixel's edge on the ground: a grain that is smaller has gone into the mean, so nothing flickers in the distance.
+float pixel = sqrt(max(length(DX) * length(DY), 1e-10));
+float light = 1;
+float2 slope = 0;
+for (int i = 0; i < 8; ++i) {
+    float seen = 1 - smoothstep(0.25, 0.8, pixel / octaves[i].x);
+    if (seen <= 0) continue;
+    float s, c;
+    sincos(0.7 + 1.9 * i, s, c); // no two grids lie along each other
+    float2 q = float2(c * P.x - s * P.y, s * P.x + c * P.y);
+    float3 n = noise.value(q / octaves[i].x + 17.3 * i);
+    light += seen * octaves[i].y * n.x * 2;
+    slope += seen * octaves[i].z * float2(c * n.y + s * n.z, c * n.z - s * n.y);
+}
+return float4(-slope, light, 1);"""
+
+
+def outdoors_master():
+    """M_SC_Outdoors: the plain ground of the viewer's place "Outdoors" (SCOutdoors.cpp): matt, one colour, with grains from
+    2 cm to 600 m that tell how large and how far things are. Ours, nothing of the game's. UV0 runs once over a piece of
+    ground, SizeM is the edge of that piece in metres."""
+    g = Graph("M_SC_Outdoors", unreal.BlendMode.BLEND_OPAQUE, nanite=True)
+    uv = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=0), "")
+    metres = g.mul(g.sub(uv, g.const(0.5)), g.scalar("SizeM", 1.0, "Ground"))
+    ddx, ddy = (g.op(cls, metres, names=("",)) for cls in (unreal.MaterialExpressionDDX, unreal.MaterialExpressionDDY))
+    grain = g.custom(OUTDOORS, unreal.CustomMaterialOutputType.CMOT_FLOAT4, P=metres, DX=ddx, DY=ddy)
+    f0 = g.const3((0.04, 0.04, 0.04))
+    albedo = g.mul(g.vector("GroundColor", (0.18, 0.166, 0.147), "Ground"), part(g, grain, "b"))
+    normal = g.custom("return normalize(float3(S.xy, 1));", unreal.CustomMaterialOutputType.CMOT_FLOAT3, S=grain)
+    g.slab(g.conserve(albedo, f0), f0, None, g.scalar("Roughness", 0.95, "Ground"), normal)
+    return g.save()
+
+
 def variants(master, combos=(("_Masked", True, False), ("_TwoSided", False, True), ("_Masked_TwoSided", True, True))):
     """Constant instances that only override blend mode / two-sidedness (shader permutations built here)."""
     for suffix, masked, two_sided in combos:
@@ -1971,6 +2021,7 @@ MASTERS = {
     "M_SC_Organic": lambda n: variants(organic_master(n, False), SIDED),
     "M_SC_Organic_Wind": lambda n: variants(organic_master(n, True), SIDED),
     "M_SC_Ground": lambda n: ground_master(),
+    "M_SC_Outdoors": lambda n: outdoors_master(),
 }
 if ONLY - set(MASTERS):
     raise RuntimeError(f"no such master: {sorted(ONLY - set(MASTERS))}; known: {sorted(MASTERS)}")

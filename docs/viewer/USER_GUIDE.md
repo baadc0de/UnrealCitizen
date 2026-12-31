@@ -45,6 +45,8 @@ at start and closes.
 
 ## 2. Download and start
 
+Date-stamped nightly builds are available on the [releases page](https://github.com/baadc0de/UnrealCitizen/releases).
+
 SC Viewer runs on an independently maintained fork of Unreal Engine. It is not an official Epic Games release.
 
 1. Open the [latest release](https://github.com/baadc0de/UnrealCitizen/releases/latest) and download

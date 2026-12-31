@@ -9,6 +9,15 @@ function Invoke-Checked([scriptblock]$Call) {
     if ($global:LASTEXITCODE -ne 0) { throw "exit $global:LASTEXITCODE`: $("$Call".Trim())" }
 }
 
+function Invoke-PlanetGate {
+    $pieces = Join-Path $root 'out\planet\pieces'
+    if (-not (Test-Path -LiteralPath (Join-Path $pieces 'sheets.json'))) {
+        Invoke-Checked { & cargo run --locked --release -p uc-planet --example pieces -- $pieces }
+    }
+    $env:UC_PLANET_PIECES = $pieces
+    Invoke-Checked { & scripts/test.ps1 -Profile archive -Package uc-planet -Test pin -Pass '--run-ignored only' }
+}
+
 function Build-Target([string]$Target, [string]$Project) {
     $of = @(if ($Project) { "-Project=$root\$Project" })
     Invoke-Checked { & "$engine\Engine\Build\BatchFiles\Build.bat" $Target Win64 Development @of -WaitMutex }
@@ -104,6 +113,234 @@ function Invoke-RuntimeMeshTests {
     }
     & "$root\scripts\ue_tests.ps1" -Project viewer -NoRebuild -Filter SCBridge.RuntimeMesh -RequireWitness -Engine $engine `
         -GameClient "$stage\Windows\SCViewer\Binaries\Win64\SCViewer.exe"
+}
+
+function Get-ViewerZip([string]$Out, [string]$Day) { Join-Path $Out "SCViewer-nightly-$Day-win64.zip" }
+
+function Invoke-ViewerPackage {
+    try {
+        & "$root\viewer\scripts\package_viewer.ps1" -Release -Version "nightly-$day" -Out "$out\viewer-archive" -ReleaseDir $out -PrebuiltFfi:$prebuiltViewerFfi
+    } finally {
+        try { Remove-Folder "$out\viewer-archive" } finally { Remove-Folder "$out\stage" }
+    }
+}
+
+function Measure-ViewerPicture([string]$Path) {
+    Add-Type -AssemblyName System.Drawing
+    $image = [Drawing.Bitmap]::new($Path)
+    try {
+        # Sample a 32 by 24 grid. Ignore isolated highlights, black edges and compression noise.
+        $light = @(for ($y = 0; $y -lt 24; $y++) {
+            for ($x = 0; $x -lt 32; $x++) {
+                $pixel = $image.GetPixel([Math]::Floor(($x + 0.5) * $image.Width / 32), [Math]::Floor(($y + 0.5) * $image.Height / 24))
+                (0.2126 * $pixel.R + 0.7152 * $pixel.G + 0.0722 * $pixel.B)
+            }
+        })
+        [Array]::Sort($light)
+        $low = $light[38]
+        $high = $light[729]
+        [pscustomobject]@{
+            Good = $image.Width -ge 640 -and $image.Height -ge 360 -and $high -ge 24 -and ($high - $low) -ge 16
+            Size = "$($image.Width)x$($image.Height)"
+            P05 = [math]::Round($low, 1)
+            P95 = [math]::Round($high, 1)
+        }
+    } finally { $image.Dispose() }
+}
+
+function Assert-ViewerLog([string]$Text) {
+    if ($Text -match '(?im)fatal error|critical error|assertion failed|could not (?:find|load) (?:the )?module|(?:module|plugin)[^\r\n]*(?:not found|failed to load|could not be (?:found|loaded))|missing modules?') {
+        throw 'Fatal error or missing module in viewer log'
+    }
+    if ($Text -notmatch 'VEHICLE_SPAWN idx=0 entity=DRAK_Cutlass_Black ok=1\b' -or
+        $Text -notmatch 'AUTOMATION_DONE all_succeeded=1' -or $Text -notmatch 'SCRIPT_DONE ') {
+        throw 'Shipping load or screenshot route did not finish'
+    }
+    $ship = [regex]::Match($Text, 'VIEWER_LOAD result=ESCLoadPhase::Succeeded entity=DRAK_Cutlass_Black reused=0 [^\r\n]*export_cache_hit=0 tar_bytes=[1-9]\d*\b[^\r\n]*').Value
+    if (-not $ship -or $Text -notmatch 'ENVIRONMENT_IMPORT [^\r\n]*\bmeshes=[1-9]' -or $Text -match 'ENVIRONMENT failed:') {
+        throw 'Cold ship or default hangar import not witnessed'
+    }
+    foreach ($counter in 'assets', 'instances', 'live_static_meshes', 'live_mids') {
+        if ($ship -notmatch "\b$counter=[1-9]\d*\b") { throw "Ship load has no positive $counter count" }
+    }
+    if ($Text -match 'Missing master material') { throw 'Missing master material in viewer log' }
+    if ($Text -notmatch '(?m)^[^\r\n]*: RUNTIME_NANITE ' -or $Text -match '\bRUNTIME_NANITE_FALLBACK\b') {
+        throw 'Runtime Nanite build missing or fell back'
+    }
+}
+
+function Invoke-ViewerCheck {
+    $unpacked = "$out\viewer-unpacked"
+    $null = New-Item -ItemType Directory -Path $unpacked
+    $install = "$unpacked\SCViewer"
+    $verify = "$install\verify"
+    $log = "$verify\viewer-shipping.log"
+    $picture = "$verify\viewer-check.png"
+    $launcher = $null
+    try {
+        $zip = Get-ViewerZip $out $day
+        Invoke-Checked { & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $unpacked }
+        $null = New-Item -ItemType Directory -Path $verify
+        [IO.File]::WriteAllText("$verify\route.txt", "4 shot viewer-check 1`n")
+        # A fresh user dir gets the archive hangar. -SCDefaults would select the procedural hangar.
+        $argv = @('-unattended', '-nosplash', '-muteaudio', '-nohdr', '-RenderOffScreen', '-windowed', '-ForceRes', '-ResX=1280', '-ResY=720',
+            "-userdir=$verify\user", "-SCCacheDir=$verify\cache", "-abslog=$log", '-SCLoad=DRAK_Cutlass_Black',
+            '-SCCamera=orbit', "-SCScript=$verify\route.txt", "-SCShotDir=$verify", '-SCQuitAfterLoad', '-SCHold=15')
+        $startup = [Diagnostics.ProcessStartInfo]::new("$install\SCViewer.exe", (($argv | ForEach-Object { Format-EditorArg $_ }) -join ' '))
+        $startup.WorkingDirectory = $install
+        $startup.UseShellExecute = $false
+        $startup.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+        $startup.EnvironmentVariables.Remove('SC_DATA_P4K')
+        $launcher = [Diagnostics.Process]::Start($startup)
+        $needed = 'scbridge.dll', 'embree4.dll', 'tbb12.dll', 'tbbmalloc.dll'
+        $loaded = @{}
+        $shipping = $null
+        $deadline = (Get-Date).AddMinutes(20)
+        while (-not $launcher.WaitForExit(500)) {
+            if ((Get-Date) -ge $deadline) { throw 'Shipping viewer timed out after 20 minutes' }
+            if ($loaded.Count -eq $needed.Count) { continue }
+            if (-not $shipping) {
+                $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($launcher.Id)" |
+                    Where-Object { $_.ExecutablePath -like "$install\SCViewer\Binaries\Win64\SCViewer*.exe" } | Select-Object -First 1
+                if ($child) { $shipping = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue }
+            }
+            if ($shipping -and -not $shipping.HasExited) {
+                $shipping.Refresh() # The mesh builder can load dependencies after the first sample.
+                foreach ($dll in $shipping.Modules) {
+                    if ($dll.ModuleName -notin $needed) { continue }
+                    if (-not $dll.FileName.StartsWith("$install\", [StringComparison]::OrdinalIgnoreCase)) { throw "Loaded outside the unpacked viewer: $($dll.FileName)" }
+                    $loaded[$dll.ModuleName] = $dll.FileName
+                }
+            }
+        }
+        if ($launcher.ExitCode -ne 0) { throw "Shipping viewer exit $($launcher.ExitCode)" }
+        $missing = @($needed | Where-Object { -not $loaded.ContainsKey($_) })
+        if ($missing) { throw "Packaged DLLs not witnessed: $($missing -join ', ')" }
+        $loaded.Values | Sort-Object | ForEach-Object { "Loaded $_" }
+        Assert-ViewerLog ([IO.File]::ReadAllText($log))
+        $measured = Measure-ViewerPicture $picture
+        "VIEWER_PICTURE $($measured.Size) luma_p05=$($measured.P05) luma_p95=$($measured.P95)"
+        if (-not $measured.Good) { throw 'Shipping screenshot is too small, dark or uniform' }
+    } finally {
+        try {
+            if ($launcher -and -not $launcher.HasExited) {
+                $null = & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $launcher.Id
+                $null = $launcher.WaitForExit(5000)
+            }
+            foreach ($file in $log, $picture) {
+                if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination $out }
+            }
+        } finally { Remove-Folder $unpacked }
+    }
+}
+
+function Get-ViewerReleaseBlock([string[]]$Passed) {
+    $required = 'engine', 'engine-last', 'viewer-editor', 'gpu-window', 'gpu-editor', 'gpu-route', 'runtime-mesh', 'viewer-package', 'viewer-check', 'rust', 'ue-viewer'
+    $missing = @($required | Where-Object { $_ -notin $Passed })
+    if ($missing) { "requires passing gates $($missing -join ', ')" }
+}
+
+function Get-ViewerChangeTitles([string]$Root, [string]$Commit, [string]$Previous) {
+    $ErrorActionPreference = 'Continue'
+    $paths = 'viewer/', 'plugins/', 'vendor/', 'Cargo.toml', 'Cargo.lock', 'scripts/engine_pin.json',
+        'crates/scbridge-ffi/', 'crates/scviewer-core/', 'crates/uc-pack/', 'crates/uc-rules/', 'crates/uc-world-walk/', 'crates/uc-core/', 'crates/uc-protocol/'
+    $ref = if ($Previous) { "refs/tags/$Previous" } else { 'refs/tags/viewer-v0.1.1' }
+    & git -C $Root merge-base --is-ancestor $ref $Commit 2>$null
+    if ($LASTEXITCODE -eq 0) { $range = "$ref..$Commit"; $limit = 40 }
+    elseif ($Previous) { throw "previous release tag $Previous is missing or is outside the tested history" }
+    else { $range = $Commit; $limit = 20 }
+    $encoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [Text.Encoding]::UTF8
+        & git -C $Root -c i18n.logOutputEncoding=UTF-8 log "-$limit" --format=%s $range -- @paths
+        if ($LASTEXITCODE -ne 0) { throw 'git could not read viewer changes' }
+    } finally { [Console]::OutputEncoding = $encoding }
+}
+
+function New-ViewerReleaseNotes([string]$Notice, [string]$Day, [string[]]$Titles, [string]$Commit, [string]$Hash) {
+    $homePage = 'https://github.com/baadc0de/UnrealCitizen'
+    $lines = @($Notice, '',
+        "This automatic build for $Day was tested by loading one ship and received less testing than the [stable release]($homePage/releases/latest).", '',
+        "Unzip the Windows download and run SCViewer.exe. See the [user guide]($homePage/blob/main/docs/viewer/USER_GUIDE.md) for setup.", '',
+        '## Viewer changes', '') + @($Titles | Select-Object -First 40 | ForEach-Object { "- $_" }) +
+        @('', "Commit: ``$Commit``", "ZIP SHA-256: ``$Hash``", '')
+    $lines -join "`n"
+}
+
+function Invoke-ViewerRelease([string[]]$Passed, [string]$Day, [string]$Commit, [string]$Root, [string]$Out, [string]$Zip,
+                              [Parameter(Mandatory)]$Gh, [string]$Repo = 'baadc0de/UnrealCitizen') {
+    $result = [pscustomobject]@{ Line = ''; Failed = $false }
+    $blocked = Get-ViewerReleaseBlock $Passed
+    if ($blocked) { $result.Line = "Viewer release: none, $blocked"; return $result }
+    $tag = "nightly-$Day"
+    $title = "SC Viewer nightly $Day"
+    $api = "repos/$Repo"
+    function Invoke-ReleaseGh([string[]]$Argv) {
+        $ErrorActionPreference = 'Continue'
+        $global:LASTEXITCODE = 9009
+        $said = @(& $Gh @Argv 2>&1 | ForEach-Object { "$_" })
+        if ($LASTEXITCODE -ne 0) {
+            [IO.File]::AppendAllLines("$Out\viewer-release.log", [string[]]$said)
+            $operation = if ($Argv[0] -eq 'release') { $Argv[0..1] -join ' ' } else { 'api' }
+            $detail = $said | Where-Object { $_.Trim() } | Select-Object -First 1
+            if ($detail) { $detail = ", $($detail.Substring(0, [Math]::Min(180, $detail.Length)))" }
+            throw "gh $operation failed (exit $LASTEXITCODE$detail, see viewer-release.log)"
+        }
+        $said
+    }
+    function Get-NightlyReleaseRows {
+        $rows = @(Invoke-ReleaseGh @('api', '--paginate', "$api/releases?per_page=100", '--jq',
+            '.[] | [.id,.tag_name,.draft,.target_commitish] | @tsv'))
+        foreach ($row in $rows) {
+            $id, $name, $draft, $target = $row -split "`t", 4
+            if ($id -match '^\d+$' -and $name -match '^nightly-\d{4}-\d{2}-\d{2}$') {
+                [pscustomobject]@{ Id = $id; Tag = $name; Draft = $draft -eq 'true'; Target = $target }
+            }
+        }
+    }
+    function Get-TodayTag {
+        Invoke-ReleaseGh @('api', "$api/git/matching-refs/tags/$tag", '--jq', '.[] | [.ref,.object.sha] | @tsv') |
+            Where-Object { $_ -like "refs/tags/$tag`t*" }
+    }
+    try {
+        if ($Commit -notmatch '^[0-9a-f]{40}$' -or $Day -notmatch '^\d{4}-\d{2}-\d{2}$') { throw 'expected a full commit and a release date' }
+        $releases = @(Get-NightlyReleaseRows)
+        if ((Get-TodayTag) -or ($releases | Where-Object Tag -eq $tag)) {
+            $result.Line = "Viewer release: none, tag or release $tag already exists"
+            return $result
+        }
+        $previous = $releases | Where-Object { -not $_.Draft } | Sort-Object Tag -Descending | Select-Object -First 1
+        $titles = @(Get-ViewerChangeTitles $Root $Commit $previous.Tag)
+        if (-not $titles) { $result.Line = 'Viewer release: none, no viewer changes'; return $result }
+        $notice = ([IO.File]::ReadAllText("$Root\viewer\release\RELEASE_NOTES.md") -split '\r?\n\s*\r?\n', 2)[0]
+        $hash = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256 -ErrorAction Stop).Hash
+        $notes = "$Out\viewer-release-notes.md"
+        [IO.File]::WriteAllText($notes, (New-ViewerReleaseNotes $notice $Day $titles $Commit $hash))
+        try {
+            $url = Invoke-ReleaseGh @('release', 'create', $tag, $Zip, '--repo', $Repo, '--target', $Commit, '--prerelease',
+                '--latest=false', '--title', $title, '--notes-file', $notes) | Where-Object { $_ -match '^https://\S+$' } | Select-Object -Last 1
+            if (-not $url) { throw 'gh release create returned no release URL' }
+        } catch {
+            $failure = $_.Exception.Message
+            # gh normally deletes its draft on upload/publish errors. Check for remnants after an ambiguous failure.
+            try {
+                $today = Get-NightlyReleaseRows | Where-Object Tag -eq $tag | Select-Object -First 1
+                if ($today.Draft -and $today.Target -eq $Commit) {
+                    $null = Invoke-ReleaseGh @('api', '--method', 'DELETE', "$api/releases/$($today.Id)")
+                }
+                if ((-not $today -or ($today.Draft -and $today.Target -eq $Commit)) -and
+                    (Get-TodayTag) -eq "refs/tags/$tag`t$Commit") {
+                    $null = Invoke-ReleaseGh @('api', '--method', 'DELETE', "$api/git/refs/tags/$tag")
+                }
+            } catch { $failure += ". Cleanup failed: $($_.Exception.Message)" }
+            throw $failure
+        }
+        $result.Line = "Viewer release: $url"
+    } catch {
+        $result.Failed = $true
+        $result.Line = "Viewer release: none, $($_.Exception.Message -replace '\s+', ' ')"
+    }
+    return $result
 }
 
 # The clearance scenario's ships do not spawn at rest on their gear (docs/work-packages/WP-F7, open). This passes when the contact gate refuses for that: its one test has these

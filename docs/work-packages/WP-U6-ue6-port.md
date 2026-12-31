@@ -380,7 +380,7 @@ about deprecations and changed defaults); merge into the candidate; bring the en
 head is broken, an older commit of it will do. When a merge is too large to understand, it goes in slices.
 
 With the new pin committed on the pull request's branch, one command makes the builds and runs the tests in that checkout, and compares the engine with the pin before
-and after: `scripts/nightly.ps1 -Here -Only engine,build,game-editor,engine-tests,viewer-editor,prep-golem_showcase,prep-c2_hangar,ue,engine-last`. The two preps are
+and after: `scripts/nightly.ps1 -Here -Only engine,build,game-editor,engine-tests,viewer-editor,prep-golem_showcase,prep-c2_hangar,ue-viewer,game-editor-last,ue-game,engine-last`. The two preps are
 there because `ue_tests.ps1 -Full` leaves out what it would check on them while they are not prepared, and fails a test on a record of an older stamp format; levels that are current are kept. The first sync
 (2026-12-26, four small commits) took 28 minutes to the pull request; an engine that has to be built from nothing takes about 50 more.
 

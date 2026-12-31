@@ -1,12 +1,13 @@
 //! A camera in the air or on the ground: rays marched over the round planet, cast shadows, sky light, haze.
 //! The posts it reads are half a pixel apart at the distance of the ground it looks at.
 use std::f64::consts::PI;
+use uc_planet::{Planet, paint as surface_paint};
 
 use crate::{
     field::{Field, Reader},
     maths::{
-        CELL, RADIUS, SEA, V3, add, compass, cross, dot, heading, length, parallel, scale, sub,
-        times, unit, walk,
+        CELL, RADIUS, SEA, V3, add, compass, cross, dot, heading, length, mix, nearest, parallel,
+        scale, sub, times, unit, walk,
     },
     paint::{display, land, linear, water},
     sky::Sky,
@@ -56,6 +57,15 @@ impl Camera {
             pixel: 2.0 * half / size[0] as f64,
             sun: add(scale(to_sun, high.cos()), scale(over, high.sin())),
         }
+    }
+
+    pub fn warm_light(mut self, over: V3, sun_heading: f64) -> Self {
+        let high = 17f64.to_radians();
+        self.sun = add(
+            scale(heading(over, sun_heading), high.cos()),
+            scale(over, high.sin()),
+        );
+        self
     }
 
     fn ray(&self, px: f64, py: f64) -> V3 {
@@ -152,7 +162,14 @@ impl Camera {
         sum / AROUND as f64
     }
 
-    fn colour(&self, reader: &mut Reader, sky: &Sky, skylight: V3, d: V3) -> V3 {
+    fn colour(
+        &self,
+        reader: &mut Reader,
+        sky: &Sky,
+        skylight: V3,
+        d: V3,
+        paint: Option<(&Planet, &surface_paint::Painter)>,
+    ) -> V3 {
         let Some(t) = self.hit(reader, d) else {
             return sky.sky(self.position, d, 24);
         };
@@ -166,8 +183,14 @@ impl Camera {
             let mirrored = unit(add(d, scale(up, 2.0 * cos)));
             let share = 0.02 + 0.98 * (1.0 - cos.clamp(0.0, 1.0)).powi(5);
             let lit = self.sunlit(reader, up, surface.top, t) * dot(up, self.sun).max(0.0);
+            let depth = surface.top - surface.ground;
+            let colour = if paint.is_some() {
+                surface_paint::water(depth)
+            } else {
+                water(depth)
+            };
             let body = times(
-                linear(water(surface.top - surface.ground)),
+                linear(colour),
                 scale(add(scale(sun, lit), skylight), 0.5 / PI),
             );
             add(
@@ -186,7 +209,16 @@ impl Camera {
             };
             let open = self.open_sky(reader, up, surface.top, t);
             let bounced = 0.12 * (1.0 - open) + 0.04;
-            let albedo = linear(land(surface.ground, se.hypot(sn)));
+            let colour = paint.map_or_else(
+                || land(surface.ground, se.hypot(sn)),
+                |(planet, painter)| {
+                    let texel = planet
+                        .paint_post(nearest(up, crate::K), painter)
+                        .expect("paint hit on the planet");
+                    painter.preview_colour(texel, p.map(|x| (1024.0 * x).round() as i64), spacing)
+                },
+            );
+            let albedo = linear(colour);
             // The sky's light comes a little more from the side away from the sun: it shows the forms in shadow.
             let away = unit(sub(scale(up, 1.0 + dot(up, self.sun)), self.sun));
             let fill = open * (0.55 + 0.55 * dot(normal, away));
@@ -194,10 +226,32 @@ impl Camera {
             scale(times(albedo, falls), 1.0 / PI)
         };
         let (haze, clear) = sky.air(self.position, d, t, 12);
-        add(times(light, clear), haze)
+        let colour = add(times(light, clear), haze);
+        if paint.is_some() {
+            // Blue valley haze is strongest close to the ground and accumulates with distance.
+            let low = 0.32 + 0.68 * (-surface.top.max(0.0) / 2300.0).exp();
+            let fog = 1.0 - (-t * low / 30_000.0).exp();
+            mix(colour, [0.055, 0.084, 0.127], 0.82 * fog)
+        } else {
+            colour
+        }
     }
 
     pub fn picture(&self, field: &Field, threads: usize) -> Vec<V3> {
+        self.draw(field, threads, None)
+    }
+
+    pub fn painted_picture(&self, field: &Field, planet: &Planet, threads: usize) -> Vec<V3> {
+        let painter = surface_paint::Painter::new(self.sun[2].asin());
+        self.draw(field, threads, Some((planet, &painter)))
+    }
+
+    fn draw(
+        &self,
+        field: &Field,
+        threads: usize,
+        paint: Option<(&Planet, &surface_paint::Painter)>,
+    ) -> Vec<V3> {
         let sky = Sky::new(self.sun);
         let over = unit(self.position);
         let ground = scale(over, RADIUS + SEA + 500.0);
@@ -217,17 +271,19 @@ impl Camera {
                 for y in y0..(y0 + BLOCK).min(h) {
                     for x in x0..(x0 + BLOCK).min(w) {
                         let mut sum = [0.0; 3];
-                        for (dx, dy) in [
+                        let samples = [
                             (0.375, 0.125),
                             (0.875, 0.375),
                             (0.125, 0.625),
                             (0.625, 0.875),
-                        ] {
+                        ];
+                        let count = if paint.is_some() { 2 } else { 4 };
+                        for &(dx, dy) in &samples[..count] {
                             let d = self.ray(x as f64 + dx, y as f64 + dy);
-                            let light = self.colour(reader, &sky, skylight, d);
+                            let light = self.colour(reader, &sky, skylight, d, paint);
                             sum = add(sum, times(light, white).map(film));
                         }
-                        pixels.push((y * w + x, display(scale(sum, 0.25))));
+                        pixels.push((y * w + x, display(scale(sum, 1.0 / count as f64))));
                     }
                 }
                 pixels

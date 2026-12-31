@@ -175,6 +175,9 @@ public:
      *  and the read is repeated. UC_BUSY is retried BusyRetries times (yielding), then returned. */
     uint32 Read(const UcCursor& Since, FUCSimPublication& Out, int32 BusyRetries = 2);
     uint32 Status(UcStatus& Out, int32 BusyRetries = 64);
+    /** uc_status retried for at most Seconds (the scheduler holds the session for one tick's step or the sender's copy):
+     *  a metrics window's dropped-send read at either edge. UC_BUSY after that: the window's count is not measured. */
+    uint32 StatusFor(UcStatus& Out, double Seconds);
     /** The scheduler's timeline (uc_schedule): the first admissible tick, its deadline and the tick-to-time origin. */
     uint32 Schedule(UcSchedule& Out, int32 BusyRetries = 64);
     uint32 Diagnostics(UcSendSample& Out);

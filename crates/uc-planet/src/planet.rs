@@ -1,12 +1,23 @@
 //! Body dimensions, post evaluation and the cross-platform witness.
 use std::sync::Arc;
 
-use crate::{Node, PatchFrame, Pieces, PostAddr, r#gen::v1::Ground, hash::mix, lattice};
+use crate::{Node, PatchFrame, Pieces, PostAddr, climate, r#gen::v1::Ground, hash::mix, lattice};
+
+#[path = "paint.rs"]
+pub mod paint;
+#[path = "tile.rs"]
+mod tile;
+pub use tile::{SurfaceFields, TILE_SIDE, Tile};
 
 pub(crate) const CORPUS_RADIUS_M: u32 = 10_000;
 pub(crate) const CORPUS_SEED: u64 = 0x7C3A_91E5_0000_0001;
 const FULL_RELIEF_Q16: u32 = 1 << 16;
 const REFERENCE_DETAIL: u8 = 21;
+const CHUNK_SHIFT: u8 = 4;
+const CHUNK_SIDE: usize = 1 << CHUNK_SHIFT;
+const PATCH_LEVEL: u8 = 9;
+/// Maximum magnitude of a patch-local coordinate in millimetres.
+const FRAME_LIMIT_MM: f64 = (1 << 23) as f64;
 /// Millimetres omitted at each nominal detail, indexed from finest to coarsest.
 /// The margins allow for local differences in the fitted relief and river beds.
 const LEFT_OUT_MM: [i64; 12] = [
@@ -26,6 +37,19 @@ pub struct Body {
 pub struct Post {
     /// Height above the reference sphere, in millimetres.
     pub height_mm: i32,
+}
+
+/// Climate and river information at body-map resolution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClimateSample {
+    /// Map height above the reference sphere, in millimetres.
+    pub height_mm: i32,
+    /// Rain in sixteenths of a millimetre per day.
+    pub rain: u8,
+    /// Temperature in centidegrees Celsius.
+    pub temperature: i16,
+    /// Zero off river cells, otherwise the river's flow class.
+    pub river: u8,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -71,24 +95,126 @@ impl Planet {
         self.k
     }
 
+    /// Digest of the height, strength and river texels, their ghosts, and the rain grid.
+    pub fn map_digest(&self) -> [u8; 32] {
+        self.ground.map_digest()
+    }
+
+    /// Strength of the map texel at the shifted post position, in Q6.
+    pub fn map_amplitude(&self, a: PostAddr) -> u8 {
+        assert_eq!(a.parts().0, self.body.id);
+        self.ground.map_amplitude(a.place(self.body.radius_m))
+    }
+
+    /// Mean rain in sixteenths of a millimetre per day at a body-frame place.
+    pub fn rain(&self, place: [i64; 3]) -> u8 {
+        self.ground.climate_texel(place).1
+    }
+
+    /// Temperature in centidegrees Celsius at a body-frame place.
+    pub fn temperature(&self, place: [i64; 3]) -> i16 {
+        self.climate_sample(place).temperature
+    }
+
+    /// Sample the body maps at a position in units of 2^-10 metres.
+    pub fn climate_sample(&self, place: [i64; 3]) -> ClimateSample {
+        let (h, rain, river) = self.ground.climate_texel(place);
+        let height_mm = self.scale_height(h.into());
+        let temperature = climate::temperature(
+            climate::latitude(place),
+            i64::from(height_mm) - i64::from(self.body.sea_mm),
+        );
+        ClimateSample {
+            height_mm,
+            rain,
+            temperature,
+            river,
+        }
+    }
+
     /// Shift the post's sphere position and evaluate on the face that contains it.
     pub fn post(&self, a: PostAddr, detail: u8) -> Post {
         let (body, face, level, i, j) = a.parts();
         assert!(body == self.body.id && face < 6 && level <= self.k && detail <= self.k);
         assert!(i <= 1 << level && j <= 1 << level);
-        // Piece and map levels are relative to the texel grid. On the reference
-        // body the finest grid has level 21.
-        let h = self.ground.post(
-            a.place(self.body.radius_m),
-            detail + REFERENCE_DETAIL - self.k,
-        );
-        let height_mm = if self.body.relief_q16 == FULL_RELIEF_Q16 && self.body.sea_mm == 0 {
+        Post {
+            height_mm: self.height(a.place(self.body.radius_m), detail),
+        }
+    }
+
+    fn height(&self, place: [i64; 3], detail: u8) -> i32 {
+        // Piece and map levels are relative to the texel grid.
+        let h = self.ground.post(place, detail + REFERENCE_DETAIL - self.k);
+        self.scale_height(h)
+    }
+
+    fn scale_height(&self, h: i64) -> i32 {
+        if self.body.relief_q16 == FULL_RELIEF_Q16 && self.body.sea_mm == 0 {
             h as i32
         } else {
             (i64::from(self.body.sea_mm) + ((h * i64::from(self.body.relief_q16)) >> 16))
                 .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+        }
+    }
+
+    /// Sample a 16 by 16 cell patch in the supplied frame.
+    pub fn chunk(&self, frame: PatchFrame, node: Node) -> Option<Chunk> {
+        self.chunk_with_limit(frame, node, FRAME_LIMIT_MM)
+    }
+
+    fn chunk_with_limit(&self, frame: PatchFrame, node: Node, limit: f64) -> Option<Chunk> {
+        let (body, face, level, ci, cj) = node.parts();
+        let frame_body = ((frame.0 >> 23) & 255) as u8;
+        let frame_face = (frame.0 >> 20) & 7;
+        if body != self.body.id
+            || frame_body != body
+            || frame.0 >> 31 == 0
+            || frame_face >= 6
+            || face >= 6
+            || level != self.k - CHUNK_SHIFT
+            || ci >= 1 << level
+            || cj >= 1 << level
+        {
+            return None;
+        }
+        let [x, y, z, origin] = frame.axes(self.body.radius_m);
+        let lines = |cell| {
+            let first = i64::from(cell) << CHUNK_SHIFT;
+            std::array::from_fn::<_, { CHUNK_SIDE + 1 }, _>(|a| {
+                lattice::coord(first + a as i64, 1 << self.k)
+            })
         };
-        Post { height_mm }
+        let (u, v) = (lines(ci), lines(cj));
+        let mut points = [[[0; 3]; CHUNK_SIDE + 1]; CHUNK_SIDE + 1];
+        let mut height = (i32::MAX, i32::MIN);
+        for (row, t) in points.iter_mut().zip(v) {
+            for (p, s) in row.iter_mut().zip(u) {
+                let d = lattice::direction_uv(face, s, t);
+                let radius = i64::from(self.body.radius_m) * 1000
+                    + i64::from(self.height(lattice::place(d, self.body.radius_m), self.k));
+                let offset = std::array::from_fn(|axis| d[axis] * radius as f64 - origin[axis]);
+                let local = [x, y, z].map(|axis| libm::round(lattice::dot(offset, axis)));
+                if local.iter().any(|value| value.abs() > limit) {
+                    return None;
+                }
+                *p = local.map(|value| value as i32);
+                height = (height.0.min(p[2]), height.1.max(p[2]));
+            }
+        }
+        let mut triangles = Vec::with_capacity(CHUNK_SIDE * CHUNK_SIDE * 2);
+        for j in 0..CHUNK_SIDE {
+            for i in 0..CHUNK_SIDE {
+                let (a, b) = (points[j][i], points[j][i + 1]);
+                let (c, d) = (points[j + 1][i + 1], points[j + 1][i]);
+                triangles.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+        Some(Chunk {
+            frame,
+            node,
+            triangles,
+            z: height,
+        })
     }
 
     pub fn left_out_mm(&self, detail: u8) -> i32 {
@@ -98,6 +224,27 @@ impl Planet {
             .copied()
             .unwrap_or(MAP_ONLY_LEFT_OUT_MM);
         ((unscaled * i64::from(self.body.relief_q16) + 65_535) >> 16) as i32
+    }
+
+    /// Enclose the heights at all details throughout the cell.
+    pub fn bound(&self, node: Node) -> (i32, i32) {
+        let (body, face, level, i, j) = node.parts();
+        assert!(body == self.body.id && face < 6 && level <= self.k);
+        assert!(i < 1 << level && j < 1 << level);
+        let (lo, hi) = self.ground.bound(node, self.body.radius_m);
+        let scale = |h: i64| {
+            if self.body.relief_q16 == FULL_RELIEF_Q16 && self.body.sea_mm == 0 {
+                h.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+            } else {
+                self.scale_height(h)
+            }
+        };
+        (scale(lo), scale(hi))
+    }
+
+    /// The small corpus body with its two embedded pieces, for integration tests.
+    pub fn test_body() -> Self {
+        Self::corpus(CORPUS_SEED)
     }
 
     fn corpus(seed: u64) -> Self {
@@ -114,19 +261,22 @@ impl Planet {
         )
     }
 
-    fn posts_hash(&self) -> blake3::Hash {
+    fn probe_header(&self, label: u8) -> blake3::Hasher {
         let mut hash = blake3::Hasher::new_derive_key("UnrealCitizen planet probe v1");
         let body = self.body;
         hash.update(&self.seed.to_le_bytes());
-        // The post-only witness uses its original fixture label.
-        hash.update(&[1]);
+        hash.update(&[label]);
         hash.update(&body.radius_m.to_le_bytes());
         hash.update(&body.sea_mm.to_le_bytes());
         hash.update(&body.relief_q16.to_le_bytes());
         hash.update(&[self.k]);
+        hash
+    }
+
+    fn hash_posts(&self, hash: &mut blake3::Hasher) {
         let n = 1 << self.k;
         let mut post = |face, i, j| {
-            let a = PostAddr::new(body.id, face, self.k, i, j);
+            let a = PostAddr::new(self.body.id, face, self.k, i, j);
             for detail in [self.k, self.k - 6] {
                 hash.update(&self.post(a, detail).height_mm.to_le_bytes());
             }
@@ -150,7 +300,35 @@ impl Planet {
                 post(face, i, j);
             }
         }
-        hash.finalize()
+    }
+
+    /// Hash the body, witness posts and chunks in their specified order.
+    pub fn probe_hash(&self) -> [u8; 32] {
+        let mut hash = self.probe_header(self.body.id);
+        self.hash_posts(&mut hash);
+        let level = self.k - CHUNK_SHIFT;
+        let side = 1 << level;
+        for face in 0..6 {
+            for q in 0..4 {
+                let z = mix(((1 << 41) | (u64::from(face) << 32) | q) + 1);
+                let (i, j) = indexes(z, side);
+                let node = Node::new(self.body.id, face, level, i, j);
+                let frame = PatchFrame::new(
+                    self.body.id,
+                    face,
+                    1,
+                    i >> (level - PATCH_LEVEL),
+                    j >> (level - PATCH_LEVEL),
+                );
+                let chunk = self
+                    .chunk_with_limit(frame, node, f64::INFINITY)
+                    .expect("probe addresses use their own body and patch");
+                for value in chunk.triangles.into_iter().flatten().flatten() {
+                    hash.update(&value.to_le_bytes());
+                }
+            }
+        }
+        *hash.finalize().as_bytes()
     }
 }
 
@@ -177,10 +355,13 @@ mod pin {
             8,
         )
         .unwrap();
-        let posts = planet.posts_hash();
+        // The post-only fixture uses its original label.
+        let mut hash = planet.probe_header(1);
+        planet.hash_posts(&mut hash);
+        let posts = hash.finalize();
         assert_eq!(
             posts.to_hex().as_str(),
-            "503afdea187cbd6a476314e6edd6e51f861aca008141089781136d2765be23dd"
+            "88f4793d4cbcb8773694872b4bae60dfd1b1f14b2a8e599d44b443af485e3e25"
         );
     }
 }
@@ -229,9 +410,9 @@ fn lattice_hash() -> blake3::Hash {
 pub fn witness() -> String {
     let planet = Planet::corpus(CORPUS_SEED);
     format!(
-        "planet lattice={} posts={}",
+        "planet lattice={} probe={}",
         lattice_hash(),
-        planet.posts_hash()
+        blake3::Hash::from_bytes(planet.probe_hash())
     )
 }
 

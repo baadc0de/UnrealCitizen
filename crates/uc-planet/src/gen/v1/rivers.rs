@@ -36,6 +36,8 @@ const FLOOR_CURVATURE_MM: i64 = 25_000;
 const BENDS_FROM_HALF_WIDTH_MM: i64 = 14_000;
 /// Rounds the foot of the valley floor over this many millimetres.
 const SOLE_MM: i64 = 12_000;
+/// Greatest depth of the river's own bed, in millimetres.
+pub(super) const MAX_CUT_MM: i64 = 4_000;
 /// Allowance for ground over the bed, in eighths of the relief cap.
 const STAND_CAP_EIGHTHS: i64 = 12;
 /// Height allowance per unit of distance beside the bed, in sixty-fourths.
@@ -85,6 +87,7 @@ pub struct Beds {
     pub base: i64,
     /// The river's own bed lies this much lower.
     pub cut: i64,
+    pub(super) distance_mm: Option<u32>,
     wind: Option<[i64; 2]>,
 }
 
@@ -94,6 +97,7 @@ impl Beds {
             lines: ArrayVec::new(),
             base,
             cut: 0,
+            distance_mm: None,
             wind: None,
         }
     }
@@ -178,7 +182,7 @@ impl Laws {
         for c in 0..256 {
             let r = root(c);
             l.half[c] = ((r * 700) >> 16).min(150_000) as i32;
-            l.deep[c] = (250 + ((r * 25) >> 16)).min(4_000) as i32;
+            l.deep[c] = (250 + ((r * 25) >> 16)).min(MAX_CUT_MM) as i32;
             // r2 / 200 m beside a brook, r2 / 500 m beside the greatest rivers.
             // r2 / 320 m from 24 texels, / 700 m from 400, / 1,500 m at most: ground across a floor stood close to the river as a breached dam.
             let width = (200_000 + ((r * FLOOR_CURVATURE_MM) >> 16)).min(1_500_000);
@@ -337,7 +341,7 @@ impl Ground {
 
     /// The rivers near a post. `rows` are the texels around it; `wide` (Q16) makes the valleys' floors wider and narrower.
     #[inline]
-    pub(super) fn rivers(
+    pub(super) fn rivers<const FIELDS: bool>(
         &self,
         at: &Spot,
         q: [i64; 3],
@@ -346,7 +350,7 @@ impl Ground {
         wide: i64,
     ) -> Beds {
         let mut found = Beds::none(base);
-        self.lines_near(at, q, rows, base, wide, &mut found);
+        self.lines_near::<FIELDS>(at, q, rows, base, wide, &mut found);
         // Within a texel of the face's edge the rivers of the face beyond count too.
         let last = self.texels as i64 - 1;
         if at.ti == 0 || at.tj == 0 || at.ti == last || at.tj == last {
@@ -358,7 +362,14 @@ impl Ground {
             ] {
                 if near {
                     let there = self.on_face(q, self.hops[at.f][side].face as usize);
-                    self.lines_near(&there, q, &self.rows(&there), base, wide, &mut found);
+                    self.lines_near::<FIELDS>(
+                        &there,
+                        q,
+                        &self.rows(&there),
+                        base,
+                        wide,
+                        &mut found,
+                    );
                 }
             }
         }
@@ -401,7 +412,7 @@ impl Ground {
     }
 
     #[inline]
-    fn lines_near(
+    fn lines_near<const FIELDS: bool>(
         &self,
         at: &Spot,
         q: [i64; 3],
@@ -520,6 +531,10 @@ impl Ground {
                     (s1 * ((beyond << 20) / ((1 << 20) + 8 * beyond))) >> 20
                 };
             let r = (away - half).max(0);
+            if FIELDS {
+                let distance = r as u32;
+                out.distance_mm = Some(out.distance_mm.unwrap_or(distance).min(distance));
+            }
             // round at the bottom, not a crease.
             let true_r = r;
             let r = r * r / (r + SOLE_MM).max(1);

@@ -39,7 +39,7 @@ impl Planet {
     pub fn k(&self) -> u8;
     pub fn post(&self, a: PostAddr, detail: u8) -> Post;          // a.level <= k, detail <= k
     pub fn left_out_mm(&self, detail: u8) -> i32;
-    pub fn bound(&self, n: Node) -> (i32, i32);                   // PR 4, as the two below
+    pub fn bound(&self, n: Node) -> (i32, i32);
     pub fn chunk(&self, f: PatchFrame, c: Node) -> Option<Chunk>; // c.level = k - 4
     pub fn probe_hash(&self) -> [u8; 32];
 }
@@ -98,7 +98,7 @@ X = X' / libm::sqrt((X'0*X'0 + X'1*X'1) + X'2*X'2);   Y = [Z1*X2 - Z2*X1, Z2*X0 
 O = Z * (radius_mm + rung_mm) as f64;   a post (d, h):  E = d * (radius_mm + h) as f64 - O
 local = [dot(E, X), dot(E, Y), dot(E, Z)],  dot(p, q) = (p0*q0 + p1*q1) + p2*q2,  each through libm::round to i32
 ```
-- **Chunk** (PR 4): the node `(ci, cj)` of level `k-4`, 17 x 17 finest posts at detail k. For `b` in 0..16, then `a`
+- **Chunk** uses the node `(ci, cj)` of level `k-4` and 17 by 17 finest posts at detail k. For `b` in 0..16, then `a`
   in 0..16, with `p00 = (16ci+a, 16cj+b)`: triangles `[p00, p10, p11]`, `[p00, p11, p01]`, outward. Vertices are `local`
   in the named frame, which may lie on another face; `z` is the least and the greatest local Z; `None` if a coordinate
   leaves ±2^23 mm. It may compute `coord` once per row and column, but must equal `post` vertex by vertex. No cache.
@@ -137,6 +137,9 @@ local = [dot(E, X), dot(E, Y), dot(E, Z)],  dot(p, q) = (p0*q0 + p1*q1) + p2*q2,
 - **Coarser details** are relative to the texel grid. On the 1,000 km body, details 10 and 11 use the ground of detail 12,
   including the large pieces and beds. Below detail 10 the post uses the maps and their diagonal cuts. The error table
   holds measured greatest differences with a margin; a night's test looks for a post that breaks it.
+- **Bounds** cover the node at every detail, including its boundary. The reader envelopes the shifted node, collects
+  map and river texels and possible pieces on the faces the node can reach, and adds conservative relief intervals.
+  Piece intervals include the filter footprints of the coarse sheets and the cubic interpolation weights.
 - **No settings.** The prototype read its strengths from the environment; in the crate they are constants with their unit
   and a line that says what they do. Trials that were off by default do not come along.
 
@@ -153,9 +156,10 @@ local = [dot(E, X), dot(E, Y), dot(E, Z)],  dot(p, q) = (p0*q0 + p1*q1) + p2*q2,
 
 ## 5. Digests and versions
 
-- `gen::v1` is sections 3 to 4a, **pinned, not yet frozen:** `tests/pin.rs` holds the maps' digest, the library's and the probe
-  hash from PR 4 on. A change of output changes the constant in the same pull request and says so. The freeze (§3 D3)
-  begins with the first world that is stored or shared, at the earliest when step 5 is accepted.
+- `gen::v1` covers sections 3 to 4a. `tests/pin.rs` holds the loaded map digest, the library digest and the probe hashes.
+  The map digest packs the heights, strength, water and river fields in face and row order, including ghosts, then the
+  rain grid. A change of output updates the pin in the same pull request. The freeze (§3 D3) begins with the first world
+  that is stored or shared, at the earliest when step 5 is accepted.
 - The opt-in `planet::pin::library_posts` test reads the crate-made library from `UC_PLANET_PIECES` and checks
   the seed-1, ID-0 body's post digest using the original fixture label.
 - Bodies, seed `0x7C3A_91E5_0000_0001`: **moon** `{2, 100,000 m, sea 0, relief 16,384}`; **big** `{3, 1,000,000 m, sea 0,
@@ -165,19 +169,21 @@ local = [dot(E, X), dot(E, Y), dot(E, Z)],  dot(p, q) = (p0*q0 + p1*q1) + p2*q2,
   32) % (N+1)`, but for `q % 16` = 0, 4, 8, 12: `i = 0`, `i = N`, `j = 0`, `j = N`; the height at detail k, then at
   k-6, as `i32`; (3) faces 0 and 1: the corners (0,0), (N,0), (0,N), (N,N), each likewise; (4) per face, `q` in 0..4:
   `z = mix((1 << 41 | face << 32 | q) + 1)`, the chunk `(z % 2^(k-4), (z >> 32) % 2^(k-4))` in the frame of its own
-  level-9 patch, rung 1: 4,608 coordinates.
+  level-9 patch, rung 1, with 4,608 coordinates. The probe encodes rounded, saturating i32 coordinates even when
+  the body's sea offset puts them outside the collision frame's range.
 - **Lattice hash:** `derive_key("UnrealCitizen planet lattice v1")`, the big body, no map made. 1,000,000 posts: `z =
   mix(q + 1)`, face `q % 6`, `i = z % (N+1)`, `j = (z >> 32) % (N+1)`, and for `q % 8 == 0` `i = 0` or `N` by `z >>
   63`; of each `d` as three `to_bits()`, then P as three `i64`. Then 1,000 frames: `z = mix((1 << 42 | q) + 1)`, face
   `q % 6`, patch `(z % 512, (z >> 32) % 512)`, rung `z >> 62`; X, Y, Z, O as `to_bits()`. The bits are hashed because
   P hides them: other last bits in every direction moved no place of the million.
-- **Witness,** printed by `uc-bot` after the valley's line: `planet lattice=<64 hex> probe=<64 hex>`, the probe of the
-  corpus body. Until PR 4 it prints `posts=` in place of `probe=`: (1) to (3) with the original fixture label 1.
-  `uc-bot --planet-witness` prints this line alone.
+- **Witness** prints `planet lattice=<64 hex> probe=<64 hex>` after the valley's line in `uc-bot`. The probe uses
+  the corpus body. `uc-bot --planet-witness` prints this line alone.
 
 ## 6. Pictures
 
 `cargo run --release -p uc-planet --example view -- <library> <dir>` draws the seed-1 body from nine fixed viewpoints.
+With `--climate` it also draws whole-body height, rain, temperature and river panels. It reports mean rain and the
+area share of land below 1 mm per day.
 
 ## 7. Tests
 
@@ -195,20 +201,21 @@ Fast, each under a second in a process of its own, on the corpus body with `Piec
 | `pieces::damaged_library_is_refused`; `erode::small_squares_are_pinned` | a file cut short or changed; another bit in the maker |
 | `cut::*` | a sheet that does not give its ground back; an order of threads in the library; a digest that is not the files' |
 | `pin::vectors` | another hash, noise or spline |
-| PR 4: `ground::bounds_hold`, `ground::chunk_alone`, `pin::probe` | a bound that is too tight; state that depends on order; a change that nobody stated |
+| `ground::bounds_hold`, `ground::chunk_alone`, `pin::probe` | a bound that is too tight; state that depends on order; a change that nobody stated |
 
-For the night, `#[ignore = "..."]`, in the gate `planet` (PR 4), with the real library (made when it is absent) and the big body:
-`big_edges` (100,000 posts of the 12 edges and the 8 corners), `big_bounds` (10,000 nodes), `big_chunks` (64, four at corners),
-`big_table` (every detail), `big_pits` (at most 1 % of mountain ground in pits over 2 m), `pin::big`.
+The nightly `planet` gate makes the real library when absent and shares one big body across `pin::big_ground`'s
+checks. They cover 100,000 edge posts and all corners, 10,000 bounds, 64 chunks including four at corners,
+the error table at every detail, and the 1% limit on mountain ground in pits over 2 m.
 **Equality with the prototype** (PR 3) is run once by its author and reported: maps and posts, with the prototype's own library.
 
 ## 8. The two measurements (PR 4)
 
 `tests/cost.rs`, `#[ignore]`d, found and run by `scripts/cost.ps1`: release, one at a time, an idle machine. The big
-body, its maps made before the clock starts. `scattered`: `i`, `j` from `mix(q)`, any face; `walk`: posts one cell
-apart; chunks: 2,000 scattered, each built once; widths: the mean of `hi - lo` over 10,000 scattered nodes a level.
+body, prepared before the query clocks start. Scattered positions use `mix(q)` on all faces, and walking posts
+are one cell apart. Each of 2,000 scattered chunks is built once. The width is the mean of `hi - lo` over
+10,000 scattered nodes per level. `face_s` is the preparation time for maps, rivers and fitted pieces divided by six.
 ```text
-UCPLANET_POST_COST posts=1000000 scattered_ns=<mean> walk_ns=<mean> face_s=<one face's map>
+UCPLANET_POST_COST posts=1000000 scattered_ns=<mean> walk_ns=<mean> face_s=<mean per face>
 UCPLANET_CHUNK_COST chunks=2000 mean_us=<..> p99_us=<..>
 UCPLANET_BOUND_WIDTH k4_mm=<mean at level k-4> k8_mm=<mean at level k-8>
 ```

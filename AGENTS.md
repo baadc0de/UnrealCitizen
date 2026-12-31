@@ -14,7 +14,7 @@ testing, prep). A change in `vendor/StarBreaker` keeps the rules of `vendor/Star
   rules), `ucsim` (the session and its C ABI), `uc-conformance` (the corpus and the gates' rules side), `uc-bot`,
   `uc-world-walk`, and `uc-core` and `uc-protocol`, copied from Orrery. The numbers these allocate (section kinds,
   commands, capability bits, versions): `docs/pu/allocations.md`. `uc-valley` bakes generated terrain, scatter and contact packs.
-  `uc-planet` generates round-body ground from a seed, outside the rules digest.
+  `uc-planet` generates round-body ground and weather (`sky`) from a seed, outside the rules digest.
 - The repository (GitHub `baadc0de/UnrealCitizen`, formerly `SC_UE_ModelViewer`) is split into the
   StarBreaker core, the viewer and the UnrealCitizen game: `docs/work-packages/WP-O1-unrealcitizen-split.md`.
 - `plugins/SCBridge/` — the shared Unreal plugin: Runtime module (ships and places, doors and panels, player, HUD, RPC
@@ -104,7 +104,7 @@ breaks all the same, the nightly run finds, and it is repaired the next day.
 not a part of the task. A tool that one person runs on one machine refuses an unusual state in one line; it does not handle it.
 
 **The nightly run** (`scripts/nightly.ps1`, `docs/development/testing.md`) runs every gate once on what is on `main`, in a clone of its own (`<checkout>-nightly`), when the machine is on:
-it is not woken, and a missed night is not made up for. Nobody touches the engine checkout meanwhile. After a failure an agent that only reads adds a triage: cause, commit, severity,
+it is not woken, and a missed night is not made up for. A night that verifies a changed viewer publishes a date-stamped GitHub prerelease. Nobody touches the engine checkout meanwhile. After a failure an agent that only reads adds a triage: cause, commit, severity,
 repair (`scripts/nightly_triage.md`). Both are on the card "Nightly gates" of board #4. **A session that starts looks at that card.** Each regression gets a card; a P1 or P2 is the next
 task, before anything new: repaired, or the commit reverted when the repair is not small. A gate that is added or changed is changed in the script's table in the same pull request.
 
