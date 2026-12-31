@@ -551,6 +551,7 @@ struct Grid {
     copies: Vec<(u32, u32)>,
     map: HashMap<u32, u32>,
     inv: [Vec<u32>; 4],
+    creep_w: Vec<[u16; 8]>,
     cellw: Vec<u32>,
     r_m: i64,
 }
@@ -610,6 +611,7 @@ impl Grid {
             copies: vec![],
             map: HashMap::new(),
             inv: Default::default(),
+            creep_w: vec![[0; 8]; w * w],
             cellw: vec![256; w * w],
             r_m,
         };
@@ -651,15 +653,105 @@ impl Grid {
                 }
             }
         }
-        // 65,536 times mean cell / distance, for E, S, SE, SW from each post; and the cell's share of area (256 is 1).
+        // 65,536 times mean cell / distance, for E, S, SE, SW from each post; cotangent creep weights
+        // and barycentric dual area (256 is 1) from true 3D neighbour directions including ghosts.
         let pts: Vec<[f64; 3]> = (0..w * w)
-            .map(|k| g.dir(0, (k % w) as i64 - 1, (k / w) as i64 - 1))
+            .map(|k| {
+                let (i, j) = ((k % w) as i64 - 1, (k / w) as i64 - 1);
+                let (oi, oj) = (i < 0 || i > ni, j < 0 || j > ni);
+                if !oi && !oj {
+                    g.dir(0, i, j)
+                } else if !(oi && oj) {
+                    let o = g.owner_of(k);
+                    let f = o / (w * w);
+                    let rem = o % (w * w);
+                    g.dir(f, (rem % w) as i64 - 1, (rem / w) as i64 - 1)
+                } else {
+                    g.dir(0, i, j)
+                }
+            })
             .collect();
         let r = r_m as f64;
-        let di = |a: [f64; 3], b: [f64; 3]| {
-            let d = [0, 1, 2].map(|x| a[x] - b[x]);
-            libm::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) * r
+        let sub3 = |p: [f64; 3], q: [f64; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+        let dot3 = |p: [f64; 3], q: [f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+        let len3 = |p: [f64; 3]| libm::sqrt(dot3(p, p));
+        let di = |a: [f64; 3], b: [f64; 3]| len3(sub3(a, b)) * r;
+        let cot_at = |vertex: [f64; 3], p1: [f64; 3], p2: [f64; 3]| {
+            let (u, v) = (sub3(p1, vertex), sub3(p2, vertex));
+            let denom = len3(cross(u, v));
+            if denom > 0.0 {
+                (dot3(u, v) / denom).max(0.0)
+            } else {
+                0.0
+            }
         };
+        let dir_of = |dx: i32, dy: i32| -> usize {
+            match (dx, dy) {
+                (1, 0) => 0,
+                (0, 1) => 1,
+                (1, 1) => 2,
+                (-1, 1) => 3,
+                (-1, 0) => 4,
+                (0, -1) => 5,
+                (-1, -1) => 6,
+                (1, -1) => 7,
+                _ => unreachable!(),
+            }
+        };
+        for j in 0..w {
+            for i in 0..w {
+                let k = j * w + i;
+                if i == 0 || i == w - 1 || j == 0 || j == w - 1 {
+                    continue;
+                }
+                let p0 = pts[k];
+                let mut wt = [0.0f64; 8];
+                let mut dual_area = 0.0f64;
+                for sx in [-1i32, 1] {
+                    for sy in [-1i32, 1] {
+                        let (ai, aj) = ((i as i32 + sx) as usize, (j as i32 + sy) as usize);
+                        let (oi, oj) = (ai == 0 || ai == w - 1, aj == 0 || aj == w - 1);
+                        if oi && oj {
+                            continue;
+                        }
+                        let (ka, kb, kc) = (j * w + ai, aj * w + i, aj * w + ai);
+                        let (pa, pb, pc) = (pts[ka], pts[kb], pts[kc]);
+                        let (da, db, dc) = (dir_of(sx, 0), dir_of(0, sy), dir_of(sx, sy));
+                        if len3(sub3(p0, pc)) < len3(sub3(pa, pb)) {
+                            wt[dc] += 0.5 * (cot_at(pa, p0, pc) + cot_at(pb, p0, pc));
+                            wt[da] += 0.5 * cot_at(pc, p0, pa);
+                            wt[db] += 0.5 * cot_at(pc, p0, pb);
+                            dual_area += (len3(cross(sub3(pa, p0), sub3(pc, p0)))
+                                + len3(cross(sub3(pc, p0), sub3(pb, p0))))
+                                / 6.0;
+                        } else {
+                            wt[da] += 0.5 * cot_at(pb, p0, pa);
+                            wt[db] += 0.5 * cot_at(pa, p0, pb);
+                            dual_area += len3(cross(sub3(pa, p0), sub3(pb, p0))) / 6.0;
+                        }
+                    }
+                }
+                // Add the null-space diagonal stencil (+eps on diagonals, -2*eps on cardinals),
+                // which preserves the isotropic diffusion tensor sum(w_d * r_d r_d^T) = c * I
+                // identically on any parallelogram while keeping all 8 directions active at face
+                // centres (where cot(90 deg) = 0 would otherwise restrict routing to 4 axes).
+                if i >= 2 && i <= w - 3 && j >= 2 && j <= w - 3 {
+                    let eps = wt[0].min(wt[1]).min(wt[4]).min(wt[5]) * 0.25;
+                    for d in [0, 1, 4, 5] {
+                        wt[d] -= 2.0 * eps;
+                    }
+                    for d in [2, 3, 6, 7] {
+                        wt[d] += eps;
+                    }
+                }
+                let ar = dual_area * r * r;
+                g.cellw[k] = libm::round(256.0 * ar / (cell_m * cell_m)) as u32;
+                let sum: f64 = wt.iter().sum();
+                if sum > 0.0 {
+                    g.creep_w[k] = wt.map(|v| libm::round(v * 1024.0 / sum) as u16);
+                }
+            }
+        }
         for (t, off) in [1, w, w + 1, w - 1].into_iter().enumerate() {
             g.inv[t] = (0..w * w)
                 .map(|k| {
@@ -671,18 +763,6 @@ impl Grid {
                     }
                 })
                 .collect();
-        }
-        for j in 1..w - 1 {
-            for i in 1..w - 1 {
-                let k = j * w + i;
-                let (a, b) = (
-                    [0, 1, 2].map(|x| pts[k + 1][x] - pts[k - 1][x]),
-                    [0, 1, 2].map(|x| pts[k + w][x] - pts[k - w][x]),
-                );
-                let c = cross(a, b);
-                let ar = libm::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) / 4.0 * r * r;
-                g.cellw[k] = libm::round(256.0 * ar / (cell_m * cell_m)) as u32;
-            }
         }
         g
     }
@@ -771,21 +851,23 @@ fn refresh(g: &Grid, h: &[AtomicI32]) {
 }
 
 /// kappa in Q16: the step, as the erodibility times the time.
+#[allow(clippy::too_many_arguments)]
 fn step(
     g: &Grid,
     st: &mut State,
     p: &Erosion,
     kappa: i64,
     head_shift: u32,
+    step_salt: u64,
     unit: u32,
     progress: &dyn Progress,
 ) -> Result<(), BakeError> {
     let w = g.w;
     let rows = g.faces * w;
-    receivers(g, st, p, progress)?;
+    receivers(g, st, p, Some(step_salt), progress)?;
     tick(progress, unit)?;
     let st_ = &*st;
-    let cell = |c: usize| -> (i64, i64, i64, i64, i64) {
+    let cell = |c: usize, inv: i64| -> (i64, i64, i64, i64, i64) {
         // F, z, q0, 1 + R, D: all Q16 but z and q0.
         let a = st_.area[st_.ix[c] as usize].load(Relaxed);
         let cs = &st_.cause[st_.ix[c] as usize];
@@ -796,22 +878,31 @@ fn step(
         let hm = st_.h[c].load(Relaxed) as i64 / HU; // ice and frost: high ground wears faster and rises less
         let saw = smooth(hm, 2400, 5200);
         let f = (((kappa * (cs.rock as i64 * 4) >> 16) * (65536 + 2 * saw) >> 16) * root >> 8)
-            * g.inv_of(c % (w * w), st_.rdir[c].load(Relaxed) as usize) as i64
+            * inv
             >> 16;
         // Hillsides creep: ground with little water moves towards the mean of its neighbours, so that not every texel cuts a gully of its own.
         let h0 = st_.h[c].load(Relaxed) as i64;
         let soft = CREEP_WATER_Q8 >> head_shift;
         let dq = CREEP_Q16 * soft as i64 / (a + soft) as i64;
         let hd = if dq > 256 {
-            let (mut sum, mut count) = (0i64, 0i64);
+            let (mut sum, mut wsum) = (0i64, 0i64);
+            let cw = g.creep_w[c % (w * w)];
             for d in 0..8 {
+                let wt = i64::from(cw[d]);
+                if wt == 0 {
+                    continue;
+                }
                 let v = st_.h[g.target(c, d)].load(Relaxed);
                 if v != i32::MAX {
-                    sum += v as i64;
-                    count += 1
+                    sum += i64::from(v) * wt;
+                    wsum += wt;
                 }
             }
-            h0 + ((sum / count - h0) * dq >> 16)
+            if wsum > 0 {
+                h0 + ((sum / wsum - h0) * dq >> 16)
+            } else {
+                h0
+            }
         } else {
             h0
         };
@@ -845,7 +936,8 @@ fn step(
                     break;
                 }
                 let a = st_.area[st_.ix[c] as usize].load(Relaxed);
-                let (f, z, q0, r1, d) = cell(c);
+                let inv = g.inv_of(c % (w * w), st_.rdir[c].load(Relaxed) as usize) as i64;
+                let (f, z, q0, r1, d) = cell(c, inv);
                 let e0 = erode(f, z, q0, d, a, 0);
                 st_.pin[st_.ix[t] as usize]
                     .fetch_add(q0 + ((r1 as i128 * e0 as i128) >> 16) as i64, Relaxed);
@@ -872,15 +964,15 @@ fn step(
             let mut hr = st_.new[c].load(Relaxed) as i64;
             while let Some(c) = path.pop() {
                 let c = c as usize;
-                let (f, z, q0, _, d) = cell(c);
-                let e = erode(f, z, q0, d, st_.area[st_.ix[c] as usize].load(Relaxed), hr);
+                let inv = g.inv_of(c % (w * w), st_.rdir[c].load(Relaxed) as usize) as i64;
+                let (f, z, q0, _, d) = cell(c, inv);
+                let a = st_.area[st_.ix[c] as usize].load(Relaxed);
+                let e = erode(f, z, q0, d, a, hr);
                 let tq = st_.cause[st_.ix[c] as usize].talus as i64 * 512 * TALUS_Q16 >> 16;
-                let most = hr
-                    + (tq * (g.cell_m) * HU
-                        / g.inv_of(c % (w * w), st_.rdir[c].load(Relaxed) as usize) as i64);
+                let most = hr + (tq * g.cell_m * HU / inv);
                 // Sinking ground is kept filled: a least fall of 2.5 m a cell at a spring, shrinking with the root of the water.
-                let least = least(st_.area[st_.ix[c] as usize].load(Relaxed));
-                hr = (z - e).min(most).min(700_000_000).max(hr + least);
+                let least_eff = (least(a) * 65536 / inv).max(4);
+                hr = (z - e).min(most).min(700_000_000).max(hr + least_eff);
                 st_.new[c].store(hr as i32, Relaxed);
             }
         }
@@ -890,11 +982,19 @@ fn step(
     tick(progress, unit)
 }
 /// Where each land node drains to, its own rain as its water, and how many nodes drain into it (255: none, a spring).
-fn receivers(g: &Grid, st: &State, p: &Erosion, progress: &dyn Progress) -> Result<(), BakeError> {
+fn receivers(
+    g: &Grid,
+    st: &State,
+    p: &Erosion,
+    step_salt: Option<u64>,
+    progress: &dyn Progress,
+) -> Result<(), BakeError> {
     let w = g.w;
     let rows = g.faces * w;
     {
-        // 1. Each land post drains to its steepest lower neighbour (slope times a fixed roughness of the way; a tie: the first direction).
+        // 1. During erosion (`step_salt = Some`), sample a lower neighbour with probability proportional
+        // to the exact Voronoi dual-face flux `w_cot[d] * drop[d] = (|e*_d| / |e_d|) * drop[d]`.
+        // On any linear slope this has exact expected flow direction parallel to the true 3D gradient.
         par(p.threads, rows, progress, |r| {
             for c in r * w..r * w + w {
                 st.deg[c].store(0, Relaxed);
@@ -908,26 +1008,50 @@ fn receivers(g: &Grid, st: &State, p: &Erosion, progress: &dyn Progress) -> Resu
                 st.pin[st.ix[c] as usize].store(0, Relaxed);
                 st.rin[st.ix[c] as usize].store(0, Relaxed);
                 let (h, k) = (st.h[c].load(Relaxed) as i64, c % (w * w));
-                let rough = mix(p.seed ^ c as u64);
-                let (mut best, mut bd) = (0i64, 8usize);
+                let cw = g.creep_w[k];
+                let mut wts = [0i128; 8];
+                let mut total = 0i128;
+                let (mut bs, mut fb) = (0i64, 8usize);
                 for d in 0..8 {
                     let drop = h - st.h[g.target(c, d)].load(Relaxed) as i64;
                     if drop <= 0 {
                         continue;
                     }
-                    let ran = ((rough >> (d * 8)) & 255) as i64;
-                    let s = (drop * g.inv_of(k, d) as i64 >> 8)
-                        * if DI[d] * DJ[d] != 0 {
-                            92_682 / (512 - ran)
-                        } else {
-                            224 + (ran >> 2)
-                        };
-                    if s > best || bd == 8 {
-                        best = s;
-                        bd = d
+                    let s = drop * g.inv_of(k, d) as i64;
+                    if s > bs {
+                        bs = s;
+                        fb = d;
+                    }
+                    if step_salt.is_some() {
+                        let wt = i128::from(cw[d]) * i128::from(drop);
+                        wts[d] = wt;
+                        total += wt;
                     }
                 }
-                assert!(bd < 8, "a pit at {c}: h {h}");
+                assert!(fb < 8, "a pit at {c}: h {h}");
+                let bd = if let Some(salt) = step_salt {
+                    if total > 0 {
+                        let rough = mix(p.seed ^ c as u64 ^ salt);
+                        let target = (i128::from(rough & 0xFFFF_FFFF) * total) >> 32;
+                        let mut acc = 0i128;
+                        let mut pick = fb;
+                        for (d, &wt) in wts.iter().enumerate() {
+                            if wt == 0 {
+                                continue;
+                            }
+                            acc += wt;
+                            if acc > target {
+                                pick = d;
+                                break;
+                            }
+                        }
+                        pick
+                    } else {
+                        fb
+                    }
+                } else {
+                    fb
+                };
                 st.rdir[c].store(bd as u8, Relaxed);
             }
         })?;
@@ -970,7 +1094,7 @@ fn mouths(
 ) -> Result<(), BakeError> {
     let (w, rows) = (g.w, g.faces * g.w);
     let texels = |st: &State, c: usize| (st.area[st.ix[c] as usize].load(Relaxed) >> 8) as i64;
-    receivers(g, st, p, progress)?;
+    receivers(g, st, p, None, progress)?;
     gather(g, st, p, progress)?;
     tick(progress, unit)?;
     // What is wide: water whose neighbours are water, `NARROW` times over, and then as many times back.
@@ -1132,7 +1256,7 @@ fn mouths(
         }
     }
     refresh(g, &st.h);
-    receivers(g, st, p, progress)?;
+    receivers(g, st, p, None, progress)?;
     gather(g, st, p, progress)?;
     tick(progress, unit)
 }
@@ -1276,7 +1400,12 @@ const STEMS: i64 = 48;
 /// the great rivers' courses, smoothed over some texels where the valley has room. The erosion lays them from texel to texel by the
 /// steepest of eight ways, with a chance in it, and on flat floors that makes zigzags with hairpins. The new course is cut 1 m under the old
 /// one: ground is only lowered, each node of it stands above the next, so no pit arises. Needs `receivers` and `gather`.
-fn straighten(g: &Grid, st: &mut State, p: &Erosion, progress: &dyn Progress) -> Result<(), BakeError> {
+fn straighten(
+    g: &Grid,
+    st: &mut State,
+    p: &Erosion,
+    progress: &dyn Progress,
+) -> Result<(), BakeError> {
     check(progress)?;
     let w2 = g.w * g.w;
     let tab = tab_of(g.n);
@@ -1437,7 +1566,7 @@ fn straighten(g: &Grid, st: &mut State, p: &Erosion, progress: &dyn Progress) ->
         }
     }
     refresh(g, &st.h);
-    receivers(g, st, p, progress)?;
+    receivers(g, st, p, None, progress)?;
     gather(g, st, p, progress)
 }
 /// The water down the rivers, after `receivers`.
@@ -2367,26 +2496,29 @@ pub(super) fn build_with_progress(
                                 st.h[c].store(on, Relaxed);
                                 continue;
                             }
-                            let mut v = if odd == 1 {
-                                vec![at(f, a, b), at(f, a + (i & 1), b + (j & 1))]
+                            let (lo, hi, mean) = if odd == 1 {
+                                let (u, v) = (at(f, a, b), at(f, a + (i & 1), b + (j & 1)));
+                                (u.min(v), u.max(v), (u + v) / 2)
                             } else {
-                                vec![
-                                    at(f, a, b),
-                                    at(f, a + 1, b),
-                                    at(f, a, b + 1),
-                                    at(f, a + 1, b + 1),
-                                ]
-                            };
-                            if odd == 2 {
-                                for (x, y) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                                    let h = st.h[g.id(f, i + x, j + y) as usize].load(Relaxed);
-                                    if h != i32::MAX {
-                                        v.push(h as i64)
+                                let cw = g.creep_w[c % (g.w * g.w)];
+                                let (mut lo, mut hi, mut sum, mut wsum) =
+                                    (i64::MAX, i64::MIN, 0i64, 0i64);
+                                for d in 0..8 {
+                                    let h = st.h[g.target(c, d)].load(Relaxed);
+                                    if h == i32::MAX {
+                                        continue;
+                                    }
+                                    let h = i64::from(h);
+                                    lo = lo.min(h);
+                                    hi = hi.max(h);
+                                    let wt = i64::from(cw[d]);
+                                    if wt > 0 {
+                                        sum += h * wt;
+                                        wsum += wt;
                                     }
                                 }
-                            }
-                            let (lo, hi) = (*v.iter().min().unwrap(), *v.iter().max().unwrap());
-                            let mean = v.iter().sum::<i64>() / v.len() as i64;
+                                (lo, hi, if wsum > 0 { sum / wsum } else { (lo + hi) / 2 })
+                            };
                             let ran = (mix(erosion.seed ^ 99 ^ c as u64) >> 48) as i64 - 32768;
                             st.h[c].store(
                                 (mean + (hi - lo) * (ran + 9000) / 80000 + (ran + 32768) * 3)
@@ -2403,13 +2535,15 @@ pub(super) fn build_with_progress(
         let mut st = st;
         refresh(&g, &st.h);
         tick(progress, u)?;
-        for _ in 0..STEP_COUNTS[l as usize] {
+        for step_idx in 0..STEP_COUNTS[l as usize] {
+            let salt = (step_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             step(
                 &g,
                 &mut st,
                 &erosion,
                 EROSION_STEP_Q16[l as usize],
                 2 * (levels - l),
+                salt,
                 u,
                 progress,
             )?;
@@ -2428,6 +2562,7 @@ pub(super) fn build_with_progress(
             st.rin = Vec::new();
             st.deg = Vec::new();
             g.inv = Default::default();
+            g.creep_w = Vec::new();
             g.cellw = Vec::new();
         }
         prev = Some((g, st));
@@ -2593,7 +2728,16 @@ pub(super) fn build_with_progress(
                         + side(c + w, c - w, g.inv[1][k] as i64))
                         as u64)
                         .isqrt() as i64; // Q16; exact below 2^50
-                    let crest = hh(c) - (hh(c + 1) + hh(c - 1) + hh(c + w) + hh(c - w)) / 4;
+                    let cw = g.creep_w[k];
+                    let (mut csum, mut cwsum) = (0i64, 0i64);
+                    for (d, &w_d) in cw.iter().enumerate() {
+                        let wt = i64::from(w_d);
+                        if wt > 0 {
+                            csum += hh(g.target(c, d)) * wt;
+                            cwsum += wt;
+                        }
+                    }
+                    let crest = if cwsum > 0 { hh(c) - csum / cwsum } else { 0 };
                     let wk = kl[c];
                     let blend =
                         |t: [i64; 8]| (0..8).map(|k| wk[k] as i64 * t[k]).sum::<i64>() / 255;
@@ -2748,5 +2892,59 @@ mod tests {
             rivers += usize::from(water >= 3);
         }
         assert!(rivers > 0);
+    }
+
+    #[test]
+    fn cotangent_creep_is_isotropic_and_non_negative() {
+        let n = 64usize;
+        let g = Grid::new(n, i64::from(CORPUS_RADIUS_M));
+        let w = g.w;
+        for j in 1..w - 1 {
+            for i in 1..w - 1 {
+                let k = j * w + i;
+                let sum: u32 = g.creep_w[k].iter().map(|&v| u32::from(v)).sum();
+                assert!((1020..=1028).contains(&sum), "({i},{j}) sum {sum}");
+            }
+        }
+        // Face centre keeps all 8 directions active (no 4-way Manhattan lock-in).
+        let mid = (w / 2) * w + (w / 2);
+        assert!(
+            g.creep_w[mid].iter().all(|&v| v > 0),
+            "{:?}",
+            g.creep_w[mid]
+        );
+        // Diffusion tensor sum(w_d * r_d r_d^T) is isotropic at face centre and sheared interior.
+        let dot3 = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        for (i, j) in [(w / 2, w / 2), (w - 3, w * 3 / 4), (w - 3, w - 3)] {
+            let k = j * w + i;
+            let p0 = g.dir(0, i as i64 - 1, j as i64 - 1);
+            let raw = [0, 1, 2].map(|a| g.dir(0, i as i64, j as i64 - 1)[a] - p0[a]);
+            let d0 = dot3(raw, p0);
+            let t1 = [0, 1, 2].map(|a| raw[a] - d0 * p0[a]);
+            let l1 = libm::sqrt(dot3(t1, t1));
+            let e1 = t1.map(|x| x / l1);
+            let e2 = cross(p0, e1);
+            let (mut dxx, mut dxy, mut dyy) = (0.0, 0.0, 0.0);
+            for d in 0..8 {
+                let wt = f64::from(g.creep_w[k][d]);
+                let q = g.dir(
+                    0,
+                    i as i64 - 1 + i64::from(DI[d]),
+                    j as i64 - 1 + i64::from(DJ[d]),
+                );
+                let dv = [0, 1, 2].map(|a| q[a] - p0[a]);
+                let (x, y) = (dot3(dv, e1), dot3(dv, e2));
+                dxx += wt * x * x;
+                dxy += wt * x * y;
+                dyy += wt * y * y;
+            }
+            let aniso = libm::hypot(dxx - dyy, 2.0 * dxy) / (dxx + dyy);
+            assert!(aniso < 0.01, "({i},{j}) tensor anisotropy {aniso}");
+        }
+        // Corner (0, 0) has equal weight on all three incident cube edges (the third is split across d=4 and d=5).
+        let c0 = g.creep_w[w + 1];
+        assert_eq!(c0[0], c0[1]);
+        assert!((i32::from(c0[0]) - i32::from(c0[4] + c0[5])).abs() <= 2);
+        assert_eq!(c0[6], 0);
     }
 }

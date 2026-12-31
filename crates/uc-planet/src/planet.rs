@@ -17,7 +17,7 @@ pub use tile::{SurfaceFields, TILE_SIDE, Tile};
 
 /// Version of the ground generator and the surface rule that paints it (WP-W9 §5.1: the stored maps' key, pull
 /// request G). Moves whenever a bake's bits move.
-pub const GENERATOR_VERSION: u32 = 1;
+pub const GENERATOR_VERSION: u32 = 2;
 pub(crate) const CORPUS_RADIUS_M: u32 = 10_000;
 /// The corpus body's seed (WP-W9 §5.1 "A test door"): what `Planet::test_body()` bakes.
 pub const CORPUS_SEED: u64 = 0x7C3A_91E5_0000_0001;
@@ -111,7 +111,9 @@ impl Planet {
             ));
         }
         if threads == 0 {
-            return Err(BakeError::Invalid("planet needs at least one thread".into()));
+            return Err(BakeError::Invalid(
+                "planet needs at least one thread".into(),
+            ));
         }
         Self::build(seed, body, pieces, threads, progress)
     }
@@ -344,7 +346,9 @@ impl Planet {
         progress: &dyn Progress,
     ) -> Result<Self, BakeError> {
         if threads == 0 {
-            return Err(BakeError::Invalid("planet needs at least one thread".into()));
+            return Err(BakeError::Invalid(
+                "planet needs at least one thread".into(),
+            ));
         }
         Self::build(seed, body, Arc::new(Pieces::sample()), threads, progress)
     }
@@ -462,7 +466,7 @@ mod pin {
         let posts = hash.finalize();
         assert_eq!(
             posts.to_hex().as_str(),
-            "88f4793d4cbcb8773694872b4bae60dfd1b1f14b2a8e599d44b443af485e3e25"
+            "dc5cb64e66acedd87c2cbf180c5499d0ad2d7542da95d6b4ba5b713ce5b166b9"
         );
     }
 }

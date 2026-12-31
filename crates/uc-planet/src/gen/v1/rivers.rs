@@ -62,7 +62,7 @@ pub struct Spot {
     pub tj: i64,
     pub x: i64,
     pub y: i64,
-    tangents: [i64; 2],
+    pub(super) tangents: [i64; 2],
 }
 
 /// One river near a post.
