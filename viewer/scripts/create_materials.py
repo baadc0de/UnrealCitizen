@@ -23,6 +23,9 @@ import zlib
 
 import unreal
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from planet_ground import FACE, FACE_FRAME, FACE_GRADIENTS, NEAR_COLOUR, PALETTE, PATCH_JOIN, ROCK_AXES, SINE_PERIODS, WRAP
+
 ROOT = "/SCBridge/Materials"
 TEX = ROOT + "/Textures"
 mel = unreal.MaterialEditingLibrary
@@ -1615,8 +1618,14 @@ float noise = (((ticket ^ (ticket >> 16)) * 0x7feb352du) >> 16) / 65535.0;
 // Choose one scale per patch so the three scales use the same texture samples.
 float scale = noise < smoothstep(40000, 115000, D) ? 48 : (noise < smoothstep(5000, 30000, D) ? 12 : 1);
 float span = scale == 1 ? 16 : 8 * scale;
-float2 patch = UV / span + 0.09 * sin(float2(UV.y, UV.x) * (float2(0.31, 0.27) * 16 / span));
+float2 frequency = float2(0.31, 0.27) * 16 / span;
+if (Wrap > 0) frequency = round(Periods * 16 / span) * (6.283185307179586 / Wrap);
+float2 patch = UV / span + 0.09 * sin(float2(UV.y, UV.x) * frequency);
 int2 cell = (int2)floor(patch);
+if (Wrap > 0) {
+    int cells = (int)round(Wrap / span);
+    cell = (cell % cells + cells) % cells;
+}
 uint hash = (uint)cell.x * 1597334677u ^ (uint)cell.y * 3812015801u;
 uint turn = ((hash ^ (hash >> 16)) * 0x7feb352du) >> 30;
 float2 axis = (turn & 1u) ? float2(0, 1) : float2(1, 0);
@@ -1625,21 +1634,22 @@ float2 edge = 0.5 - abs(frac(patch) - 0.5);
 return float4(axis, smoothstep(0, 0.025, min(edge.x, edge.y)), scale);"""
 
 GROUND_MACRO = """struct TileNoise {
-    float corner(int2 p) {
+    float corner(int2 p, int cells) {
+        if (cells > 0) p = (p % cells + cells) % cells;
         uint h = (uint)p.x * 1597334677u ^ (uint)p.y * 3812015801u;
         return (((h ^ (h >> 16)) * 0x7feb352du) >> 16) / 65535.0;
     }
-    float value(float2 uv) {
+    float value(float2 uv, int cells) {
         int2 p = (int2)floor(uv);
         float2 t = smoothstep(0, 1, frac(uv));
-        return lerp(lerp(corner(p), corner(p + int2(1, 0)), t.x),
-                    lerp(corner(p + int2(0, 1)), corner(p + int2(1, 1)), t.x), t.y);
+        return lerp(lerp(corner(p, cells), corner(p + int2(1, 0), cells), t.x),
+                    lerp(corner(p + int2(0, 1), cells), corner(p + int2(1, 1), cells), t.x), t.y);
     }
 };
 TileNoise noise;
-float fine = noise.value(UV / 3.2);
-float medium = noise.value((UV + 53) / 32);
-float broad = noise.value(UV / 235);
+float fine = noise.value(UV / 3.2, (int)round(Wrap / 3.2));
+float medium = noise.value((UV + 53) / 32, (int)round(Wrap / 32));
+float broad = noise.value(UV / Macro, (int)round(Wrap / Macro));
 return float2(0.84 + 0.16 * medium + 0.16 * broad,
               0.17 * fine + 0.24 * medium + 0.18 * broad - 0.295);"""
 
@@ -1827,6 +1837,79 @@ def organic_master(name, plant):
     return g.save()
 
 
+def planet_face_function():
+    function = tools.create_asset("MF_SC_PlanetFace", ROOT, unreal.MaterialFunction, unreal.MaterialFunctionFactoryNew())
+    create = lambda cls, x, y=0: mel.create_material_expression_in_function(function, cls, x, y)
+
+    def connect(source, target, pin=""):
+        if not mel.connect_material_expressions(source, "", target, pin):
+            raise RuntimeError(f"Cannot connect {target.get_class().get_name()} in the planet face lookup")
+
+    def custom(code, kind, x, y, **inputs):
+        node = create(unreal.MaterialExpressionCustom, x, y)
+        node.set_editor_property("code", code)
+        node.set_editor_property("output_type", kind)
+        pins = []
+        for name in inputs:
+            pin = unreal.CustomInput()
+            pin.set_editor_property("input_name", name)
+            pins.append(pin)
+        node.set_editor_property("inputs", pins)
+        for name, source in inputs.items():
+            connect(source, node, name)
+        return node
+
+    position = create(unreal.MaterialExpressionFunctionInput, -800)
+    position.set_editor_property("input_name", "Position")
+    position.set_editor_property("input_type", unreal.FunctionInputType.FUNCTION_INPUT_VECTOR3)
+    direction = create(unreal.MaterialExpressionNormalize, -600)
+    connect(position, direction)
+    f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
+    f4 = unreal.CustomMaterialOutputType.CMOT_FLOAT4
+    frame = custom(FACE_FRAME, f4, -400, 0, Direction=direction)
+    lookup = custom(FACE, f3, 0, 0, Frame=frame)
+    # Material derivatives carry the analytic gradients into Nanite compute shaders.
+    dx = create(unreal.MaterialExpressionDDX, -400, 200)
+    dy = create(unreal.MaterialExpressionDDY, -400, 360)
+    connect(direction, dx)
+    connect(direction, dy)
+    gradients = custom(FACE_GRADIENTS, f4, 0, 220, DX=dx, DY=dy, Frame=frame)
+    zero = create(unreal.MaterialExpressionConstant, 320, 570)
+    for name, row, channels in (("UVFace", 0, ""), ("UVdx", 220, "rg"), ("UVdy", 420, "ba")):
+        source = lookup
+        if channels:
+            pair = create(unreal.MaterialExpressionComponentMask, 320, row)
+            for channel in "rgba":
+                pair.set_editor_property(channel, channel in channels)
+            connect(gradients, pair)
+            # The array sampler's derivative pins take three components, including a zero slice derivative.
+            source = create(unreal.MaterialExpressionAppendVector, 520, row)
+            connect(pair, source, "A")
+            connect(zero, source, "B")
+        output = create(unreal.MaterialExpressionFunctionOutput, 720, row)
+        output.set_editor_property("output_name", name)
+        connect(source, output)
+    mel.update_material_function(function)
+    eal.save_loaded_asset(function)
+    return function
+
+
+def ground_array(name, source):
+    path = TEX + "/" + name
+    if eal.does_asset_exist(path):
+        texture = unreal.load_asset(path)
+    else:
+        unreal.SystemLibrary.execute_console_command(None, "r.AllowTexture2DArrayCreation 1")
+        factory = unreal.Texture2DArrayFactory()
+        texture = tools.create_asset(name, TEX, unreal.Texture2DArray, factory)
+        if not texture:
+            raise RuntimeError(f"Cannot create {name}")
+        texture.set_editor_property("source_textures", [source])
+    texture.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_BC7)
+    eal.save_loaded_asset(texture)
+    return texture
+
+
 def ground_master():
     """M_SC_Ground: up to four ground layers of the generated valley (WP-W6). UV0 is in metres, TileM<n> the edge of a
     layer's picture in metres, the vertex colour's R, G, B, A the shares of layers 1 to 4.
@@ -1835,50 +1918,119 @@ def ground_master():
     B the share of stones, which take the bedrock's colour; a bedrock layer is stone everywhere (Rock<n> 1; its B is empty).
     Soil tint comes from the body's near climate lookup. UV1 carries predicted living cover and litter."""
     g = Graph("M_SC_Ground", unreal.BlendMode.BLEND_OPAQUE, nanite=True)
-    uv = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=0), "")
+    uv0 = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=0), "")
     vertex = g.node(unreal.MaterialExpressionVertexColor)
     f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
     f2 = unreal.CustomMaterialOutputType.CMOT_FLOAT2
     f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
     f4 = unreal.CustomMaterialOutputType.CMOT_FLOAT4
-    distance = g.op(unreal.MaterialExpressionDistance, (g.node(unreal.MaterialExpressionWorldPosition), ""),
-                    (g.node(unreal.MaterialExpressionCameraPositionWS), ""))
-    turn = g.custom(GROUND_TURN, f4, UV=uv, D=distance)
+    world = (g.node(unreal.MaterialExpressionWorldPosition), "")
+    distance = g.op(unreal.MaterialExpressionDistance, world, (g.node(unreal.MaterialExpressionCameraPositionWS), ""))
+    join = lambda a, b: g.op(unreal.MaterialExpressionAppendVector, a, b)
+
+    def ground_choice(parameter, enabled, disabled):
+        node = g.node(unreal.MaterialExpressionStaticSwitchParameter, parameter_name=parameter, default_value=False)
+        g.link_any(*enabled, node, ("True", "A"))
+        g.link_any(*disabled, node, ("False", "B"))
+        return (node, "")
+
+    def planet_value(planet, valley):
+        return ground_choice("PlanetGround", planet, valley)
+
+    wrap = planet_value(g.scalar("GroundWrapM", 0.0, "Planet"), g.const(0.0))
+    macro_length = planet_value(g.scalar("GroundMacroM", 235.0, "Planet"), g.const(235.0))
+    periods = join(*(g.scalar(f"GroundSinePeriods{axis}", count, "Planet") for axis, count in zip("XY", SINE_PERIODS)))
+    offset = join(g.primitive_scalar("GroundOffsetX", 0, 0.0, "Planet"),
+                  g.primitive_scalar("GroundOffsetY", 1, 0.0, "Planet"))
+
+    def wrap_uv(raw, original):
+        return g.custom("if (Period <= 0) return Original;\n" + WRAP, f2, P=raw, Period=wrap, Original=original)
+
+    raw_uv = g.add(uv0, offset)
+    uv = planet_value(wrap_uv(raw_uv, uv0), uv0)
+    turn = g.custom(GROUND_TURN, f4, UV=uv, D=distance, Wrap=wrap, Periods=periods)
     axis = g.op(unreal.MaterialExpressionComponentMask, turn, names=("",), r=True, g=True)
 
     def rotate(value):
         return g.custom("return float2(A.x * V.x - A.y * V.y, A.y * V.x + A.x * V.y);", f2, A=axis, V=value)
 
     turned_uv = rotate(uv)
-    derivatives = [rotate(g.op(cls, uv, names=("",))) for cls in (unreal.MaterialExpressionDDX, unreal.MaterialExpressionDDY)]
-    detail = g.mul(part(g, turn, "b"), g.custom("return S == 1 ? 1 - smoothstep(5000, 30000, D) : 0;", f1,
+
+    def gradients(source):
+        # A wrap changes the sample coordinates, but must not change their mip gradients.
+        return [g.op(cls, source, names=("",)) for cls in (unreal.MaterialExpressionDDX, unreal.MaterialExpressionDDY)]
+
+    derivatives = gradients(uv0)
+    turned_derivatives = [rotate(grad) for grad in derivatives]
+    patch_blend = part(g, turn, "b")
+    strength = planet_value(g.const(1.0), patch_blend)
+    detail = g.mul(strength, g.custom("return S == 1 ? 1 - smoothstep(5000, 30000, D) : 0;", f1,
                                                   D=distance, S=part(g, turn, "a")))
-    grain = g.mul(part(g, turn, "b"), g.custom("return S == 1 ? 1 : (S == 12 ? 0.42 : 0.30);",
+    grain = g.mul(strength, g.custom("return S == 1 ? 1 : (S == 12 ? 0.42 : 0.30);",
                                                 f1, S=part(g, turn, "a")))
-    macro = g.custom(GROUND_MACRO, f2, UV=uv)
+    macro = g.custom(GROUND_MACRO, f2, UV=uv, Wrap=wrap, Macro=macro_length)
+    up = g.normalize(world)
+    lookup = g.node(unreal.MaterialExpressionMaterialFunctionCall)
+    lookup.set_material_function(planet_face_function())
+    g.link(*up, lookup, "Position")
+    face = (lookup, "UVFace")
+    local = (g.node(unreal.MaterialExpressionLocalPosition), "")
+    delta = g.transform(local, "LOCAL", "WORLD")
+    radius = g.op(unreal.MaterialExpressionLength, world, names=("",))
+    # Rationalize the difference of radii to keep centimetres at a large body radius.
+    radial = g.custom("""
+        return (2 * R * dot(Delta, Up) - dot(Delta, Delta)) / (R + length(R * Up - Delta)) * 0.01;
+        """, f1, R=radius, Delta=delta, Up=up)
+    z = g.add(radial, g.primitive_scalar("GroundOffsetZ", 2, 0.0, "Planet"))
+    projections = [join(part(g, raw_uv, channel), z) for channel in "gr"]
+    straight_sides = [(wrap_uv(raw, raw), gradients(raw)) for raw in projections]
+    turned_sides = [(rotate(value), [rotate(grad) for grad in grads]) for value, grads in straight_sides]
+    rock_weights = g.custom(ROCK_AXES, f3, Face=part(g, face, "b"), Up=up,
+                            N=(g.node(unreal.MaterialExpressionVertexNormalWS), ""))
     layers, heights, roles = [], [], []
     for i in range(1, 5):
         p = f"Layer{i}"
         period = g.mul(g.scalar(f"TileM{i}", 1.0, p), part(g, turn, "a"))
-        tc = g.op(unreal.MaterialExpressionDivide, turned_uv, period)
-        grads = [g.op(unreal.MaterialExpressionDivide, grad, period) for grad in derivatives]
+        period = g.custom("return Wrap > 0 ? Wrap / max(1, round(Wrap / Tile)) : Tile;", f1, Wrap=wrap, Tile=period)
+
+        def coords(value, dxdy):
+            return (g.op(unreal.MaterialExpressionDivide, value, period),
+                    [g.op(unreal.MaterialExpressionDivide, grad, period) for grad in dxdy])
 
         def surface_map(name, fallback, sampler):
-            texture = g.texture(f"{name}{i}", fallback, sampler, tc, p)
-            texture.set_editor_property("mip_value_mode", unreal.TextureMipValueMode.TMVM_DERIVATIVE)
-            for grad, pin in zip(grads, ("DDX(UVs)", "DDY(UVs)")):
-                g.link(*grad, texture, pin)
-            return texture
+            def sample(value, derivatives):
+                coordinates, derivatives = coords(value, derivatives)
+                texture = g.texture(f"{name}{i}", fallback, sampler, coordinates, p)
+                texture.set_editor_property("mip_value_mode", unreal.TextureMipValueMode.TMVM_DERIVATIVE)
+                for grad, pin in zip(derivatives, ("DDX(UVs)", "DDY(UVs)")):
+                    g.link(*grad, texture, pin)
+                return (texture, "RGB")
+
+            def project(xy, sides):
+                if i == 3:
+                    yz, xz = (sample(*projection) for projection in sides)
+                    return g.custom("return X * W.x + Y * W.y + Z * W.z;", f3, X=yz, Y=xz, Z=xy, W=rock_weights)
+                return xy
+
+            xy = sample(turned_uv, turned_derivatives)
+            turned = project(xy, turned_sides)
+            straight = project(sample(uv, derivatives), straight_sides)
+            if sampler == ST.SAMPLERTYPE_NORMAL:
+                # Combine both samples in the turned basis. The final normal rotates back to the tile's tangent basis.
+                straight = g.custom("return float3(A.x * N.x - A.y * N.y, A.y * N.x + A.x * N.y, N.z);", f3,
+                                    A=axis, N=straight)
+            # At either side of a join both cells reach the same unturned picture, with its detail intact.
+            blended = g.custom(PATCH_JOIN, f3, Straight=straight, Turned=turned, Blend=patch_blend)
+            return planet_value(blended, xy)
 
         picture = surface_map("Color", g.white, ST.SAMPLERTYPE_COLOR)
         rock = g.scalar(f"Rock{i}", 0.0, p)
         roles.append(rock)
         layers.append(dict(
-            light=(picture, "G"), stone=g.op(unreal.MaterialExpressionMax, g.mul((picture, "B"), grain), rock),
-            normal=(surface_map("Normal", g.flat_normal, ST.SAMPLERTYPE_NORMAL), "RGB"),
-            smoothness=(surface_map("Smoothness", g.black_linear, ST.SAMPLERTYPE_MASKS), "R")))
-        heights.append((surface_map("Height", g.grey_linear, ST.SAMPLERTYPE_MASKS), "R"))
-    join = lambda a, b: g.op(unreal.MaterialExpressionAppendVector, a, b)
+            light=part(g, picture, "g"), stone=g.op(unreal.MaterialExpressionMax, g.mul(part(g, picture, "b"), grain), rock),
+            normal=surface_map("Normal", g.flat_normal, ST.SAMPLERTYPE_NORMAL),
+            smoothness=part(g, surface_map("Smoothness", g.black_linear, ST.SAMPLERTYPE_MASKS), "r")))
+        heights.append(part(g, surface_map("Height", g.grey_linear, ST.SAMPLERTYPE_MASKS), "r"))
     height = join(join(heights[0], heights[1]), join(heights[2], heights[3]))
     shares = g.custom(GROUND_SHARES, f4,
                       W=join((vertex, "RGB"), (vertex, "A")), H=height, Detail=detail,
@@ -1901,12 +2053,16 @@ def ground_master():
         return smoothstep(0, 8, Half - max(abs(UV.x), abs(UV.y)));
         """, f1, UV=uv, Half=g.scalar("CoreHalfM", 256.0, "Ground"))
     litter_weight = g.mul(use_cover, part(g, mask, "g"))
-    forest_bed = g.mul(litter_weight, g.mul(core, g.one_minus(cover_fade)))
+    forest_bed = planet_value(g.const(0.0), g.mul(litter_weight, g.mul(core, g.one_minus(cover_fade))))
     colour = g.lerp(ground, g.vector("BedrockColor", (0.19, 0.182, 0.17), "Ground"), stone)
     colour = g.lerp(colour, litter, g.add(g.mul(litter_weight, cover_fade), forest_bed))
     colour = g.lerp(colour, cover, g.mul(g.mul(use_cover, part(g, mask, "r")), cover_fade))
     colour = g.mul(colour, g.lerp(g.const(1.0), g.const(0.65), forest_bed))
-    colour = g.mul(colour, part(g, macro, "r"))
+    climate = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=2), "")
+    palette = {name.replace("_", " ").title().replace(" ", ""): g.const3(PALETTE[name])
+               for name in ("soil", "scree", "rock", "sand", "dry_cover", "wet_cover", "litter", "snow")}
+    near = g.custom(NEAR_COLOUR, f3, Weights=join((vertex, "RGB"), (vertex, "A")), Cover=mask, Climate=climate, **palette)
+    colour = g.mul(planet_value(near, colour), part(g, macro, "r"))
     albedo = g.lerp(colour, g.custom(OVERLAY, f3, A=result["light"], B=colour), grain)
     # The game adds the picture's roughness to the layer's, both as GGX alpha, the square of ours.
     fine = g.gloss_to_roughness(g.lerp(g.const(0.0), result["smoothness"], detail))
@@ -1916,6 +2072,23 @@ def ground_master():
         float2 xy = float2(dot(N.xy, A), dot(N.xy, float2(-A.y, A.x))) * Detail;
         return float3(xy, sqrt(max(1e-6, 1 - dot(xy, xy))));
         """, f3, N=result["normal"], A=axis, Detail=g.mul(detail, g.lerp(g.const(1.0), g.const(1.6), forest_bed)))
+    def orbit_map(parameter, fallback, sampler):
+        node = g.node(unreal.MaterialExpressionTextureSampleParameter2DArray, parameter_name=parameter,
+                      texture=fallback, sampler_type=sampler, group="Planet",
+                      mip_value_mode=unreal.TextureMipValueMode.TMVM_DERIVATIVE)
+        g.link(*face, node, "UVs")
+        g.link(lookup, "UVdx", node, "DDX(UVs)")
+        g.link(lookup, "UVdy", node, "DDY(UVs)")
+        return (node, "RGB")
+
+    body_albedo = orbit_map("BodyAlbedo", ground_array("T_SC_GroundBodyDefault", g.white), ST.SAMPLERTYPE_COLOR)
+    body_normal = orbit_map("BodyNormal", ground_array("T_SC_GroundBodyNormalDefault", g.grey_linear), ST.SAMPLERTYPE_LINEAR_COLOR)
+    body_normal = g.normalize(g.sub(g.mul(body_normal, g.const(2.0)), g.const(1.0)))
+    body_normal = g.transform(body_normal, "WORLD", "TANGENT")
+    fade = g.custom("return smoothstep(Start, End, D * 0.01);", f1, D=distance,
+                    Start=g.scalar("BodyFadeStartM", 150000.0, "Planet"), End=g.scalar("BodyFadeEndM", 300000.0, "Planet"))
+    albedo = ground_choice("PlanetBody", g.lerp(albedo, body_albedo, fade), albedo)
+    normal = ground_choice("PlanetBody", g.normalize(g.lerp(normal, body_normal, fade)), normal)
     g.slab(g.conserve(albedo, f0), f0, None, rough, normal)
     return g.save()
 
@@ -1998,6 +2171,8 @@ CONTENT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "
 KEEP = {"M_SC_LightFunction.uasset"}
 SUFFIXES = ("", "_Masked", "_TwoSided", "_Masked_TwoSided")
 AGAIN = {f"{stem}{suffix}.uasset" for name in ONLY for stem in (name, "MI" + name[1:]) for suffix in SUFFIXES}
+if "M_SC_Ground" in ONLY:
+    AGAIN.add("MF_SC_PlanetFace.uasset")
 for entry in (os.listdir(CONTENT) if os.path.isdir(CONTENT) else []):
     path = os.path.join(CONTENT, entry)
     if ONLY:
@@ -2075,7 +2250,7 @@ MASTERS = {
     "M_SC_Vegetation_LeafTurn": lambda n: vegetation_master(rigid_leaves=True),
     "M_SC_Organic": lambda n: variants(organic_master(n, False), SIDED),
     "M_SC_Organic_Wind": lambda n: variants(organic_master(n, True), SIDED),
-    "M_SC_Ground": lambda n: ground_master(),
+    "M_SC_Ground": lambda n: variants(ground_master(), SIDED),
     "M_SC_Outdoors": lambda n: outdoors_master(),
 }
 if ONLY - set(MASTERS):

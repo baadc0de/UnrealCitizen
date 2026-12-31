@@ -8,6 +8,9 @@ use std::path::PathBuf;
 pub(crate) struct Options {
     #[arg(long)]
     key: PathBuf,
+    /// Include a resolved sand surface for the planet ground material.
+    #[arg(long)]
+    planet_ground: bool,
     directory: PathBuf,
 }
 
@@ -16,7 +19,11 @@ pub(crate) fn run(session: &Session, options: Options) -> Result<()> {
         .with_context(|| format!("reading {}", options.key.display()))?;
     let key: Key = serde_json::from_slice(&bytes)
         .with_context(|| format!("parsing {}", options.key.display()))?;
-    let kit = session.export_kit(key, &options.directory)?;
+    let kit = if options.planet_ground {
+        session.export_planet_kit(key, &options.directory)?
+    } else {
+        session.export_kit(key, &options.directory)?
+    };
     println!(
         "{} {} bytes {} meshes={} archive={}",
         options.directory.join("kit.json").display(),
