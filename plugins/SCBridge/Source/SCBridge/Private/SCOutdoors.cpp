@@ -17,6 +17,7 @@ namespace
 // depth is too coarse at the ship's gear. The last one ends beyond the horizon of the air's round body for a camera up to 7 km high.
 struct FSquare { double SizeM, BelowCm; };
 constexpr FSquare Squares[] = {{400, 0}, {4000, 3}, {40000, 15}, {300000, 80}};
+constexpr const TCHAR* Weathers[] = {TEXT("clear"), TEXT("broken"), TEXT("deck"), TEXT("storm")};
 }
 
 bool FSCOutdoors::IsListed()
@@ -34,6 +35,18 @@ FString FSCOutdoors::Restorable(const FString& Saved, bool bListed)
 FVector FSCOutdoors::ToSun(float Height, float Heading)
 {
     return FRotator(Height, Heading, 0).Vector();
+}
+
+const TCHAR* FSCOutdoors::WeatherId(ESCSkyWeather Weather)
+{
+    return Weathers[uint8(Weather)];
+}
+
+TOptional<ESCSkyWeather> FSCOutdoors::ParseWeather(const FString& Name)
+{
+    for (uint8 I = 0; I < UE_ARRAY_COUNT(Weathers); ++I)
+        if (Name.Equals(Weathers[I], ESearchCase::IgnoreCase)) return ESCSkyWeather(I);
+    return {};
 }
 
 void FSCOutdoors::Enter(UWorld& World, double FloorZ)
@@ -85,9 +98,17 @@ void FSCOutdoors::Enter(UWorld& World, double FloorZ)
 
 void FSCOutdoors::SetSun(float Height, float Heading)
 {
-    FSCSkyState State;
-    State.ToSun = ToSun(Height, Heading);
-    Sky.Apply(State);
+    SkyState.ToSun = ToSun(Height, Heading);
+    Sky.Apply(SkyState);
+}
+
+void FSCOutdoors::SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double> CloudTime)
+{
+    SkyState.Clouds.Weather = Weather;
+    SkyState.Clouds.bLow = bLow;
+    SkyState.Clouds.bDrift = !CloudTime.IsSet();
+    SkyState.Clouds.WindKm = CloudTime.Get(0) * FVector2D(0.014, 0.005);
+    Sky.Apply(SkyState);
 }
 
 void FSCOutdoors::Leave()
@@ -95,4 +116,5 @@ void FSCOutdoors::Leave()
     if (AActor* Actor = Ground.Get(); Actor && Actor->GetWorld() && !Actor->GetWorld()->bIsTearingDown) Actor->Destroy();
     Ground.Reset();
     Sky.Remove();
+    SkyState = {};
 }

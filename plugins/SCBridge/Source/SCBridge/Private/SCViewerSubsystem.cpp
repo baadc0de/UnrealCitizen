@@ -869,6 +869,15 @@ void USCViewerSubsystem::SetSun(float Height, float Heading, bool bSave)
     if (bSave) Settings->Save();
 }
 
+void USCViewerSubsystem::SetWeather(ESCSkyWeather Weather, bool bLow, bool bSave, TOptional<double> CloudTime)
+{
+    USCViewerSettings* Settings = USCViewerSettings::Get();
+    Settings->OutdoorsWeather = FSCOutdoors::WeatherId(Weather);
+    Settings->bLowCloudQuality = bLow;
+    if (Outdoors) Outdoors->SetWeather(Weather, bLow, CloudTime);
+    if (bSave) Settings->Save();
+}
+
 void USCViewerSubsystem::SetSpaceSunLux(float Lux)
 {
     SpaceSunLux = FMath::Max(Lux, 0.f);
@@ -957,6 +966,7 @@ void USCViewerSubsystem::StepOutdoors()
     Outdoors->Enter(*World, ViewerFloorZ);
     const USCViewerSettings* Settings = USCViewerSettings::Get();
     SetSun(Settings->SunHeight, Settings->SunHeading, false);
+    SetWeather(FSCOutdoors::ParseWeather(Settings->OutdoorsWeather).Get(ESCSkyWeather::Clear), Settings->bLowCloudQuality, false);
     SCLook::UpdateShortRangeAO(World);
     if (ASCViewerPawn* Pawn = GetViewerPawn()) Pawn->SetOrbitObstacle(OrbitObstacle());
 }

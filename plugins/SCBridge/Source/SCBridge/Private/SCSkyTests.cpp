@@ -7,6 +7,7 @@
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/VolumetricCloudComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
 #include "Engine/SkyLight.h"
@@ -14,6 +15,7 @@
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/AutomationTest.h"
+#include "Materials/MaterialInstanceDynamic.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -92,6 +94,7 @@ bool FSCSkyInstallTest::RunTest(const FString&)
         TestEqual(TEXT("the level's sun keeps its strength"), Sun->GetLightComponent()->Intensity, 5000.f);
         TestTrue(TEXT("and shines into rooms"), ReachesRooms(*Sun));
         Sky.Apply(FSCSkyState());
+        TestEqual(TEXT("a prepared sky gains no cloud layer"), Level.Count<AVolumetricCloud>(), 0);
         TestFalse(TEXT("it turns"), Sun->GetActorRotation().Equals(Before, 1));
         Sky.Remove();
         TestEqual(TEXT("a level keeps its own"), Level.Skies(), One);
@@ -110,6 +113,49 @@ bool FSCSkyInstallTest::RunTest(const FString&)
         Sky.Remove();
         TestTrue(TEXT("without the sky the level's sun still shines into that room"), ReachesRooms(*Sun));
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkyCloudTest, "SCBridge.Sky.Clouds", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSkyCloudTest::RunTest(const FString&)
+{
+    FTestWorld Level;
+    FSCSky Sky;
+    FSCSkyState State;
+    Sky.Install(*Level.World);
+    if (!Sky.GetSun()) return false;
+    auto* Light = CastChecked<UDirectionalLightComponent>(Sky.GetSun()->GetLightComponent());
+    const bool bOldCloudShadows = Light->bCastCloudShadows;
+    auto Count = [&] { return Level.Count<AVolumetricCloud>(); };
+    TestEqual(TEXT("clear installs no renderable cloud"), Count(), 0);
+    State.Clouds.Weather = ESCSkyWeather::Broken;
+    State.Clouds.WindKm = FVector2D(1, 2);
+    Sky.Apply(State);
+    TestEqual(TEXT("cloudy weather installs one layer"), Count(), 1);
+    TestTrue(TEXT("clouds shadow the sun"), Light->bCastCloudShadows);
+    if (!Sky.GetCloud()) return false;
+    auto* Cloud = Sky.GetCloud()->FindComponentByClass<UVolumetricCloudComponent>();
+    auto* Material = Cloud ? Cast<UMaterialInstanceDynamic>(Cloud->GetMaterial()) : nullptr;
+    if (!TestNotNull(TEXT("layer has a weather material"), Material)) return false;
+    UTexture* Coverage = Material->K2_GetTextureParameterValue(TEXT("Coverage"));
+    TestNotNull(TEXT("the material gets coverage"), Coverage);
+    TestEqual(TEXT("the material gets wind"), Material->K2_GetVectorParameterValue(TEXT("WindKm")), FLinearColor(1, 2, 0, 0));
+    State.Clouds.Seed = 7;
+    Sky.Apply(State);
+    TestTrue(TEXT("the seed changes the coverage input"), Coverage != Material->K2_GetTextureParameterValue(TEXT("Coverage")));
+    Coverage = Material->K2_GetTextureParameterValue(TEXT("Coverage"));
+    State.Clouds.Weather = ESCSkyWeather::Storm;
+    Sky.Apply(State);
+    TestTrue(TEXT("weather replaces coverage on the same layer"), Count() == 1 &&
+        Coverage != Material->K2_GetTextureParameterValue(TEXT("Coverage")));
+    State.Clouds.Weather = ESCSkyWeather::Clear;
+    Sky.Apply(State);
+    TestEqual(TEXT("clear tears the renderable layer down"), Count(), 0);
+    TestEqual(TEXT("clear restores the sun's cloud shadow setting"), bool(Light->bCastCloudShadows), bOldCloudShadows);
+    State.Clouds.Weather = ESCSkyWeather::Deck;
+    Sky.Apply(State);
+    Sky.Remove();
+    TestEqual(TEXT("remove takes the cloud layer along"), Count(), 0);
     return true;
 }
 

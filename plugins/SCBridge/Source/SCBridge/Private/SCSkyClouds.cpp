@@ -1,0 +1,268 @@
+#include "SCSky.h"
+#include "Async/ParallelFor.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Components/VolumetricCloudComponent.h"
+#include "Engine/DirectionalLight.h"
+#include "Engine/Texture2D.h"
+#include "Engine/VolumeTexture.h"
+#include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Math/RotationMatrix.h"
+
+namespace
+{
+constexpr float LayerBaseKm = 1.5f;
+constexpr float LayerHeightKm = 5.f;
+constexpr float WeatherTileKm = 96.f;
+
+uint8 Pack(float Value)
+{
+    return uint8(FMath::RoundToInt(255 * FMath::Clamp(Value, 0.f, 1.f)));
+}
+
+// The fixed weathers have the same coverage, base and top channels as the material's weather input.
+UTexture2D* MakeCoverage(ESCSkyWeather Weather, int32 Seed)
+{
+    constexpr int32 Side = 256;
+    struct FProfile { float Cover, Contrast, Base, Top, Relief; };
+    const FProfile Profiles[] = {{}, {0.41f, 1.45f, 0.06f, 0.53f, 0.36f},
+        {0.73f, 0.49f, 0.03f, 0.47f, 0.18f}, {0.79f, 0.75f, 0.02f, 0.78f, 0.36f}};
+    const FProfile& Profile = Profiles[uint8(Weather)];
+    UTexture2D* Map = UTexture2D::CreateTransient(Side, Side, PF_B8G8R8A8);
+    if (!Map) return nullptr;
+    Map->SRGB = false;
+    Map->Filter = TF_Bilinear;
+    Map->AddressX = Map->AddressY = TA_Wrap;
+    auto& Bulk = Map->GetPlatformData()->Mips[0].BulkData;
+    auto* Pixels = static_cast<FColor*>(Bulk.Lock(LOCK_READ_WRITE));
+    FRandomStream Random(Seed);
+    const FVector2D Phase(Random.FRandRange(-256, 256), Random.FRandRange(-256, 256));
+    const auto Periodic = [&](FVector2D UV, double Scale) {
+        const FVector2D P = UV * Scale + Phase;
+        const FVector2D W = UV * UV * (FVector2D(3, 3) - 2 * UV);
+        const auto Noise = [&](double X, double Y) { return FMath::PerlinNoise2D(P - FVector2D(X, Y)); };
+        return FMath::Lerp(FMath::Lerp(Noise(0, 0), Noise(Scale, 0), W.X),
+            FMath::Lerp(Noise(0, Scale), Noise(Scale, Scale), W.X), W.Y);
+    };
+    for (int32 Y = 0; Y < Side; ++Y)
+        for (int32 X = 0; X < Side; ++X)
+        {
+            const FVector2D UV((X + 0.5) / Side, (Y + 0.5) / Side);
+            const float Front = Periodic(UV, 7) + 0.42f * Periodic(UV, 17);
+            const float Top = Profile.Top + Profile.Relief * Front;
+            Pixels[Y * Side + X] = FColor(Pack(Profile.Cover + Profile.Contrast * Front),
+                Pack(Profile.Base + 0.05f * Periodic(UV, 9)), Pack(Top), 255);
+        }
+    Bulk.Unlock();
+    Map->UpdateResource();
+    return Map;
+}
+
+class FCellNoise
+{
+public:
+    FCellNoise(int32 InSide, FRandomStream& Random) : Side(InSide)
+    {
+        for (int32 I = 0; I < Side * Side * Side; ++I)
+        {
+            const float X = Random.GetFraction(), Y = Random.GetFraction(), Z = Random.GetFraction();
+            Points.Emplace(X, Y, Z);
+            Gradients.Add(FVector3f(Random.VRand()));
+        }
+    }
+
+    float Billow(FVector3f P) const
+    {
+        P *= Side;
+        const FIntVector Cell = Floor(P);
+        const FVector3f F = P - FVector3f(Cell);
+        float Nearest = 3.f;
+        for (int32 Z = -1; Z <= 1; ++Z)
+            for (int32 Y = -1; Y <= 1; ++Y)
+                for (int32 X = -1; X <= 1; ++X)
+                {
+                    const FIntVector Step(X, Y, Z);
+                    Nearest = FMath::Min(Nearest, (FVector3f(Step) + Points[Index(Cell + Step)] - F).SizeSquared());
+                }
+        return FMath::Max(0.f, 1.f - FMath::Sqrt(Nearest));
+    }
+
+    float Gradient(FVector3f P) const
+    {
+        P *= Side;
+        const FIntVector Cell = Floor(P);
+        const FVector3f F = P - FVector3f(Cell);
+        const FVector3f W = F * F * (FVector3f(3) - F * 2);
+        const auto Corner = [&](FIntVector Step) { return Gradients[Index(Cell + Step)] | (F - FVector3f(Step)); };
+        const auto Row = [&](int32 Y, int32 Z) { return FMath::Lerp(Corner({0, Y, Z}), Corner({1, Y, Z}), W.X); };
+        return FMath::Clamp(0.5f + FMath::Lerp(FMath::Lerp(Row(0, 0), Row(1, 0), W.Y),
+            FMath::Lerp(Row(0, 1), Row(1, 1), W.Y), W.Z), 0.f, 1.f);
+    }
+
+private:
+    static FIntVector Floor(FVector3f P) { return {FMath::FloorToInt(P.X), FMath::FloorToInt(P.Y), FMath::FloorToInt(P.Z)}; }
+    int32 Index(FIntVector Cell) const
+    {
+        const int32 Mask = Side - 1;
+        return ((Cell.Z & Mask) * Side + (Cell.Y & Mask)) * Side + (Cell.X & Mask);
+    }
+    int32 Side;
+    TArray<FVector3f> Points, Gradients;
+};
+
+UVolumeTexture* DetailNoise()
+{
+    static TWeakObjectPtr<UVolumeTexture> Cached;
+    if (Cached.IsValid()) return Cached.Get();
+    constexpr int32 Side = 128;
+    UVolumeTexture* Texture = UVolumeTexture::CreateTransient(Side, Side, Side, PF_B8G8R8A8);
+    if (!Texture) return nullptr;
+    Texture->SRGB = false;
+    Texture->Filter = TF_Bilinear;
+    Texture->AddressMode = TA_Wrap;
+    auto& Bulk = Texture->GetPlatformData()->Mips[0].BulkData;
+    auto* Voxels = static_cast<FColor*>(Bulk.Lock(LOCK_READ_WRITE));
+    FRandomStream Random(39517);
+    const FCellNoise Broad(4, Random), Middle(8, Random), Fine(16, Random);
+    ParallelFor(Side, [&](int32 Z) {
+        for (int32 Y = 0; Y < Side; ++Y)
+            for (int32 X = 0; X < Side; ++X)
+            {
+                const FVector3f P = (FVector3f(X, Y, Z) + FVector3f(0.5f)) / Side;
+                const float G = Broad.Billow(P), B = Middle.Billow(P);
+                const float Billows = 0.57f * G + 0.28f * B + 0.15f * Fine.Billow(P);
+                Voxels[(Z * Side + Y) * Side + X] = FColor(
+                    Pack(FMath::Lerp(Billows, 1.f, 0.65f * Broad.Gradient(P))), Pack(G), Pack(B), 255);
+            }
+    });
+    Bulk.Unlock();
+    Texture->UpdateResource();
+    Cached = Texture;
+    return Texture;
+}
+}
+
+// The renderer's ray-length ramp and history apply to the process while a shared sky draws clouds.
+class FSCCloudSampling
+{
+public:
+    static TSharedRef<FSCCloudSampling> Hold()
+    {
+        static TWeakPtr<FSCCloudSampling> Held;
+        auto Instance = Held.Pin();
+        if (!Instance) Held = Instance = MakeShared<FSCCloudSampling>();
+        return Instance.ToSharedRef();
+    }
+
+    FSCCloudSampling()
+    {
+        Visit([](IConsoleVariable& C, float Value) { C.Set(Value, ECVF_SetByTemp, TEXT("SCClouds")); });
+    }
+    ~FSCCloudSampling()
+    {
+        Visit([](IConsoleVariable& C, float) { C.Unset(ECVF_SetByTemp, TEXT("SCClouds")); });
+    }
+
+private:
+    template <typename F> static void Visit(F Apply)
+    {
+        const struct { const TCHAR* Name; float Value; } Settings[] = {
+            {TEXT("r.VolumetricCloud.DistanceToSampleMaxCount"), 8.f},
+            {TEXT("r.VolumetricCloud.SampleMinCount"), 8.f},
+            {TEXT("r.VolumetricRenderTarget.MinimumDistanceKmToEnableReprojection"), 0.6f}};
+        for (const auto& Setting : Settings)
+            if (auto* C = IConsoleManager::Get().FindConsoleVariable(Setting.Name)) Apply(*C, Setting.Value);
+    }
+};
+
+void FSCSky::ApplyClouds(const FSCSkyState& State)
+{
+    const FSCSkyCloudState& Next = State.Clouds;
+    UWorld* World = Installed.Get();
+    if (!World || !State.bOn || Next.Weather == ESCSkyWeather::Clear)
+    {
+        RemoveClouds();
+        return;
+    }
+
+    UVolumetricCloudComponent* Layer = nullptr;
+    UMaterialInstanceDynamic* Material = nullptr;
+    if (!Cloud.IsValid())
+    {
+        RemoveClouds();
+        auto* Master = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_Cloud.M_SC_Cloud"));
+        UVolumeTexture* Noise = Master ? DetailNoise() : nullptr;
+        if (!Noise) return;
+        FActorSpawnParameters Params;
+        Params.ObjectFlags |= RF_Transient;
+        Params.OverrideLevel = World->PersistentLevel;
+        Cloud = World->SpawnActor<AVolumetricCloud>(Params);
+        if (!Cloud.IsValid()) return;
+        Layer = Cloud->FindComponentByClass<UVolumetricCloudComponent>();
+        Material = UMaterialInstanceDynamic::Create(Master, Layer);
+        Material->SetTextureParameterValue(TEXT("DetailNoise"), Noise);
+        Material->SetScalarParameterValue(TEXT("TileKm"), WeatherTileKm);
+        Layer->SetMaterial(Material);
+        Layer->SetLayerBottomAltitude(LayerBaseKm);
+        Layer->SetLayerHeight(LayerHeightKm);
+        Layer->SetbUsePerSampleAtmosphericLightTransmittance(true);
+        Layer->SetGroundAlbedo(FColor(105, 105, 105));
+        Layer->TracingMaxDistanceMode = EVolumetricCloudTracingMaxDistanceMode::DistanceFromCloudLayerEntryPoint;
+        CloudSampling = FSCCloudSampling::Hold();
+        if (ADirectionalLight* Light = Sun.Get())
+        {
+            auto* C = CastChecked<UDirectionalLightComponent>(Light->GetLightComponent());
+            RestoreCloudSun = [Weak = MakeWeakObjectPtr(C), bCast = bool(C->bCastCloudShadows),
+                               Extent = C->CloudShadowExtent, Scale = C->CloudShadowMapResolutionScale] {
+                if (auto* Saved = Weak.Get())
+                {
+                    Saved->bCastCloudShadows = bCast;
+                    Saved->CloudShadowExtent = Extent;
+                    Saved->CloudShadowMapResolutionScale = Scale;
+                    Saved->MarkRenderStateDirty();
+                }
+            };
+            C->bCastCloudShadows = true;
+            C->CloudShadowExtent = 12;
+            C->CloudShadowMapResolutionScale = 1;
+            C->MarkRenderStateDirty();
+        }
+    }
+    else
+    {
+        Layer = Cloud->FindComponentByClass<UVolumetricCloudComponent>();
+        Material = CastChecked<UMaterialInstanceDynamic>(Layer->GetMaterial());
+    }
+
+    if (Next.Weather != ShownClouds.Weather || Next.Seed != ShownClouds.Seed)
+    {
+        auto* Map = MakeCoverage(Next.Weather, Next.Seed);
+        if (!Map) { RemoveClouds(); return; }
+        Material->SetTextureParameterValue(TEXT("Coverage"), Map);
+    }
+    if (ShownClouds.Weather == ESCSkyWeather::Clear || Next.bLow != ShownClouds.bLow)
+    {
+        Layer->SetViewSampleCountScale(Next.bLow ? 1.5f : 2.f);
+        Layer->SetTracingMaxDistance(Next.bLow ? 18.f : 26.f);
+    }
+    const FMatrix Basis = FRotationMatrix::MakeFromZ(State.Up.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector));
+    const FVector X = Basis.GetUnitAxis(EAxis::X), Y = Basis.GetUnitAxis(EAxis::Y);
+    Material->SetVectorParameterValue(TEXT("East"), FLinearColor(X.X, X.Y, X.Z, 0));
+    Material->SetVectorParameterValue(TEXT("North"), FLinearColor(Y.X, Y.Y, Y.Z, 0));
+    Material->SetVectorParameterValue(TEXT("WindKm"), FLinearColor(Next.WindKm.X, Next.WindKm.Y, Next.bDrift ? 1 : 0, 0));
+    ShownClouds = Next;
+}
+
+void FSCSky::RemoveClouds()
+{
+    if (UWorld* World = Installed.Get(); World && !World->bIsTearingDown)
+    {
+        if (Cloud.IsValid()) Cloud->Destroy();
+        if (RestoreCloudSun) RestoreCloudSun();
+    }
+    RestoreCloudSun = nullptr;
+    Cloud.Reset();
+    CloudSampling.Reset();
+    ShownClouds = {};
+}
