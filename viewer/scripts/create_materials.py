@@ -2223,15 +2223,14 @@ WEATHER_SCALARS = (
     "ShelterActive", "ShelterInvWidth", "ShelterTopOffset", "ShelterSpan", "ShelterBias",
     "Wetness", "RainIntensity", "SnowAmount", "SnowIntensity", "WeatherTime",
 )
-WEATHER_VECTORS = ("ShelterOrigin", "ShelterRight", "ShelterForward", "ShelterUp", "WeatherWind")
+WEATHER_VECTORS = ("ShelterOriginHi", "ShelterOriginLo", "ShelterRight", "ShelterForward", "ShelterUp", "WeatherWind")
 SHELTER_DEBUG_HLSL = """float3 col = SceneColor.rgb;
 if (ShelterActive < 0.5 || SceneDepth.r > 200000.0) return col;
-float3 rel = WorldPos - ShelterOrigin.xyz;
-float2 uv = float2(dot(rel, ShelterRight.xyz), dot(rel, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
+float2 uv = float2(dot(RelPos, ShelterRight.xyz), dot(RelPos, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
 if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return col;
 float border = (uv.x < 0.004 || uv.x > 0.996 || uv.y < 0.004 || uv.y > 0.996) ? 1.0 : 0.0;
 float d = Texture2DSampleLevel(ShelterTex, ShelterTexSampler, uv, 0).r;
-float h = dot(rel, ShelterUp.xyz);
+float h = dot(RelPos, ShelterUp.xyz);
 float shelterH = ShelterTopOffset - d;
 float sheltered = (d > 0.0 && h < shelterH - ShelterBias) ? 1.0 : 0.0;
 float3 tint = sheltered > 0.5 ? float3(0.95, 0.22, 0.12) : float3(0.12, 0.72, 0.92);
@@ -2272,7 +2271,7 @@ def shelter_render_target():
     rt.set_editor_property("render_target_format", unreal.TextureRenderTargetFormat.RTF_R32F)
     rt.set_editor_property("size_x", 512)
     rt.set_editor_property("size_y", 512)
-    rt.set_editor_property("clear_color", unreal.LinearColor(12000.0, 0.0, 0.0, 0.0))
+    rt.set_editor_property("clear_color", unreal.LinearColor(100000.0, 0.0, 0.0, 0.0))
     rt.set_editor_property("auto_generate_mips", False)
     rt.set_editor_property("srgb", False)
     rt.set_editor_property("filter", unreal.TextureFilter.TF_NEAREST)
@@ -2291,11 +2290,16 @@ def shelter_debug_master():
     scene_color = (g.node(unreal.MaterialExpressionSceneTexture, scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0), "Color")
     scene_depth = (g.node(unreal.MaterialExpressionSceneTexture, scene_texture_id=unreal.SceneTextureId.PPI_SCENE_DEPTH), "Color")
     world_pos = (g.node(unreal.MaterialExpressionWorldPosition), "")
+    origin_hi = g.op(unreal.MaterialExpressionComponentMask, g.collection("ShelterOriginHi", vector=True, of=Graph.weather_collection),
+                     names=("",), r=True, g=True, b=True, a=False)
+    origin_lo = g.op(unreal.MaterialExpressionComponentMask, g.collection("ShelterOriginLo", vector=True, of=Graph.weather_collection),
+                     names=("",), r=True, g=True, b=True, a=False)
+    rel_pos = g.sub(g.sub(world_pos, origin_hi), origin_lo)
     tex = (g.node(unreal.MaterialExpressionTextureObject, texture=Graph.shelter_rt, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), "")
-    pins = dict(SceneColor=scene_color, SceneDepth=scene_depth, WorldPos=world_pos, ShelterTex=tex)
-    for name in WEATHER_SCALARS[:5]:
+    pins = dict(SceneColor=scene_color, SceneDepth=scene_depth, RelPos=rel_pos, ShelterTex=tex)
+    for name in ("ShelterActive", "ShelterInvWidth", "ShelterTopOffset", "ShelterBias"):
         pins[name] = g.collection(name, of=Graph.weather_collection)
-    for name in WEATHER_VECTORS[:4]:
+    for name in ("ShelterRight", "ShelterForward", "ShelterUp"):
         pins[name] = g.collection(name, vector=True, of=Graph.weather_collection)
     colour = g.custom(SHELTER_DEBUG_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, **pins)
     out = g.node(unreal.MaterialExpressionSubstratePostProcess)

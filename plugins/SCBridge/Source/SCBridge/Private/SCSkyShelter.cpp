@@ -1,5 +1,5 @@
-// FSCSkyShelter: snapped top-down orthographic sky-openness height capture, exterior M_SC_Glass capture-only
-// depth proxies, MPC_SCWeather parameter push and the sc.Weather.ShelterView debug overlay (WP-Y6 PR 1).
+// FSCSkyShelter: snapped top-down orthographic sky-openness height capture, exterior/canopy M_SC_Glass
+// capture-only depth proxies, MPC_SCWeather parameter push and the sc.Weather.ShelterView debug overlay (WP-Y6 PR 1).
 #include "SCSkyShelter.h"
 #include "SCLook.h"
 #include "SCMaterialBuilder.h"
@@ -8,6 +8,7 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PostProcessComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/SceneCaptureComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -29,9 +30,11 @@
 #include "MaterialDomain.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionCollectionParameter.h"
+#include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionSceneTexture.h"
 #include "Materials/MaterialExpressionSubstrate.h"
+#include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureObject.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Misc/PackageName.h"
@@ -44,7 +47,7 @@ namespace
 {
 TAutoConsoleVariable<int32> CVarShelterView(
     TEXT("sc.Weather.ShelterView"), 0,
-    TEXT("Overlay the sky-openness shelter map over the scene (1 = sheltered red/amber, open cyan; 0 = off)."),
+    TEXT("Overlay the sky-openness shelter map over the scene (1 = sheltered red, open cyan; 0 = off)."),
     ECVF_Default);
 
 TAutoConsoleVariable<int32> CVarShelterEveryFrame(
@@ -58,8 +61,23 @@ constexpr const TCHAR* ScalarNames[] = {
     TEXT("Wetness"), TEXT("RainIntensity"), TEXT("SnowAmount"), TEXT("SnowIntensity"), TEXT("WeatherTime"),
 };
 constexpr const TCHAR* VectorNames[] = {
-    TEXT("ShelterOrigin"), TEXT("ShelterRight"), TEXT("ShelterForward"), TEXT("ShelterUp"), TEXT("WeatherWind"),
+    TEXT("ShelterOriginHi"), TEXT("ShelterOriginLo"), TEXT("ShelterRight"), TEXT("ShelterForward"), TEXT("ShelterUp"),
+    TEXT("WeatherWind"),
 };
+
+// Game-thread list of live canopy depth proxies so other scene captures exclude them in O(proxies).
+TArray<TWeakObjectPtr<UPrimitiveComponent>> GLiveShelterProxies;
+
+void RegisterShelterProxy(UPrimitiveComponent* Proxy)
+{
+    GLiveShelterProxies.RemoveAllSwap([](const TWeakObjectPtr<UPrimitiveComponent>& P) { return !P.IsValid(); });
+    if (Proxy) GLiveShelterProxies.AddUnique(Proxy);
+}
+
+void UnregisterShelterProxy(UPrimitiveComponent* Proxy)
+{
+    GLiveShelterProxies.RemoveAllSwap([Proxy](const TWeakObjectPtr<UPrimitiveComponent>& P) { return !P.IsValid() || P.Get() == Proxy; });
+}
 
 UMaterialParameterCollection* LoadWeatherMpc()
 {
@@ -82,9 +100,19 @@ uint64 HashCombine64(uint64 A, uint64 B)
     return A;
 }
 
-uint64 QuantizeCm(double V)
+uint64 QuantizeTexel(double V)
 {
-    return uint64(FMath::FloorToInt64(V * 2.0 + 0.5)); // 0.5 cm bucket filters float noise while catching any door/ship move
+    return uint64(FMath::FloorToInt64(V / FSCSkyShelter::TexelCm + 0.5));
+}
+
+bool SphereOverlapsWindow(const FBoxSphereBounds& Bounds, const FSCSkyShelterBasis& Window)
+{
+    const FVector Rel = Bounds.Origin - Window.Origin;
+    const double R = double(Bounds.SphereRadius);
+    const double HalfW = double(Window.WidthCm) * 0.5 + R;
+    if (FMath::Abs(Rel | Window.Right) > HalfW || FMath::Abs(Rel | Window.Forward) > HalfW) return false;
+    const double H = Rel | Window.Up;
+    return H + R >= double(Window.TopOffsetCm - Window.SpanCm) && H - R <= double(Window.TopOffsetCm);
 }
 
 bool IsExteriorGlassComponent(const UStaticMeshComponent* Comp)
@@ -106,23 +134,17 @@ bool IsExteriorGlassComponent(const UStaticMeshComponent* Comp)
     return false;
 }
 
-bool VehicleHasOpenExteriorDoor(const ASCVehicle& Vehicle)
-{
-    for (int32 I = 0; I < Vehicle.Doors.Num(); ++I)
-        if (Vehicle.IsDoorOpen(I)) return true;
-    return false;
-}
-
 #if WITH_EDITOR
+// RelPos arrives pre-subtracted via two LWC MaterialExpressionSubtract nodes (WorldPos - ShelterOriginHi - ShelterOriginLo)
+// so coordinates at 10,000 km retain sub-millimetre float32 accuracy before entering the custom node.
 constexpr const TCHAR* ShelterDebugHlsl = TEXT(R"(
 float3 col = SceneColor.rgb;
 if (ShelterActive < 0.5 || SceneDepth.r > 200000.0) return col;
-float3 rel = WorldPos - ShelterOrigin.xyz;
-float2 uv = float2(dot(rel, ShelterRight.xyz), dot(rel, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
+float2 uv = float2(dot(RelPos, ShelterRight.xyz), dot(RelPos, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
 if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return col;
 float border = (uv.x < 0.004 || uv.x > 0.996 || uv.y < 0.004 || uv.y > 0.996) ? 1.0 : 0.0;
 float d = Texture2DSampleLevel(ShelterTex, ShelterTexSampler, uv, 0).r;
-float h = dot(rel, ShelterUp.xyz);
+float h = dot(RelPos, ShelterUp.xyz);
 float shelterH = ShelterTopOffset - d;
 float sheltered = (d > 0.0 && h < shelterH - ShelterBias) ? 1.0 : 0.0;
 float3 tint = sheltered > 0.5 ? float3(0.95, 0.22, 0.12) : float3(0.12, 0.72, 0.92);
@@ -223,12 +245,25 @@ void BakeWeatherAssets()
             if (P.ParameterName == E->ParameterName) E->ParameterId = P.Id;
         return E;
     };
+    auto MaskRgb = [&](UMaterialExpression* Src) -> UMaterialExpressionComponentMask* {
+        auto* M = AddExpr.template operator()<UMaterialExpressionComponentMask>();
+        M->R = 1; M->G = 1; M->B = 1; M->A = 0;
+        M->Input.Expression = Src;
+        return M;
+    };
 
     auto* SceneColor = AddExpr.template operator()<UMaterialExpressionSceneTexture>();
     SceneColor->SceneTextureId = PPI_PostProcessInput0;
     auto* SceneDepth = AddExpr.template operator()<UMaterialExpressionSceneTexture>();
     SceneDepth->SceneTextureId = PPI_SceneDepth;
     auto* WorldPos = AddExpr.template operator()<UMaterialExpressionWorldPosition>();
+    auto* SubHi = AddExpr.template operator()<UMaterialExpressionSubtract>();
+    SubHi->A.Expression = WorldPos;
+    SubHi->B.Expression = MaskRgb(AddMpc(TEXT("ShelterOriginHi")));
+    auto* RelPos = AddExpr.template operator()<UMaterialExpressionSubtract>();
+    RelPos->A.Expression = SubHi;
+    RelPos->B.Expression = MaskRgb(AddMpc(TEXT("ShelterOriginLo")));
+
     auto* ShelterTex = AddExpr.template operator()<UMaterialExpressionTextureObject>();
     ShelterTex->Texture = RT;
     ShelterTex->SamplerType = SAMPLERTYPE_LinearColor;
@@ -246,14 +281,12 @@ void BakeWeatherAssets()
     };
     Wire(TEXT("SceneColor"), SceneColor);
     Wire(TEXT("SceneDepth"), SceneDepth);
-    Wire(TEXT("WorldPos"), WorldPos);
+    Wire(TEXT("RelPos"), RelPos);
     Wire(TEXT("ShelterTex"), ShelterTex);
     Wire(TEXT("ShelterActive"), AddMpc(TEXT("ShelterActive")));
     Wire(TEXT("ShelterInvWidth"), AddMpc(TEXT("ShelterInvWidth")));
     Wire(TEXT("ShelterTopOffset"), AddMpc(TEXT("ShelterTopOffset")));
-    Wire(TEXT("ShelterSpan"), AddMpc(TEXT("ShelterSpan")));
     Wire(TEXT("ShelterBias"), AddMpc(TEXT("ShelterBias")));
-    Wire(TEXT("ShelterOrigin"), AddMpc(TEXT("ShelterOrigin")));
     Wire(TEXT("ShelterRight"), AddMpc(TEXT("ShelterRight")));
     Wire(TEXT("ShelterForward"), AddMpc(TEXT("ShelterForward")));
     Wire(TEXT("ShelterUp"), AddMpc(TEXT("ShelterUp")));
@@ -300,6 +333,16 @@ FVector FSCSkyShelterBasis::Snap(const FVector& Position, const FVector& Right, 
     return Right * R + Forward * F + Up * U;
 }
 
+void FSCSkyShelterBasis::SplitOrigin(const FVector& InOrigin, FVector3f& OutHi, FVector3f& OutLo)
+{
+    const FVector Coarse(FMath::FloorToDouble(InOrigin.X / OriginGridCm) * OriginGridCm,
+                         FMath::FloorToDouble(InOrigin.Y / OriginGridCm) * OriginGridCm,
+                         FMath::FloorToDouble(InOrigin.Z / OriginGridCm) * OriginGridCm);
+    const FVector Rest = InOrigin - Coarse;
+    OutHi = FVector3f(float(Coarse.X), float(Coarse.Y), float(Coarse.Z));
+    OutLo = FVector3f(float(Rest.X), float(Rest.Y), float(Rest.Z));
+}
+
 FRotator FSCSkyShelterBasis::CameraRotation() const
 {
     // Camera +X (look direction) = -Up, camera +Y (screen right) = +Right, camera +Z (screen up) = (-Up) x Right = -Forward.
@@ -324,6 +367,19 @@ void FSCSkyShelter::ZeroParameters(UWorld* World)
     if (!Inst) return;
     for (const TCHAR* Name : ScalarNames) Inst->SetScalarParameterValue(Name, 0.f);
     for (const TCHAR* Name : VectorNames) Inst->SetVectorParameterValue(Name, FLinearColor(0.f, 0.f, 0.f, 0.f));
+}
+
+void FSCSkyShelter::ExcludeProxies(USceneCaptureComponent* OtherCapture)
+{
+    if (!OtherCapture) return;
+    UWorld* World = OtherCapture->GetWorld();
+    OtherCapture->HiddenComponents.RemoveAllSwap([](const TWeakObjectPtr<UPrimitiveComponent>& C) { return !C.IsValid(); });
+    GLiveShelterProxies.RemoveAllSwap([](const TWeakObjectPtr<UPrimitiveComponent>& P) { return !P.IsValid(); });
+    for (const TWeakObjectPtr<UPrimitiveComponent>& Proxy : GLiveShelterProxies)
+    {
+        if (UPrimitiveComponent* Comp = Proxy.Get(); Comp && (!World || Comp->GetWorld() == World))
+            OtherCapture->HideComponent(Comp);
+    }
 }
 
 bool FSCSkyShelter::ShouldCapture() const
@@ -512,7 +568,10 @@ void FSCSkyShelter::SyncGlassProxies(UWorld& World)
     for (const TWeakObjectPtr<UStaticMeshComponent>& Key : Stale)
     {
         if (TWeakObjectPtr<UStaticMeshComponent>* Found = GlassProxies.Find(Key); Found && Found->IsValid())
+        {
+            UnregisterShelterProxy(Found->Get());
             Found->Get()->DestroyComponent();
+        }
         GlassProxies.Remove(Key);
     }
 
@@ -552,8 +611,18 @@ void FSCSkyShelter::SyncGlassProxies(UWorld& World)
                 Proxy = NewObject<UStaticMeshComponent>(Vehicle, NAME_None, RF_Transient);
                 Proxy->SetStaticMesh(Comp->GetStaticMesh());
             }
+            // Isolate proxies completely from lighting, Lumen, distance fields, ray tracing, reflections and shadows.
             Proxy->SetCollisionEnabled(ECollisionEnabled::NoCollision);
             Proxy->SetCastShadow(false);
+            Proxy->bCastDynamicShadow = false;
+            Proxy->bCastStaticShadow = false;
+            Proxy->bCastContactShadow = false;
+            Proxy->bAffectDynamicIndirectLighting = false;
+            Proxy->bAffectIndirectLightingWhileHidden = false;
+            Proxy->bAffectDistanceFieldLighting = false;
+            Proxy->bVisibleInRayTracing = false;
+            Proxy->bVisibleInReflectionCaptures = false;
+            Proxy->bVisibleInRealTimeSkyCaptures = false;
             Proxy->SetVisibleInSceneCaptureOnly(true);
             const int32 NumMats = Comp->GetNumMaterials();
             for (int32 M = 0; M < NumMats; ++M)
@@ -566,6 +635,7 @@ void FSCSkyShelter::SyncGlassProxies(UWorld& World)
             Proxy->SetRelativeTransform(FTransform::Identity);
             Proxy->RegisterComponent();
             GlassProxies.Add(Comp, Proxy);
+            RegisterShelterProxy(Proxy);
         }
     }
     if (GlassProxies.Num() != PrevCount)
@@ -575,45 +645,42 @@ void FSCSkyShelter::SyncGlassProxies(UWorld& World)
 void FSCSkyShelter::DestroyGlassProxies()
 {
     for (auto& [Source, Proxy] : GlassProxies)
-        if (Proxy.IsValid()) Proxy->DestroyComponent();
+    {
+        if (Proxy.IsValid())
+        {
+            UnregisterShelterProxy(Proxy.Get());
+            Proxy->DestroyComponent();
+        }
+    }
     GlassProxies.Reset();
 }
 
-uint64 FSCSkyShelter::ComputeVehicleFingerprint(UWorld& World) const
+uint64 FSCSkyShelter::ComputeVehicleFingerprint(UWorld& World, const FSCSkyShelterBasis& Window) const
 {
     uint64 Hash = 14695981039346656037ULL;
     for (TActorIterator<ASCVehicle> It(&World); It; ++It)
     {
         const ASCVehicle* Vehicle = *It;
         if (!IsValid(Vehicle) || Vehicle->IsHidden()) continue;
-        Hash = HashCombine64(Hash, uint64(Vehicle->GetUniqueID()));
-        Hash = HashCombine64(Hash, Vehicle->PoseEvaluations);
-        const FTransform T = Vehicle->GetActorTransform();
-        Hash = HashCombine64(Hash, QuantizeCm(T.GetLocation().X));
-        Hash = HashCombine64(Hash, QuantizeCm(T.GetLocation().Y));
-        Hash = HashCombine64(Hash, QuantizeCm(T.GetLocation().Z));
-        const FQuat Q = T.GetRotation();
-        Hash = HashCombine64(Hash, QuantizeCm(Q.X * 1000.0));
-        Hash = HashCombine64(Hash, QuantizeCm(Q.Y * 1000.0));
-        Hash = HashCombine64(Hash, QuantizeCm(Q.Z * 1000.0));
-        Hash = HashCombine64(Hash, QuantizeCm(Q.W * 1000.0));
-        // Hash visible primitive bounds (excluding our scene-capture-only proxies) to catch any door, ramp or canopy motion.
+        // Hash only visible non-proxy primitives overlapping the capture window, quantized to whole texels.
         TInlineComponentArray<UPrimitiveComponent*> Prims(Vehicle);
         for (const UPrimitiveComponent* P : Prims)
         {
             if (!P || !P->IsRegistered() || !P->IsVisible() || P->bVisibleInSceneCaptureOnly) continue;
-            Hash = HashCombine64(Hash, QuantizeCm(P->Bounds.Origin.X));
-            Hash = HashCombine64(Hash, QuantizeCm(P->Bounds.Origin.Y));
-            Hash = HashCombine64(Hash, QuantizeCm(P->Bounds.Origin.Z));
-            Hash = HashCombine64(Hash, QuantizeCm(P->Bounds.BoxExtent.X));
-            Hash = HashCombine64(Hash, QuantizeCm(P->Bounds.BoxExtent.Y));
-            Hash = HashCombine64(Hash, QuantizeCm(P->Bounds.BoxExtent.Z));
+            if (!SphereOverlapsWindow(P->Bounds, Window)) continue;
+            Hash = HashCombine64(Hash, uint64(P->GetUniqueID()));
+            Hash = HashCombine64(Hash, QuantizeTexel(P->Bounds.Origin.X));
+            Hash = HashCombine64(Hash, QuantizeTexel(P->Bounds.Origin.Y));
+            Hash = HashCombine64(Hash, QuantizeTexel(P->Bounds.Origin.Z));
+            Hash = HashCombine64(Hash, QuantizeTexel(P->Bounds.BoxExtent.X));
+            Hash = HashCombine64(Hash, QuantizeTexel(P->Bounds.BoxExtent.Y));
+            Hash = HashCombine64(Hash, QuantizeTexel(P->Bounds.BoxExtent.Z));
         }
     }
     return Hash;
 }
 
-void FSCSkyShelter::UpdateView(const FVector& ViewPosition)
+void FSCSkyShelter::UpdateView(const FVector& ViewPosition, double NowSec)
 {
     LastViewPosition = ViewPosition;
     bHasView = true;
@@ -625,23 +692,31 @@ void FSCSkyShelter::UpdateView(const FVector& ViewPosition)
     USceneCaptureComponent2D* Cap = Capture.Get();
     if (!Cap) return;
 
-    const FSCSkyShelterBasis Candidate =
+    const double TimeSec = NowSec >= 0.0 ? NowSec : World->GetTimeSeconds();
+    const FSCSkyShelterBasis Frame =
         FSCSkyShelterBasis::Make(WantedUp, FVector::ZeroVector, DefaultWidthCm, DefaultTopOffsetCm, DefaultSpanCm, DefaultBiasCm);
-    const FVector Snapped = FSCSkyShelterBasis::Snap(ViewPosition, Candidate.Right, Candidate.Forward, Candidate.Up, SnapStepCm, VerticalSnapCm);
-    const uint64 VehicleHash = ComputeVehicleFingerprint(*World);
+    const FVector Snapped = FSCSkyShelterBasis::Snap(ViewPosition, Frame.Right, Frame.Forward, Frame.Up, SnapStepCm, VerticalSnapCm);
+    const FSCSkyShelterBasis Window =
+        FSCSkyShelterBasis::Make(WantedUp, Snapped, DefaultWidthCm, DefaultTopOffsetCm, DefaultSpanCm, DefaultBiasCm);
+    const uint64 VehicleHash = ComputeVehicleFingerprint(*World, Window);
 
     const bool bMovedCell = !bHasCapturedOnce || !Snapped.Equals(Basis.Origin, 1.0);
-    const bool bUpChanged = !bHasCapturedOnce || (Candidate.Up | Basis.Up) < 0.9999;
+    const bool bUpChanged = !bHasCapturedOnce || (Window.Up | Basis.Up) < 0.9999;
     const bool bVehiclesChanged = !bHasCapturedOnce || VehicleHash != LastVehicleHash;
+    const double SinceLast = TimeSec - LastCaptureTimeSec;
+    const bool bImmediate = bForceRecapture || bMovedCell || bUpChanged;
+    const bool bMoverDue = bVehiclesChanged && SinceLast >= MinRecaptureIntervalSec;
+    // Periodic refresh while wet catches non-vehicle movers (place doors, removed roofs) without actor registration.
+    const bool bPeriodicDue = bHasCapturedOnce && SinceLast >= MaxRefreshIntervalSec;
     const bool bEveryFrame = CVarShelterEveryFrame.GetValueOnGameThread() != 0;
     Cap->bCaptureEveryFrame = bEveryFrame;
 
     if (bVehiclesChanged || !bHasCapturedOnce) SyncGlassProxies(*World);
 
-    if (bForceRecapture || bMovedCell || bUpChanged || bVehiclesChanged || bEveryFrame)
+    if (bImmediate || bMoverDue || bPeriodicDue || bEveryFrame)
     {
         LastVehicleHash = VehicleHash;
-        TriggerCapture(*World, Snapped, Candidate.Up);
+        TriggerCapture(*World, Snapped, Window.Up, TimeSec);
     }
     else
     {
@@ -650,7 +725,7 @@ void FSCSkyShelter::UpdateView(const FVector& ViewPosition)
     }
 }
 
-void FSCSkyShelter::TriggerCapture(UWorld& World, const FVector& SnappedOrigin, const FVector& Up)
+void FSCSkyShelter::TriggerCapture(UWorld& World, const FVector& SnappedOrigin, const FVector& Up, double NowSec)
 {
     USceneCaptureComponent2D* Cap = Capture.Get();
     if (!Cap) return;
@@ -660,6 +735,7 @@ void FSCSkyShelter::TriggerCapture(UWorld& World, const FVector& SnappedOrigin, 
     if (!Cap->bCaptureEveryFrame) Cap->CaptureSceneDeferred();
 
     ++CaptureCount;
+    LastCaptureTimeSec = NowSec;
     bCaptureActive = true;
     bHasCapturedOnce = true;
     bForceRecapture = false;
@@ -679,6 +755,9 @@ void FSCSkyShelter::PushParameters(UWorld& World, bool bActive) const
         ZeroParameters(&World);
         return;
     }
+    FVector3f OriginHi, OriginLo;
+    FSCSkyShelterBasis::SplitOrigin(Basis.Origin, OriginHi, OriginLo);
+
     Inst->SetScalarParameterValue(TEXT("ShelterActive"), 1.f);
     Inst->SetScalarParameterValue(TEXT("ShelterInvWidth"), 1.f / Basis.WidthCm);
     Inst->SetScalarParameterValue(TEXT("ShelterTopOffset"), Basis.TopOffsetCm);
@@ -690,7 +769,8 @@ void FSCSkyShelter::PushParameters(UWorld& World, bool bActive) const
     Inst->SetScalarParameterValue(TEXT("SnowIntensity"), WeatherState.SnowIntensity);
     Inst->SetScalarParameterValue(TEXT("WeatherTime"), WeatherState.WeatherTime);
 
-    Inst->SetVectorParameterValue(TEXT("ShelterOrigin"), FLinearColor(float(Basis.Origin.X), float(Basis.Origin.Y), float(Basis.Origin.Z), 0.f));
+    Inst->SetVectorParameterValue(TEXT("ShelterOriginHi"), FLinearColor(OriginHi.X, OriginHi.Y, OriginHi.Z, 0.f));
+    Inst->SetVectorParameterValue(TEXT("ShelterOriginLo"), FLinearColor(OriginLo.X, OriginLo.Y, OriginLo.Z, 0.f));
     Inst->SetVectorParameterValue(TEXT("ShelterRight"), FLinearColor(float(Basis.Right.X), float(Basis.Right.Y), float(Basis.Right.Z), 0.f));
     Inst->SetVectorParameterValue(TEXT("ShelterForward"), FLinearColor(float(Basis.Forward.X), float(Basis.Forward.Y), float(Basis.Forward.Z), 0.f));
     Inst->SetVectorParameterValue(TEXT("ShelterUp"), FLinearColor(float(Basis.Up.X), float(Basis.Up.Y), float(Basis.Up.Z), 0.f));
@@ -729,44 +809,6 @@ void FSCSkyShelter::ApplyDebugOverlay(UWorld& World, bool bShow)
     PP->bEnabled = true;
 }
 
-bool FSCSkyShelter::IsOpenToSky(const FVector& WorldPoint) const
-{
-    UWorld* World = Installed.Get();
-    if (!World) return true;
-
-    // 1. Check room volumes (closed rooms stay dry in every case; also acts as fallback when capture is inactive or out of range).
-    bool bInAnyRoom = false;
-    bool bInClosedRoom = false;
-    for (TActorIterator<ASCVehicle> It(World); It; ++It)
-    {
-        const ASCVehicle* Vehicle = *It;
-        if (!IsValid(Vehicle) || Vehicle->IsHidden()) continue;
-        if (!Vehicle->IsInsideLightArea(WorldPoint)) continue;
-        bInAnyRoom = true;
-        // On a vehicle with authored doors all shut, force sheltered so closed rooms never leak across a texel seam.
-        if (!Vehicle->Doors.IsEmpty() && !VehicleHasOpenExteriorDoor(*Vehicle)) bInClosedRoom = true;
-    }
-    if (bInClosedRoom) return false;
-
-    // 2. Fallback when capture is off (Low quality / dry) or outside the snapped capture window: rely on room volumes.
-    FVector2D UV;
-    double PointHeight = 0.0;
-    if (!bCaptureActive || !Basis.Project(WorldPoint, UV, PointHeight)) return !bInAnyRoom;
-
-    // 3. Exact top-down test along -Up from the snapped capture ceiling (matching the orthographic DeviceDepth ray).
-    const FVector ColumnBase = Basis.Origin + Basis.Right * ((UV.X - 0.5) * double(Basis.WidthCm)) +
-                               Basis.Forward * ((UV.Y - 0.5) * double(Basis.WidthCm));
-    const FVector Start = ColumnBase + Basis.Up * double(Basis.TopOffsetCm);
-    const FVector End = Start - Basis.Up * double(Basis.SpanCm);
-
-    FCollisionQueryParams Query(TEXT("SCSkyShelterQuery"), true);
-    FHitResult Hit;
-    if (!World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Query)) return true;
-
-    const double ShelterHeight = (Hit.ImpactPoint - Basis.Origin) | Basis.Up;
-    return PointHeight >= ShelterHeight - double(Basis.BiasCm);
-}
-
 void FSCSkyShelter::Remove()
 {
     if (DebugToggleHandle.IsValid())
@@ -781,6 +823,7 @@ void FSCSkyShelter::Remove()
     WeatherState = {};
     WantedUp = FVector::UpVector;
     LastVehicleHash = 0;
+    LastCaptureTimeSec = -1e9;
     bSkyOn = false;
     bHasView = false;
     bCaptureActive = false;

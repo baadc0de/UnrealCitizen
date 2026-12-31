@@ -10,6 +10,7 @@ class ASCVehicle;
 class UMaterialInterface;
 class UMaterialParameterCollection;
 class UPostProcessComponent;
+class USceneCaptureComponent;
 class USceneCaptureComponent2D;
 class UStaticMeshComponent;
 class UTextureRenderTarget2D;
@@ -19,13 +20,15 @@ struct FSCSkyState;
 /** Orthonormal tangent frame around an arbitrary Up vector and its snapped orthographic capture window. */
 struct SCBRIDGE_API FSCSkyShelterBasis
 {
+    static constexpr double OriginGridCm = 65536.0; // exact 2^16 cm float32 grid step for far-origin LWC split
+
     FVector Up = FVector::UpVector;
     FVector Right = FVector::XAxisVector;
     FVector Forward = FVector::YAxisVector;
     FVector Origin = FVector::ZeroVector;
     float WidthCm = 8000.f;
-    float TopOffsetCm = 6000.f;
-    float SpanCm = 12000.f;
+    float TopOffsetCm = 50000.f;
+    float SpanCm = 100000.f;
     float BiasCm = 28.f;
 
     /** Builds a deterministic right-handed orthonormal frame from Up; (0,0,1) yields Right=+X, Forward=+Y. */
@@ -34,6 +37,8 @@ struct SCBRIDGE_API FSCSkyShelterBasis
     /** Snaps Position to LateralStepCm along Right/Forward and VerticalStepCm along Up. */
     static FVector Snap(const FVector& Position, const FVector& Right, const FVector& Forward, const FVector& Up,
                         double LateralStepCm, double VerticalStepCm);
+    /** Splits Origin into an exact float32 coarse grid multiple (OriginGridCm) and remainder for precision at 10,000 km. */
+    static void SplitOrigin(const FVector& InOrigin, FVector3f& OutHi, FVector3f& OutLo);
     /** Capture camera world location (Origin + Up * TopOffsetCm) and orientation (looking along -Up, +U=+Right, +V=+Forward). */
     FVector CameraLocation() const { return Origin + Up * double(TopOffsetCm); }
     FRotator CameraRotation() const;
@@ -46,7 +51,7 @@ struct SCBRIDGE_API FSCSkyWeatherState
 {
     /** True while active weather needs sky-openness shelter (rain, wetness, snow); false in dry weathers and hangars. */
     bool bNeedsShelter = false;
-    /** Low quality disables the depth capture and falls back to room volumes and DirtExterior. */
+    /** Low quality disables the depth capture (materials fall back to DirtExterior). */
     bool bLow = false;
     float Wetness = 0.f;
     float RainIntensity = 0.f;
@@ -56,7 +61,10 @@ struct SCBRIDGE_API FSCSkyWeatherState
     FVector WindCmS = FVector::ZeroVector;
 };
 
-/** Owns the snapped top-down shelter capture, exterior M_SC_Glass capture-only depth proxies, MPC_SCWeather push and debug view. */
+/**
+ * Owns the snapped top-down shelter capture, exterior/canopy M_SC_Glass capture-only depth proxies, MPC_SCWeather
+ * push and debug view. Intentional limit: one local view owns the single RT_SC_SkyShelter / MPC_SCWeather window.
+ */
 class SCBRIDGE_API FSCSkyShelter
 {
 public:
@@ -65,30 +73,32 @@ public:
     static constexpr const TCHAR* DebugMaterialPath = TEXT("/SCBridge/Materials/M_SC_ShelterDebug.M_SC_ShelterDebug");
 
     static constexpr int32 Resolution = 512;
-    static constexpr float DefaultWidthCm = 8000.f;        // 80 m window (15.6 cm / texel)
-    static constexpr float DefaultTopOffsetCm = 6000.f;    // 60 m above snapped camera along Up
-    static constexpr float DefaultSpanCm = 12000.f;        // 120 m total vertical depth span
-    static constexpr float DefaultBiasCm = 28.f;           // self-shadow / texel step margin
-    static constexpr double SnapStepCm = 200.0;            // 2 m lateral snap step
-    static constexpr double VerticalSnapCm = 1000.0;       // 10 m vertical snap step
-    static constexpr float MinCanopyRadiusCm = 20.f;       // skip tiny indicator lenses when proxying M_SC_Glass
+    static constexpr float DefaultWidthCm = 8000.f;          // 80 m window (15.625 cm / texel)
+    static constexpr double TexelCm = double(DefaultWidthCm) / double(Resolution); // 15.625 cm
+    static constexpr int32 SnapTexels = 16;                  // whole texels so edges never shimmer across snaps
+    static constexpr double SnapStepCm = TexelCm * double(SnapTexels); // 250 cm = 2.5 m
+    static constexpr double VerticalSnapCm = 1000.0;         // 10 m vertical snap step
+    static constexpr float DefaultTopOffsetCm = 50000.f;     // 500 m above snapped camera along Up (linear 32-bit depth)
+    static constexpr float DefaultSpanCm = 100000.f;         // 1,000 m total depth span ([-500 m, +500 m])
+    static constexpr float DefaultBiasCm = 28.f;             // self-shadow / texel step margin
+    static constexpr float MinCanopyRadiusCm = 20.f;         // skip tiny indicator lenses when proxying M_SC_Glass
+    static constexpr double MinRecaptureIntervalSec = 0.25;  // rate limit while in-window geometry keeps moving
+    static constexpr double MaxRefreshIntervalSec = 2.0;     // periodic refresh while wet for non-vehicle movers
 
     ~FSCSkyShelter() { Remove(); }
 
     /** Called by FSCSky::Apply on behalf of the active weather. Zeroes MPC_SCWeather and removes capture when inactive. */
     void Apply(UWorld& World, const FSCSkyState& State);
-    /** Called every view tick while a sky is installed: recaptures only on snap-cell, Up, or vehicle/door/ramp motion. */
-    void UpdateView(const FVector& ViewPosition);
+    /** Called every view tick while a sky is installed; NowSec < 0 reads World.GetTimeSeconds(). */
+    void UpdateView(const FVector& ViewPosition, double NowSec = -1.0);
     /** Destroys capture actor, exterior glass proxies and debug overlay, and zeroes MPC_SCWeather. */
     void Remove();
 
-    /** Forces the next UpdateView (or immediate recapture if active) to refresh the shelter picture. */
+    /** Forces the next UpdateView to refresh the shelter picture. */
     void MarkDirty() { bForceRecapture = true; }
     /** Toggles the debug overlay (sc.Weather.ShelterView). */
     void RefreshDebugView();
 
-    /** CPU query using the active capture window along Up (or FSCRoomVolume fallback when inactive / outside window). */
-    bool IsOpenToSky(const FVector& WorldPoint) const;
     bool IsActive() const { return bCaptureActive; }
     const FSCSkyShelterBasis& GetBasis() const { return Basis; }
     USceneCaptureComponent2D* GetCapture() const { return Capture.Get(); }
@@ -99,6 +109,8 @@ public:
 
     /** Resets all MPC_SCWeather scalars and vectors to zero for World. */
     static void ZeroParameters(UWorld* World);
+    /** Hides all live shelter canopy proxies from another scene capture so they never appear outside RT_SC_SkyShelter. */
+    static void ExcludeProxies(USceneCaptureComponent* OtherCapture);
 
 private:
     bool ShouldCapture() const;
@@ -106,8 +118,8 @@ private:
     void DestroyCaptureActor();
     void SyncGlassProxies(UWorld& World);
     void DestroyGlassProxies();
-    uint64 ComputeVehicleFingerprint(UWorld& World) const;
-    void TriggerCapture(UWorld& World, const FVector& SnappedOrigin, const FVector& Up);
+    uint64 ComputeVehicleFingerprint(UWorld& World, const FSCSkyShelterBasis& Window) const;
+    void TriggerCapture(UWorld& World, const FVector& SnappedOrigin, const FVector& Up, double NowSec);
     void PushParameters(UWorld& World, bool bActive) const;
     void ApplyDebugOverlay(UWorld& World, bool bShow);
 
@@ -123,6 +135,7 @@ private:
     FVector LastViewPosition = FVector::ZeroVector;
     FSCSkyShelterBasis Basis;
     uint64 LastVehicleHash = 0;
+    double LastCaptureTimeSec = -1e9;
     int32 CaptureCount = 0;
     bool bSkyOn = false;
     bool bHasView = false;
