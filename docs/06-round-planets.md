@@ -182,7 +182,7 @@ Key receipt is logged with an effective tick, as an edit is. A player's base is 
 | K = 1.5, N = 30 | 12 m posts | 3 m | 90 m/s |
 | K = 1.0, N = 10 | 24 m posts | 6 m | 40 m/s |
 
-**Plants.** One instanced component per mesh and tile, from Rust arrays. **Far forest:** the same rule writes cover and colour into coarse tiles before the objects end. **Water:** tiles at the canonical sea or lake level.
+**Plants.** One instanced component per mesh and tile, from Rust arrays. **Far forest:** the same rule writes cover and colour into coarse tiles before the objects end. **Water:** tiles at the canonical sea or lake level (waves, shore and engine wash: [WP-W12](work-packages/WP-W12-living-sea.md)).
 
 **Sky.** The renderer draws one atmosphere, the last registered (`SkyAtmosphereRendering.cpp:761, 794-804` [P]). The anchor body has one component. Its bottom sphere lies 200 m below the sea surface, or 200 m below the lowest ground on a body without sea. Airless bodies have zero air density and no sea. Other bodies' air is a limb shell material.
 
