@@ -5,7 +5,7 @@
     {
       "id": "levski-medium-shield-straight",
       "title": "Levski medium hangar: door force field, straight on",
-      "why": "Calibrate the hangar door force field (hangar_shield_a: Illum shield_edge strips and the Ping shield_interference sheet). In the viewer the edge strips read as a bright flat sheet; we need the game's brightness, colour and rim look.",
+      "why": "Calibrate the hangar door force field (hangar_shield_a: Illum shield_edge strips and the Ping shield_interference sheet). The viewer draws both by the game's rule with one reading of our own (WP-U2.md, Force fields); we need the game's brightness, colour and rim look.",
       "viewer": {
         "environment": "Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_medfrnt_001_levski.socpak",
         "load": "DRAK_Cutlass_Black",
