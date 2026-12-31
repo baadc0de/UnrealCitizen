@@ -93,7 +93,7 @@ Other published sizes on `main`, each the record's only size (`_V3_0`): `UcAdmis
 `UcSkyBody` 48, `UcSun` 24 and `UcLocalSun` 40 (#229, Merged; sizes and offsets asserted in `lib.rs` and `ucsim.h`).
 Planned: `UcLogEntry` (WP-F9 Part B, size with its PR).
 `UC_CAP_PLANET`'s records (WP-W9 PR F; sizes, offsets and alignment asserted in `lib.rs` and `ucsim.h`): `UcPlanetConfig` 72,
-`UcPlanetBody` 24, `UcPlanetStatus` 320, `UcPlanetBodyInfo` 40 and `UcPlanetTile` 144 (records under the extension rule), and the
+`UcPlanetBody` 24, `UcPlanetStatus` 320, `UcPlanetBodyInfo` 40 (v3.0) / 72 (v3.1, adds `orbit_key`, WP-W9 J2) and `UcPlanetTile` 144 (records under the extension rule), and the
 plain array elements `UcPlanetPost` 32 and `UcPlanetTexel` 24, both 8-byte aligned. The planet generator's version, 2, is
 `crates/uc-planet/src/planet.rs` `GENERATOR_VERSION` (the stored maps' key, WP-W9 §5.1; bumped from 1 for the isotropic
 face-edge repair).
