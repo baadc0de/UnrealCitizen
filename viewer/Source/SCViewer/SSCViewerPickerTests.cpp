@@ -14,7 +14,7 @@ bool FSCSunWeatherTest::RunTest(const FString&)
 {
     ESCSkyWeather Selected = ESCSkyWeather::Clear;
     auto Row = SSCViewerPicker::MakeWeatherRow([&](ESCSkyWeather Weather) { Selected = Weather; });
-    const auto* Buttons = Row->GetChildren();
+    auto* Buttons = Row->GetChildren();
     if (!TestEqual(TEXT("the Sun panel has four weathers"), Buttons->Num(), 4)) return false;
     StaticCastSharedRef<SButton>(Buttons->GetChildAt(3))->SimulateClick();
     TestTrue(TEXT("the Storm button selects storm"), Selected == ESCSkyWeather::Storm);
