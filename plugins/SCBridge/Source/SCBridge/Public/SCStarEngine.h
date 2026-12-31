@@ -117,7 +117,8 @@ struct SCBRIDGE_API FSCStarEngine
     static double BeamLength(double BulbRadiusM, double HalfFovDeg);
     /** Normal luminous intensity (cd) of a planar light: its colour is luminance / pi (PlanarLightDiffuse), after the
      *  client's (1 + 1 / s)^2 with s = (width + height) / 4 in the bulb's place (sub_1408b5470). */
-    double PlanarCandela(double Intensity, double WidthM, double HeightM) const;
+    static double PlanarBulbM(double WidthM, double HeightM);
+    double PlanarCandela(double Intensity, double WidthM, double HeightM, double BulbFloorM = MinBulbM) const;
     /** The game's range window of a local light at a distance (any unit, the radius' unit): GetLightForcedDistanceFade. */
     double LightRangeFade(double Distance, double Radius) const;
     /** Scene EV of a luminance in cd/m2 (LogLumToEV). */

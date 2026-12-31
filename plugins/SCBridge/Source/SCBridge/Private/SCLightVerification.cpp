@@ -72,7 +72,7 @@ TArray<FString> FSCLights::Probe(const UWorld* World, const FVector& Point, cons
         const double Fade = L->RangeFade == ELightRangeFade::SquaredLinearTail
                                 ? FMath::Square(FMath::Clamp((1.0 - Cm / Radius) / double(L->RangeFadeFraction), 0.0, 1.0))
                                 : FMath::Square(FMath::Clamp(1.0 - FMath::Square(FMath::Square(Cm / Radius)), 0.0, 1.0));
-        const double Lux = Candela / M2 * Fade * Cone;
+        const double Lux = Candela / M2 * Fade * Cone * L->DiffuseScale;
         if (Lux <= 0) continue;
         const uint8 Channels = L->LightingChannels.bChannel0 | (L->LightingChannels.bChannel1 << 1) | (L->LightingChannels.bChannel2 << 2);
         if (ReceiverChannels && !(Channels & ReceiverChannels)) { ++Gated; GatedLux += Lux; continue; }

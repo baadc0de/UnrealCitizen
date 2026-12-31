@@ -378,16 +378,20 @@ bool FSCLightFogTest::RunTest(const FString&)
         TEXT(R"("name":"FogOnly","semantic_light_kind":"point","light_type":"Omni","affects_objects":false,"affects_fog":true,"fog_multiplier":2.5,"shadow_casting":false)"),
         TEXT(R"("name":"FogAndSurface","semantic_light_kind":"point","light_type":"Omni","affects_fog":true,"shadow_casting":true)"),
         TEXT(R"("name":"SurfaceOnly","semantic_light_kind":"point","light_type":"Omni","affects_fog":false,"fog_multiplier":8)"),
+        TEXT(R"("name":"FogPanel","semantic_light_kind":"area","light_type":"Planar","affects_objects":false,"affects_fog":true,"plane_width_m":0.2,"plane_height_m":0.2)"),
         TEXT(R"("name":"NoGobo","semantic_light_kind":"spot","light_type":"Projector","affects_objects":false,"affects_fog":true)")})
         Instance.LightJson.Add(FString::Printf(TEXT("{%s,%s}"), Record, Common));
     FSCLightImporter::Build(Source, Instance, Vehicle, Vehicle->GetRootComponent(), [](const FString&) -> USceneComponent* { return nullptr; }, Warnings);
-    if (!TestEqual(TEXT("three supported lights"), Vehicle->Lights.Num(), 3)) return false;
+    if (!TestEqual(TEXT("four supported lights"), Vehicle->Lights.Num(), 4)) return false;
     const auto* Fog = CastChecked<UPointLightComponent>(Vehicle->Lights[0]);
     const auto* Surface = Vehicle->Lights[1].Get();
     TestEqual(TEXT("authored fog multiplier"), Fog->VolumetricScatteringIntensity, 2.5f);
     TestEqual(TEXT("DataCore unit fallback"), Surface->VolumetricScatteringIntensity, 1.f);
     TestEqual(TEXT("affects_fog false"), Vehicle->Lights[2]->VolumetricScatteringIntensity, 0.f);
     TestEqual(TEXT("fog bulb floor in cm"), Fog->SourceRadius, 40.f);
+    const auto* Panel = CastChecked<URectLightComponent>(Vehicle->Lights[3]);
+    TestEqual(TEXT("fog panel distance bulb in cm"), Panel->AttenuationBulbRadius, 40.f);
+    TestEqual(TEXT("fog panel keeps its authored width in cm"), Panel->SourceWidth, 20.f);
     TestTrue(TEXT("fog-only surface and indirect scales are zero"),
         Fog->DiffuseScale == 0.f && Fog->SpecularScale == 0.f && Fog->IndirectLightingIntensity == 0.f);
     TestFalse(TEXT("fog-only light has no translucent, reflection or GI contribution"),
@@ -401,6 +405,46 @@ bool FSCLightFogTest::RunTest(const FString&)
     TestEqual(TEXT("low quality removes the contribution"), Fog->VolumetricScatteringIntensity, 0.f);
     Host->SetLowQuality(false);
     TestEqual(TEXT("quality restores the authored contribution"), Fog->VolumetricScatteringIntensity, 2.5f);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCFogBulbTest, "SCBridge.Lights.FogBulb",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCFogBulbTest::RunTest(const FString&)
+{
+    const FSCStarEngine& Game = FSCStarEngine::Get();
+    constexpr double Tweak = 0.1;
+    for (const TCHAR* Kind : {
+        TEXT(R"("light_type":"Omni","semantic_light_kind":"point")"),
+        TEXT(R"("light_type":"SoftOmni","semantic_light_kind":"point")"),
+        TEXT(R"("light_type":"Projector","semantic_light_kind":"spot","projector_texture":"gobo.dds")")})
+    {
+        TSharedPtr<FJsonObject> Light;
+        FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(FString::Printf(
+            TEXT(R"({%s,"affects_objects":false,"affects_fog":true,"bulb_radius_m":0.05,"intensity_raw":1,"attenuation_tweak":0.1,"outer_angle":45})"),
+            Kind)), Light);
+        const auto Law = FSCLights::DistanceLaw(Light);
+        TestEqual(Kind, Law.BulbM, 0.4);
+        TestEqual(Kind, Law.OffsetM, Game.AttenuationOffset(0.4, Tweak));
+        TestEqual(Kind, FSCLights::StateCandela(Light, Light), Game.PointCandela(1, Law.BulbM, Tweak));
+        if (Light->GetStringField(TEXT("light_type")) == TEXT("Projector"))
+        {
+            Light->SetBoolField(TEXT("focused_beam"), true);
+            Light->SetNumberField(TEXT("bulb_radius_m"), 0.8);
+            const auto Focused = FSCLights::DistanceLaw(Light);
+            TestEqual(TEXT("focused clamp keeps the authored radius above the floor"), Focused.BulbM, 0.8);
+            const double Beam = FSCStarEngine::BeamLength(Focused.BulbM, 45);
+            TestEqual(TEXT("focused offset uses the same bulb as the clamp"), Focused.OffsetM, Beam / Tweak);
+            TestEqual(TEXT("focused intensity uses that beam length"), FSCLights::StateCandela(Light, Light), Game.PointCandela(1, Beam, Tweak));
+        }
+    }
+    TSharedPtr<FJsonObject> Panel;
+    FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(TEXT(R"({"light_type":"Planar","semantic_light_kind":"area",
+        "affects_objects":false,"affects_fog":true,"bulb_radius_m":0.05,"plane_width_m":0.2,"plane_height_m":0.2,"intensity_raw":1})")), Panel);
+    const auto PanelLaw = FSCLights::DistanceLaw(Panel);
+    TestEqual(TEXT("Planar carries the fog bulb floor"), PanelLaw.BulbM, 0.4);
+    const double PanelCandela = UE_DOUBLE_PI * Game.SceneUnitNits * (0.2 * 0.2) * FMath::Square(1 + 1 / PanelLaw.BulbM);
+    TestEqual(TEXT("Planar keeps its area and uses the same bulb in its strength"), FSCLights::StateCandela(Panel, Panel), PanelCandela, 1e-6);
     return true;
 }
 
@@ -956,6 +1000,11 @@ bool FSCLightProbeFollowsRenderer::RunTest(const FString&)
     TestEqual(TEXT("narrow cone in lumens, on its axis: cone term 1, the component's lumens conversion"), ProbeLux(World, FVector(15100, 0, 0)),
               NarrowCandela * 1e4 / (1e4 + 1) * Window(100), NarrowCandela * 1e-3);
     TestEqual(TEXT("point at 1 cm: 100 cd x 1e4 / (1 + 1)"), ProbeLux(World, FVector(1, 0, 0)), 100.0 * 1e4 / 2.0 * Window(1), 0.1);
+    Point->SetDiffuseScale(0.25f);
+    TestEqual(TEXT("one quarter diffuse scale gives one quarter of the surface lux"),
+        ProbeLux(World, FVector(100, 0, 0)), 25.0 * 1e4 / (1e4 + 1) * Window(100), 0.1);
+    Point->SetDiffuseScale(0.f);
+    TestEqual(TEXT("zero diffuse scale gives no surface lux"), ProbeLux(World, FVector(100, 0, 0)), 0.0);
     TestEqual(TEXT("cone in front of its near clip: no light"), ProbeLux(World, FVector(5020, 0, 0)), 0.0, 1e-6);
     TestEqual(TEXT("cone behind its near clip: lit"), ProbeLux(World, FVector(5100, 0, 0)), 100.0 * 1e4 / (1e4 + 1) * Window(100), 0.1);
     const double Candela = 1000.0 / USpotLightComponent::GetSquareFrustumSolidAngle(UE_PI / 4);

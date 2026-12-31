@@ -3040,7 +3040,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
            RegisterSeconds, LightSeconds, AnchorSeconds, BindSeconds, RoomSeconds);
     UE_LOGF(LogSCImport, Display, "IMPORT_PREPARE derive_worker_s=%.4f derive_wait_s=%.4f prepare_worker_s=%.4f prepare_wait_s=%.4f deferred_rigid_parts=%d",
            Timings.Derive, Timings.DeriveWait, Timings.Prepare, Timings.PrepareWait, Timings.DeferredRigidParts);
-    const FBox Bounds = V->GetComponentsBoundingBox(true);
+    const FBox Bounds = FSCMeshes::InspectionBounds(*V);
     UE_LOGF(LogSCImport, Display, "BOUNDS_CM min=%ls max=%ls size=%ls", *Bounds.Min.ToString(), *Bounds.Max.ToString(),
            *Bounds.GetSize().ToString());
 }

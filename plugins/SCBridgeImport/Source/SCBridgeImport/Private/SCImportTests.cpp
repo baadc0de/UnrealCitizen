@@ -337,7 +337,7 @@ bool ImportIndexedShip(FIndexedShipFixture& Source, const FString& CacheDir, FIn
     if (!FSCImporter::Import(Source, Options, Result) || !Result.Vehicle.IsValid()) return false;
     const ASCVehicle& Ship = *Result.Vehicle.Get();
     Snapshot.GeometryHash = Result.ContentHashes.FindRef(TEXT("triangle.glb"));
-    Snapshot.Bounds = Ship.GetComponentsBoundingBox(true);
+    Snapshot.Bounds = FSCMeshes::InspectionBounds(Ship);
     Snapshot.Lights = Ship.Lights.Num();
     Snapshot.Doors = Ship.DoorRecords.Num();
     for (const ULightComponent* Light : Ship.Lights) Snapshot.LightIntensity += Light->Intensity;
@@ -778,6 +778,54 @@ bool FSCFogVolumesTest::RunTest(const FString&)
     TestTrue(TEXT("remaining volume holds the host"), IsValid(FogActor));
     Volumes[1]->UnregisterComponent();
     TestFalse(TEXT("last volume releases the host"), bool(TActorIterator<AExponentialHeightFog>(World)));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCFogViewerGeometryTest, "SCBridge.Fog.ViewerGeometry",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCFogViewerGeometryTest::RunTest(const FString&)
+{
+    auto* Viewer = USCViewerSubsystem::CreateHeadless();
+    if (!TestNotNull(TEXT("viewer"), Viewer)) return false;
+    ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
+    UWorld* World = Viewer->GetGameInstance()->GetWorld();
+    auto* Vehicle = World->SpawnActor<ASCVehicle>();
+    auto* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+    auto AddMesh = [&](UStaticMeshComponent* Mesh, const FVector& Position) {
+        Vehicle->AddInstanceComponent(Mesh);
+        Mesh->SetupAttachment(Vehicle->GetRootComponent());
+        Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Mesh->SetStaticMesh(Cube);
+        Mesh->SetRelativeLocation(Position);
+        Mesh->RegisterComponent();
+    };
+    auto* Part = NewObject<UStaticMeshComponent>(Vehicle);
+    auto* OtherPart = NewObject<UStaticMeshComponent>(Vehicle);
+    AddMesh(Part, FVector::ZeroVector);
+    AddMesh(OtherPart, FVector(100, 0, 0));
+    Viewer->AdoptPackageVehicle(Vehicle);
+    const FBox Measured = Vehicle->ExplorationBounds();
+
+    auto* Fog = NewObject<USCFogVolumeComponent>(Vehicle);
+    AddMesh(Fog, FVector(10000, 0, 0));
+    auto* Host = World->GetSubsystem<USCVolumetricFog>();
+    Host->SetLowQuality(false);
+    TestTrue(TEXT("the fog does not extend measured bounds"), Vehicle->ExplorationBounds().Equals(Measured));
+
+    Viewer->IsolateComponent(Part);
+    TestFalse(TEXT("normal geometry is isolated"), OtherPart->GetVisibleFlag());
+    TestTrue(TEXT("isolation leaves the visible fog alone"), Fog->GetVisibleFlag());
+    Host->SetLowQuality(true);
+    Viewer->FrameAll();
+    TestTrue(TEXT("normal geometry is restored"), OtherPart->GetVisibleFlag());
+    TestFalse(TEXT("clearing isolation leaves disabled haze off"), Fog->GetVisibleFlag());
+    Viewer->IsolateComponent(Part);
+    Host->SetLowQuality(false);
+    Viewer->FrameAll();
+    TestTrue(TEXT("clearing isolation leaves re-enabled haze on"), Fog->GetVisibleFlag());
+    Viewer->IsolateComponent(Fog);
+    TestFalse(TEXT("a fog volume cannot be the isolation target"), Viewer->IsComponentIsolationActive());
+    TestTrue(TEXT("selecting fog leaves the model visible"), OtherPart->GetVisibleFlag());
     return true;
 }
 

@@ -78,7 +78,7 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
     ON_SCOPE_EXIT
     {
         if (Unlit)
-            UE_LOGF(LogSCImport, Display, "LIGHT_SKIPPED instance=%ls lights_no_surface=%d of %d", *Instance.EntityName, Unlit, Instance.LightJson.Num());
+            UE_LOGF(LogSCImport, Display, "LIGHT_SKIPPED instance=%ls lights_no_surface_or_fog=%d of %d", *Instance.EntityName, Unlit, Instance.LightJson.Num());
         if (NonUnitSpecular)
             UE_LOGF(LogSCImport, Display, "LIGHT_SPECULAR instance=%ls non_unit=%d of %d", *Instance.EntityName, NonUnitSpecular,
                    Instance.LightJson.Num());
@@ -227,6 +227,7 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
         const double Specular = FMath::Max(0., LightNumber(J, TEXT("specular_multiplier"), 1.0));
         Light->SetSpecularScale(bFogOnly ? 0.f : float(Specular));
         NonUnitSpecular += Specular != 1.0;
+        const FSCLights::FDistanceLaw Law = (bAuthored || bFogOnly) ? FSCLights::DistanceLaw(J) : FSCLights::FDistanceLaw{};
         if (auto* Local = Cast<ULocalLightComponent>(Light))
         {
             Local->SetIntensityUnits(ELightUnits::Candelas);
@@ -248,6 +249,10 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
             // GetLightForcedDistanceFade: every light fades over the last forcedFalloffFraction of its radius (the fixture), in
             // place of UE's (1 - (d / R)^4)^2 (engine fork, WP-E1 E1-2).
             Local->SetRangeFade(ELightRangeFade::SquaredLinearTail, float(FSCStarEngine::Get().ForcedFadeFraction));
+            // Share the attenuation radius with the strength calculation. Rect lights retain their emitting area.
+            if ((bFogOnly || (bAuthored && Light->IsA<UPointLightComponent>())) &&
+                ULocalLightComponent::IsValidBulbOffsetAttenuation(float(Law.BulbM * 100), float(Law.OffsetM * 100)))
+                Local->SetDistanceAttenuation(ELightDistanceAttenuation::BulbOffset, float(Law.BulbM * 100), float(Law.OffsetM * 100));
         }
         // Emitter size from the authored bulb / plane (CryEngine's attenuation bulb is the source radius).
         if (bAuthored || bFogOnly)
@@ -256,14 +261,10 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
             {
                 // The game's direct specular (GetSpecModelLightType, AreaLightIntersection): an Omni's bulb shows as a disc, a
                 // SoftOmni's only widens the highlight.
-                const FSCLights::FDistanceLaw Law = FSCLights::DistanceLaw(J);
-                const double BulbCm = FMath::Max(bFogOnly ? Law.BulbM : 0., LightNumber(J, TEXT("bulb_radius_m"))) * 100;
+                const double BulbCm = 100 * (bFogOnly ? Law.BulbM : FMath::Max(0., LightNumber(J, TEXT("bulb_radius_m"))));
                 const bool bSoft = LightString(J, TEXT("light_type")) == TEXT("SoftOmni");
                 Point->SetSourceRadius(bSoft ? 0.f : float(BulbCm));
                 Point->SetSoftSourceRadius(bSoft ? float(BulbCm) : 0.f);
-                // GetPhysicalLightAttenuation: candela / (max(d, bulb) + offset)^2, the engine fork's bulb offset law (WP-E1 E1-2).
-                if (ULocalLightComponent::IsValidBulbOffsetAttenuation(float(Law.BulbM * 100), float(Law.OffsetM * 100)))
-                    Point->SetDistanceAttenuation(ELightDistanceAttenuation::BulbOffset, float(Law.BulbM * 100), float(Law.OffsetM * 100));
             }
             else if (auto* Rect = Cast<URectLightComponent>(Light))
             {

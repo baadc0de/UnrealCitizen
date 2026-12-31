@@ -204,10 +204,16 @@ double FSCStarEngine::BeamLength(double BulbRadiusM, double HalfFovDeg)
     return FMath::Max(BulbRadiusM, MinBulbM) / FMath::Tan(FMath::DegreesToRadians(FMath::Clamp(HalfFovDeg, MinHalfFovDeg, MaxHalfFovDeg)));
 }
 
-double FSCStarEngine::PlanarCandela(double Intensity, double WidthM, double HeightM) const
+double FSCStarEngine::PlanarBulbM(double WidthM, double HeightM)
+{
+    return FMath::Max((FMath::Max(WidthM, MinPlaneM) + FMath::Max(HeightM, MinPlaneM)) / 4.0, MinBulbM);
+}
+
+double FSCStarEngine::PlanarCandela(double Intensity, double WidthM, double HeightM, double BulbFloorM) const
 {
     const double W = FMath::Max(WidthM, MinPlaneM), H = FMath::Max(HeightM, MinPlaneM);
-    return UE_DOUBLE_PI * SceneUnitNits * Intensity * FMath::Square(1.0 + 1.0 / FMath::Max((W + H) / 4.0, MinBulbM)) * W * H;
+    const double Bulb = FMath::Max(PlanarBulbM(W, H), BulbFloorM);
+    return UE_DOUBLE_PI * SceneUnitNits * Intensity * FMath::Square(1.0 + 1.0 / Bulb) * W * H;
 }
 
 double FSCStarEngine::LightRangeFade(double Distance, double Radius) const

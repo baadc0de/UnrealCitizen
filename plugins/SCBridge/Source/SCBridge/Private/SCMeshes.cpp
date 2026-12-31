@@ -1,6 +1,23 @@
-// WP-O1-4c-3a: the space conversions of FSCMeshes (SCMeshes.h), split from SCMeshImporter.cpp.
+// Space conversions and geometry bounds shared by the viewer and importer.
 #include "SCMeshes.h"
 #include "Dom/JsonObject.h"
+#include "GameFramework/Actor.h"
+#include "SCVolumetricFog.h"
+
+bool FSCMeshes::IsInspectionComponent(const USceneComponent* Component)
+{
+    return Component && !Component->IsA<USCFogVolumeComponent>();
+}
+
+FBox FSCMeshes::InspectionBounds(const AActor& Actor)
+{
+    FBox Box(ForceInit);
+    Actor.ForEachComponent<UPrimitiveComponent>(false, [&](const UPrimitiveComponent* Component) {
+        if (Component->IsRegistered() && IsInspectionComponent(Component)) Box += Component->Bounds.GetBox();
+    });
+    return Box;
+}
+
 FMatrix FSCMeshes::CryToGltf()
 {
     return FMatrix(FPlane(1, 0, 0, 0), FPlane(0, 0, -1, 0), FPlane(0, 1, 0, 0), FPlane(0, 0, 0, 1));

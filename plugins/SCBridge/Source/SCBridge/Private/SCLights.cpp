@@ -143,6 +143,22 @@ static double FogOnlyBulbFloorM(const TSharedPtr<FJsonObject>& Light)
     return !FSCLights::LightsSurfaces(Light) && FSCLights::LightsFog(Light) ? 0.4 : 0.0;
 }
 
+static FVector2D PlanarSizeM(const TSharedPtr<FJsonObject>& Light)
+{
+    return FVector2D(LightNumber(Light, TEXT("plane_width_m")), LightNumber(Light, TEXT("plane_height_m")));
+}
+
+static double EffectiveBulbM(const TSharedPtr<FJsonObject>& Light)
+{
+    double Bulb = LightNumber(Light, TEXT("bulb_radius_m"));
+    if (LightString(Light, TEXT("semantic_light_kind")) == TEXT("area"))
+    {
+        const FVector2D Size = PlanarSizeM(Light);
+        Bulb = FSCStarEngine::PlanarBulbM(Size.X, Size.Y);
+    }
+    return FMath::Max3(Bulb, FSCStarEngine::MinBulbM, FogOnlyBulbFloorM(Light));
+}
+
 double FSCLights::BeamLengthM(const TSharedPtr<FJsonObject>& Light)
 {
     bool bFocused = false;
@@ -150,15 +166,15 @@ double FSCLights::BeamLengthM(const TSharedPtr<FJsonObject>& Light)
     if (!Light->TryGetBoolField(TEXT("focused_beam"), bFocused) || !bFocused || HalfFov < 0 ||
         LightString(Light, TEXT("semantic_light_kind")) != TEXT("spot"))
         return 0;
-    return FSCStarEngine::BeamLength(FMath::Max(LightNumber(Light, TEXT("bulb_radius_m")), FogOnlyBulbFloorM(Light)), HalfFov);
+    return FSCStarEngine::BeamLength(EffectiveBulbM(Light), HalfFov);
 }
 FSCLights::FDistanceLaw FSCLights::DistanceLaw(const TSharedPtr<FJsonObject>& Light)
 {
-    const double Tweak = LightNumber(Light, TEXT("attenuation_tweak"), 1.0);
-    const double Floor = FogOnlyBulbFloorM(Light);
+    const bool bPlanar = LightString(Light, TEXT("semantic_light_kind")) == TEXT("area");
+    const double Tweak = bPlanar ? 1.0 : LightNumber(Light, TEXT("attenuation_tweak"), 1.0);
+    const double Bulb = EffectiveBulbM(Light);
     if (const double Beam = BeamLengthM(Light); Beam > 0 && Tweak > 0)
-        return {Floor, FMath::Max(Beam, FSCStarEngine::MinBulbM) / Tweak};
-    const double Bulb = FMath::Max3(LightNumber(Light, TEXT("bulb_radius_m")), FSCStarEngine::MinBulbM, Floor);
+        return {FogOnlyBulbFloorM(Light) > 0 ? Bulb : 0.0, FMath::Max(Beam, FSCStarEngine::MinBulbM) / Tweak};
     return {Bulb, FSCStarEngine::Get().AttenuationOffset(Bulb, Tweak)};
 }
 UClass* FSCLights::ComponentClass(const TSharedPtr<FJsonObject>& Light)
@@ -197,10 +213,12 @@ double FSCLights::StateCandela(const TSharedPtr<FJsonObject>& Light, const TShar
     const FSCStarEngine& Game = FSCStarEngine::Get();
     const double Raw = FMath::Max(0., LightNumber(State, TEXT("intensity_raw"), LightNumber(Light, TEXT("intensity_raw"))));
     if (LightString(Light, TEXT("semantic_light_kind")) == TEXT("area"))
-        return Game.PlanarCandela(Raw, FMath::Max(0., LightNumber(Light, TEXT("plane_width_m"))),
-                                  FMath::Max(0., LightNumber(Light, TEXT("plane_height_m"))));
+    {
+        const FVector2D Size = PlanarSizeM(Light);
+        return Game.PlanarCandela(Raw, Size.X, Size.Y, EffectiveBulbM(Light));
+    }
     const double Beam = BeamLengthM(Light);
-    return Game.PointCandela(Raw, Beam > 0 ? Beam : LightNumber(Light, TEXT("bulb_radius_m")), LightNumber(Light, TEXT("attenuation_tweak"), 1.0));
+    return Game.PointCandela(Raw, Beam > 0 ? Beam : EffectiveBulbM(Light), LightNumber(Light, TEXT("attenuation_tweak"), 1.0));
 }
 void FSCLights::MakeProjector(USpotLightComponent* Spot, double HalfFovDeg)
 {
