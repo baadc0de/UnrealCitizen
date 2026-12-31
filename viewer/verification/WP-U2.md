@@ -905,27 +905,27 @@ field's luminance in the picture fell from 0.58 to 0.014, without the sheet it s
 (1 − AlphaGlowCutoff))`, where the opacity is the picture's alpha × `Opacity` × vertex alpha. The pass then blends by the same opacity.
 The glow thus falls with the square of the opacity: `Glow` 2 at `Opacity` 0.01 is a faint veil. Our masters masked it by the picture's
 alpha alone and drew it a hundred times too bright. `M_SC_Translucent` and `M_SC_Illum_Blend_Translucent` now use the finished
-opacity, for every blended Illum surface. `UVSpeed` moves its picture by the constant TexMod mode (type 2): rate × amplitude turns per second.
+opacity, for every blended Illum surface. The light of the room is blended by the opacity once, as in the game
+(`Reflectance_SingleColourBlend` puts out the lit colour and the opacity apart).
 
-**Light, not matter (our reading).** The game also lights such a surface. At the door our lamps are so strong that their patches showed
-on the veil as pale rectangles. A blended surface that glows with at least one scene unit and has `Specular` 0,0,0 reflects nothing, as
-no matter does, so we take it for light: `LitAmount` 0 leaves out its lit colour. Glow strips, markings and holograms are authored
-so as well; their glow hides the lit colour anyway.
+**The move.** `UVSpeed` is the constant TexMod mode (type 2) of the diffuse slot: rate × amplitude turns per second. It moves all maps of the
+surface, the normal, the second layer and the blend mask too: `_TCModify` (`modificatortc.cfib`) puts the diffuse slot's matrix on the base
+coordinate, and `Illum.cfxb` reads every map there. A separate matrix for the normal map exists, and only the decal shaders use it.
 
-**A pattern says where the light is, the glow how much (our reading).** With the record's values alone the field was all but gone: a hundredth
-of the glow, times a noise of mean 0.2 (strips) or a gradient of mean 0.15 (Ping). So we divide such a picture by its mean colour, which the
-import measures (`FSCMaterialDesc::VectorMeans`; `PictureMean`, `RingMean`, `RimMean`), and the record's `Glow` and `Opacity` give the mean light.
-This holds for both gradients of Ping, and for light (as above) of blended Illum whose picture moves. A picture that stands still, a sign
-or a lamp, stays as it is.
+**Our exposure.** By the game's numbers alone the field is all but gone in our picture. The light of a surface that its material classes as a
+shield (`SurfaceType` `shield_…`, both materials of the door have it) is therefore multiplied by one constant, `FSCMaterialBuilder::ShieldGlow`
+= 5. It is ours, chosen by eye. No other surface has it.
 
 **Ping.** `M_SC_Ping` follows `Ping.cfxb` `PingPS`, `ComputeDepthIntersection`, `ComputeRim` and `GenNoise`. It adds two layers of light. The ring
 follows the distance to what lies behind. The rim follows the angle of view and fades out where the field touches the hangar.
 A gradient turns each amount into lines, and a moving noise lets only its brightest threads through. `NoiseOctave0` / `1` are the noise's tiling
 along U and V, `NoiseSpeed0` / `1` its speed. The strength is the material's glow, but at least one scene unit. `DepthOffset` is left out.
-Where a gradient is black, as over most of a field seen straight on, the shader reads no noise.
+Where a gradient is black, as over most of a field seen straight on, the shader reads no noise. The ring's noise keeps the parameter name
+`DiffuseMap` of the first version, so that instances kept since then still show it.
 
-Cost, the whole door straight on (1920 × 1080, RTX 4090, medians of two 8 s samples each): the translucent pass 0.383 ms before and 0.390 ms
+Cost before this section's last changes (2026-12-31, to be measured again), the whole door straight on (1920 × 1080, RTX 4090, medians of two 8 s samples each): the translucent pass 0.383 ms before and 0.390 ms
 after. The GPU frame went from 6.34 to 6.49 ms, 0.12 ms of it in MegaLights: the exposure no longer closes on a bright sheet, so the
 hangar's lamps count for more.
 
-`SCBridge.Materials.FamilyMapping` checks the values, `SCBridge.Materials.BlendedGlow` what the masters' glow reads.
+`SCBridge.Materials.FamilyMapping` checks the values. `SCBridge.Materials.BlendedGlow` works the graphs of both masters out by numbers: at
+opacity 0.01 a hundredth of the glow, blended by 0.01 once more, and the lit colour only blended.
