@@ -114,6 +114,7 @@ bool FUCPlanetGate1CmTest::RunTest(const FString&)
     LoadParams.Threads = 4;
     LoadParams.CacheDir = TEXT("none");
     LoadParams.bCorpus = true;
+    LoadParams.bDrawSea = false; // The south pole witness is under the sea.
 
     FString Err;
     if (!TestTrue(TEXT("host loaded corpus body: ") + Err, Host->Load(LoadParams, Err)))
@@ -451,6 +452,7 @@ bool FUCPlanetGate1CmNaniteTest::RunTest(const FString&)
     LoadParams.Threads = 4;
     LoadParams.CacheDir = TEXT("none");
     LoadParams.bCorpus = true;
+    LoadParams.bDrawSea = false; // The south pole witness is under the sea.
 
     FString Err;
     if (!TestTrue(TEXT("host loaded corpus body: ") + Err, Host->Load(LoadParams, Err)))
@@ -566,7 +568,7 @@ bool FUCPlanetGate1CmNaniteTest::RunTest(const FString&)
         FSelectedLeaf& Leaf = Leaves[Idx];
         FSCDerivedMesh Derived;
         FUCPlanetTilePlacement Placement;
-        if (!UCPlanetTileMesh::Describe(Leaf.UcTile, Leaf.Posts, BodyRadiusM, Derived, Placement, Leaf.BuildError, true))
+        if (!UCPlanetTileMesh::Describe(Leaf.UcTile, Leaf.Posts, BodyRadiusM, Derived, Placement, Leaf.BuildError, {}, true))
             return;
         const FString Label = FString::Printf(TEXT("Gate1CmNanite_%u_%u_%u_%u"),
                                               Leaf.Node.Face, Leaf.Node.Level, Leaf.Node.I, Leaf.Node.J);
@@ -671,7 +673,7 @@ bool FUCPlanetGate1CmNaniteTest::RunTest(const FString&)
         FUCPlanetTilePlacement Placement;
         FString TrimErr;
         if (TestTrue(TEXT("described steepest leaf for trim control"),
-                     UCPlanetTileMesh::Describe(Steep.UcTile, Steep.Posts, BodyRadiusM, Derived, Placement, TrimErr, true)))
+                     UCPlanetTileMesh::Describe(Steep.UcTile, Steep.Posts, BodyRadiusM, Derived, Placement, TrimErr, {}, true)))
         {
             FMeshNaniteSettings TrimSettings = FSCMeshes::NaniteSettings(Derived);
             TrimSettings.KeepPercentTriangles = 0.05f;

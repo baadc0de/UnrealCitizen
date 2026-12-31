@@ -51,6 +51,8 @@ struct SCBRIDGE_API FSCDerivedMesh
     TArray<FString> MaterialNames;
     TArray<FString> MaterialSourceNames, MaterialFamilies, Warnings;
     TSet<int32> BlendedSlots;
+    /** Material slots whose sections stay out of shadow maps (plain and Nanite; e.g. planet sea skirts). */
+    TSet<int32> NoShadowSlots;
     bool bEnableNanite = true;
     bool bPlant = false;
     bool bVoxelizePlant = false;
@@ -127,6 +129,8 @@ struct SCBRIDGE_API FSCNaniteBuildCheck
 {
     TArray<FVector3f> InputPositions;
     TArray<uint32> InputIndices;
+    TArray<FColor> InputColors;
+    TArray<bool> SectionCastShadows;
     int32 PositionPrecision = 0;
     uint32 NumClusters = 0;
     uint32 NumRootPages = 0;

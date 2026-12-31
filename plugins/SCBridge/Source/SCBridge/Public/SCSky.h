@@ -2,6 +2,7 @@
 // who installs it says where the sun stands.
 #pragma once
 #include "CoreMinimal.h"
+#include "SCSkyShelter.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
 class AActor;
@@ -36,6 +37,25 @@ struct SCBRIDGE_API FSCSkyState
     /** The world's origin above the ground of the body, metres. */
     double AltitudeM = 0;
     FSCSkyCloudState Clouds;
+    /** Weather parameters requested from the sky (shelter capture, wetness, rain, snow); dry weathers leave defaults zeroed. */
+    FSCSkyWeatherState Weather;
+};
+
+struct FSCSkyBody
+{
+    FVector CentreCm = FVector::ZeroVector;
+    float BottomRadiusKm = 0.f;
+    float HeightKm = 0.f;
+    FColor GroundAlbedo = FColor::Black;
+    FLinearColor Rayleigh = FLinearColor::White;
+    FLinearColor Mie = FLinearColor::White;
+    float RayleighScale = 0.f;
+    float MieScale = 0.f;
+    float MieAbsorption = 0.f;
+    float OtherAbsorption = 0.f;
+    float RayleighHeightKm = 0.f;
+    float MieHeightKm = 0.f;
+    bool bAirless = false;
 };
 
 /** One sun, one sky light and one air: those that the world has (a prepared level's), or new ones. */
@@ -55,6 +75,12 @@ public:
     /** Takes over what the world has and makes what it lacks; again for the same world: nothing. */
     void Install(UWorld& World);
     void Apply(const FSCSkyState& State);
+    /** A body gets its own sky, with the capture positioned before it starts. */
+    void InstallBody(UWorld& World, const FSCSkyBody& Body, const FVector& CameraCm);
+    void SetBody(const FSCSkyBody& Body);
+    void ApplyBody(const FVector& CameraCm, const FVector& WantedSun, float Lux);
+    /** Updates view-centred sky state (shelter height capture around the camera). */
+    void UpdateView(const FVector& Position);
     /** Destroys what Install made and puts back what it changed. */
     void Remove();
 
@@ -63,11 +89,15 @@ public:
     ASkyAtmosphere* GetAir() const { return Air.Get(); }
     UVolumetricCloudComponent* GetCloud() const;
     UExponentialHeightFogComponent* GetFog() const;
+    FSCSkyShelter& GetShelter() { return Shelter; }
+    const FSCSkyShelter& GetShelter() const { return Shelter; }
     float CoverAbove(const FVector& Position) const;
     /** The direction to the sun that is drawn after Shown when Wanted is asked for: Shown until the two are a step apart. */
     static FVector Step(const FVector& Shown, const FVector& Wanted);
 
 private:
+    void Install(UWorld& World, const FVector* BodyCamera);
+    void TurnSun(const FVector& WantedSun);
     void ApplyClouds(const FSCSkyState& State);
     void RemoveClouds();
     void ApplyRays(const FSCSkyState& State);
@@ -90,6 +120,8 @@ private:
     TSharedPtr<class FSCAirRayCVars> AirRayCVars;
     TSharedPtr<class FSCFogRayCVars> FogRayCVars;
     TWeakObjectPtr<UWorld> Installed;
+    bool bBodySky = false;
+    TSharedPtr<class FSCBodyAerialDepth> BodyAerialDepth;
     TWeakObjectPtr<ADirectionalLight> Sun;
     TWeakObjectPtr<ASkyLight> SkyLight;
     TWeakObjectPtr<ASkyAtmosphere> Air;
@@ -97,4 +129,5 @@ private:
     TArray<TFunction<void()>> PutBack;
     TOptional<FVector> ToSun;
     TSharedPtr<class FSCStoredLight> StoredLight;
+    FSCSkyShelter Shelter;
 };

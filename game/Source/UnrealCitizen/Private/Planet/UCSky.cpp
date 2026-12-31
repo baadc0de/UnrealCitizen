@@ -16,12 +16,44 @@ const FUCSkyPlace& UCSky::ValleyStandIn()
     return Place;
 }
 
-bool UCSky::ToSun(const FUCSkyPlace& Place, uint64 Tick, FVector& Out)
+FSCSkyBody UCSky::GeneratedAir(double RadiusM, int32 SeaMm, bool bAirless)
+{
+    FSCSkyBody Air;
+    Air.BottomRadiusKm = float(FMath::Max(0.1, RadiusM * 0.001 + SeaMm * 1e-6 - 0.2));
+    Air.HeightKm = float(FMath::Clamp(RadiusM * 0.00006, 10.0, 60.0));
+    Air.GroundAlbedo = FColor(48, 46, 43);
+    Air.Rayleigh = FLinearColor(0.1753f, 0.4096f, 1.f);
+    Air.RayleighScale = 0.0331f;
+    Air.MieScale = 0.003996f;
+    Air.MieAbsorption = 0.000444f;
+    Air.OtherAbsorption = 0.00065f;
+    Air.RayleighHeightKm = 8.f;
+    Air.MieHeightKm = 1.2f;
+    Air.bAirless = bAirless;
+    return Air;
+}
+
+UcSkyBody UCSky::GeneratedSpin(double SunLatitudeRad)
+{
+    UcSkyBody Body = ValleyStandIn().Body;
+    Body.star[0] = FMath::RoundToInt32(FMath::Cos(SunLatitudeRad) * (1 << 30));
+    Body.star[2] = FMath::RoundToInt32(FMath::Sin(SunLatitudeRad) * (1 << 30));
+    return Body;
+}
+
+bool UCSky::BodyToSun(const UcSkyBody& Body, uint64 Tick, FVector& Out)
 {
     UcSun Sun = UCSim::Record<UcSun>();
-    if (!UCSim::HasSky() || UCSim::Call(UCSim::Api()->sun, &Place.Body, Tick, &Sun) != UC_OK) return false;
+    if (!UCSim::HasSky() || UCSim::Call(UCSim::Api()->sun, &Body, Tick, &Sun) != UC_OK) return false;
+    Out = FVector(Sun.direction[0], Sun.direction[1], Sun.direction[2]).GetSafeNormal();
+    return true;
+}
+
+bool UCSky::ToSun(const FUCSkyPlace& Place, uint64 Tick, FVector& Out)
+{
+    FVector S;
+    if (!BodyToSun(Place.Body, Tick, S)) return false;
     // The body frame has Unreal's handedness (X forward, Y right, Z up), so east is Up x North there.
-    const FVector S(Sun.direction[0], Sun.direction[1], Sun.direction[2]);
     const FVector Up = FVector(Place.Up[0], Place.Up[1], Place.Up[2]).GetSafeNormal();
     const FVector North = FVector::VectorPlaneProject(FVector::UpVector, Up).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::ForwardVector);
     const FVector East = FVector::CrossProduct(Up, North);

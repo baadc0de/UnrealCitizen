@@ -2,6 +2,8 @@
 #if SC_WITH_RPC
 #include "SCRenderPath.h"
 #include "SCLook.h"
+#include "SCSkyShelter.h"
+#include "Camera/CameraActor.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -205,6 +207,7 @@ USceneCaptureComponent2D* CreateCapture(UWorld* World, int32 Width, int32 Height
     CaptureFlags.SetTemporalAA(Flags.TemporalAA);
     CaptureFlags.SetMotionBlur(Flags.MotionBlur);
     CaptureFlags.SetSeparateTranslucency(Flags.SeparateTranslucency);
+    FSCSkyShelter::ExcludeProxies(Capture);
     return Capture;
 }
 // The readback already has a finite set of half-float bit patterns. Compute the transfer once
@@ -432,7 +435,9 @@ bool FSCRpcRender::CaptureFrame(bool bWrite, FString& Error)
     if (!PC || !PC->PlayerCameraManager || !PC->GetLocalPlayer()) { Error = TEXT("render world or player camera disappeared"); return false; }
     FMinimalViewInfo View = PC->PlayerCameraManager->GetCameraCacheView();
     auto* Viewer = World->GetGameInstance()->GetSubsystem<USCViewerSubsystem>();
-    if (Viewer && Viewer->GetCameraMode() != ESCCameraMode::FirstPerson)
+    if (ACameraActor* Camera = Cast<ACameraActor>(PC->GetViewTarget()))
+        Camera->GetCameraComponent()->GetCameraView(0, View);
+    else if (Viewer && Viewer->GetCameraMode() != ESCCameraMode::FirstPerson)
         if (const auto* Pawn = Viewer->GetViewerPawn()) Pawn->Camera->GetCameraView(0, View);
     if (CapturePose.IsSet())
     {
@@ -470,6 +475,7 @@ bool FSCRpcRender::CaptureFrame(bool bWrite, FString& Error)
         Capture->CustomProjectionMatrix = Projection.ProjectionMatrix * ClipScale * ClipOffset;
         Capture->PostProcessSettings = View.PostProcessSettings;
         Capture->PostProcessBlendWeight = View.PostProcessBlendWeight;
+        FSCSkyShelter::ExcludeProxies(Capture);
         Capture->CaptureScene();
         if (!bWrite) continue;
         TArray<FFloat16Color> Pixels;

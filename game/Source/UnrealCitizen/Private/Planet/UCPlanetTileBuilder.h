@@ -49,7 +49,7 @@ class FUCPlanetPipelineWarmup
 public:
     ~FUCPlanetPipelineWarmup();
 
-    void Start(AActor* Owner, UMaterialInterface* Material);
+    void Start(AActor* Owner, UMaterialInterface* GroundMaterial, UMaterialInterface* SeaMaterial = nullptr);
     /** Test seam: submit explicit PSO precache completion events and verify IsReady() waits for them. */
     void StartWithEventsForTest(FGraphEventArray InEvents);
     bool IsReady();
@@ -70,7 +70,8 @@ class FUCPlanetTileBuilder final : public ISCPlanetTileBuilder
 {
 public:
     FUCPlanetTileBuilder(AActor* InOwner, TSharedPtr<FUCPlanet> InPlanet, double InBodyRadiusM,
-                         UMaterialInterface* InGroundMaterial);
+                         UMaterialInterface* InGroundMaterial, UMaterialInterface* InSeaMaterial = nullptr,
+                         TOptional<int32> InSeaMm = {});
     ~FUCPlanetTileBuilder() override;
 
     // ISCPlanetTileBuilder
@@ -113,6 +114,7 @@ private:
     {
         FUCPlanet* Planet = nullptr;
         uint32 BodyIndex = 0;
+        TOptional<double> SeaLevelM;
         bool Bound(const FSCPlanetNode& Node, FSCPlanetHeightBound& Out) const override;
     };
 
@@ -128,7 +130,9 @@ private:
     TWeakObjectPtr<AActor> Owner;
     TSharedPtr<FUCPlanet> Planet;
     double BodyRadiusM = 1000000.0;
+    TOptional<int32> SeaMm;
     TStrongObjectPtr<UMaterialInterface> GroundMaterial;
+    TStrongObjectPtr<UMaterialInterface> SeaMaterial;
     FBoundsAdapter BoundsAdapter;
 
     TSharedPtr<std::atomic<bool>> bCancelled;

@@ -171,6 +171,7 @@ TSharedRef<FJsonObject> HandleLoad(UWorld* World, const TSharedPtr<FJsonObject>&
 
     P.bCorpus = SCRpcArgs::Flag(Body, TEXT("corpus"), false);
     P.bAirless = SCRpcArgs::Flag(SrcBody, TEXT("airless"), SCRpcArgs::Flag(Body, TEXT("airless"), false));
+    P.bDrawSea = SCRpcArgs::Flag(SrcBody, TEXT("draw_sea"), SCRpcArgs::Flag(Body, TEXT("draw_sea"), true));
     if (Body.IsValid() && Body->HasField(TEXT("check_launch_settings")))
     {
         P.CheckLaunchSettings = SCRpcArgs::Flag(Body, TEXT("check_launch_settings"), true);

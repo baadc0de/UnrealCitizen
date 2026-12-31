@@ -1,5 +1,6 @@
 // WP-W9 §5.3, §5.4 (L): FUCPlanetTileBuilder and FUCPlanetOverflowLog implementation.
 #include "Planet/UCPlanetTileBuilder.h"
+#include "Planet/UCPlanetSea.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/Actor.h"
@@ -34,6 +35,7 @@ struct FNaniteBuildBox
 {
     TUniquePtr<FSCRuntimeMeshData> NaniteData;
     FUCPlanetTilePlacement Placement;
+    int32 MaterialSlots = 1;
 };
 #endif
 } // namespace
@@ -82,6 +84,7 @@ bool FUCPlanetTileBuilder::FBoundsAdapter::Bound(const FSCPlanetNode& Node, FSCP
     if (Planet->Bound(BodyIndex, Node.Face, Node.Level, Node.I, Node.J, Mm) != UC_OK) return false;
     Out.MinM = double(Mm[0]) * 0.001;
     Out.MaxM = double(Mm[1]) * 0.001;
+    if (SeaLevelM.IsSet()) Out.MaxM = FMath::Max(Out.MaxM, *SeaLevelM);
     return true;
 }
 
@@ -114,12 +117,12 @@ void FUCPlanetPipelineWarmup::StartWithEventsForTest(FGraphEventArray InEvents)
     IsReady();
 }
 
-void FUCPlanetPipelineWarmup::Start(AActor* Owner, UMaterialInterface* Material)
+void FUCPlanetPipelineWarmup::Start(AActor* Owner, UMaterialInterface* GroundMaterial, UMaterialInterface* SeaMaterial)
 {
     Reset();
     bStarted = true;
 #if UE_WITH_PSO_PRECACHING
-    if (!Owner || !Material || GUsingNullRHI || !FApp::CanEverRender() || !IsComponentPSOPrecachingEnabled())
+    if (!Owner || !GroundMaterial || GUsingNullRHI || !FApp::CanEverRender() || !IsComponentPSOPrecachingEnabled())
     {
         bWarm = true;
         return;
@@ -127,7 +130,7 @@ void FUCPlanetPipelineWarmup::Start(AActor* Owner, UMaterialInterface* Material)
 
     // Build a tiny 1-quad plain planet tile with the exact vertex format (3 UV channels, vertex colour,
     // full-precision tangents & UVs) to collect both plain (FLocalVertexFactory) and Nanite (FNaniteVertexFactory)
-    // PSOs for GroundMaterial before any real tile component is registered (WP-W9 §5.4).
+    // PSOs for GroundMaterial (and SeaMaterial when present) before any real tile registers (WP-W9 §5.4).
     FSCTerrainTile Tiny;
     Tiny.Quads = 1;
     Tiny.StepMm = 1000;
@@ -153,7 +156,7 @@ void FUCPlanetPipelineWarmup::Start(AActor* Owner, UMaterialInterface* Material)
         return;
     }
     FSCMeshBuildStats Stats;
-    UStaticMesh* Mesh = FSCMeshes::InstallPlain(*Plain, Owner, NAME_None, {Material}, Stats, Err);
+    UStaticMesh* Mesh = FSCMeshes::InstallPlain(*Plain, Owner, NAME_None, {GroundMaterial}, Stats, Err);
     if (!Mesh)
     {
         bWarm = true;
@@ -161,19 +164,23 @@ void FUCPlanetPipelineWarmup::Start(AActor* Owner, UMaterialInterface* Material)
     }
     DummyMesh = TStrongObjectPtr<UStaticMesh>(Mesh);
 
-    // Configure an unregistered transient component identically to real planet tiles to collect exact PSOs.
-    UStaticMeshComponent* Probe = NewObject<UStaticMeshComponent>(Owner, NAME_None, RF_Transient);
-    Probe->SetStaticMesh(Mesh);
-    SCTerrainTile::SetUpPlanet(*Probe, Material, 0, 0, 0);
-
-    FPSOPrecacheParams Base;
-    Probe->SetupPrecachePSOParams(Base);
-
     FMaterialInterfacePSOPrecacheParamsList Params;
-    FStaticMeshComponentHelper::CollectPSOPrecacheData(*Probe, Base, Params);
-    FStaticMeshComponentHelper::CollectPSOPrecacheDataImpl(
-        *Probe, &FNaniteVertexFactory::StaticType, Base,
-        [](const FStaticMeshLODResources&, int32, bool, FVertexDeclarationElementList&) {}, Params);
+    auto CollectFor = [&](UMaterialInterface* Mat) {
+        if (!Mat) return;
+        UStaticMeshComponent* Probe = NewObject<UStaticMeshComponent>(Owner, NAME_None, RF_Transient);
+        Probe->SetStaticMesh(Mesh);
+        SCTerrainTile::SetUpPlanet(*Probe, Mat, 0, 0, 0);
+        Probe->SetMaterial(0, Mat);
+
+        FPSOPrecacheParams Base;
+        Probe->SetupPrecachePSOParams(Base);
+        FStaticMeshComponentHelper::CollectPSOPrecacheData(*Probe, Base, Params);
+        FStaticMeshComponentHelper::CollectPSOPrecacheDataImpl(
+            *Probe, &FNaniteVertexFactory::StaticType, Base,
+            [](const FStaticMeshLODResources&, int32, bool, FVertexDeclarationElementList&) {}, Params);
+    };
+    CollectFor(GroundMaterial);
+    CollectFor(SeaMaterial);
 
     PrecacheMaterialPSOs(Params, RequestIDs, Events);
     if (!RequestIDs.IsEmpty())
@@ -186,7 +193,8 @@ void FUCPlanetPipelineWarmup::Start(AActor* Owner, UMaterialInterface* Material)
             RequestIDs.Num(), Events.Num(), bReadyNow ? 1 : 0);
 #else
     (void)Owner;
-    (void)Material;
+    (void)GroundMaterial;
+    (void)SeaMaterial;
     bWarm = true;
 #endif
 }
@@ -205,11 +213,14 @@ bool FUCPlanetPipelineWarmup::IsReady()
 }
 
 FUCPlanetTileBuilder::FUCPlanetTileBuilder(AActor* InOwner, TSharedPtr<FUCPlanet> InPlanet, double InBodyRadiusM,
-                                           UMaterialInterface* InGroundMaterial)
+                                           UMaterialInterface* InGroundMaterial, UMaterialInterface* InSeaMaterial,
+                                           TOptional<int32> InSeaMm)
     : Owner(InOwner)
     , Planet(MoveTemp(InPlanet))
     , BodyRadiusM(InBodyRadiusM)
+    , SeaMm(InSeaMm)
     , GroundMaterial(InGroundMaterial)
+    , SeaMaterial(InSeaMaterial)
     , bCancelled(MakeShared<std::atomic<bool>>(false))
 #if SC_WITH_MESH_BUILDER
     , NaniteCancel(MakeShared<FSCRuntimeMeshCancel>())
@@ -219,6 +230,7 @@ FUCPlanetTileBuilder::FUCPlanetTileBuilder(AActor* InOwner, TSharedPtr<FUCPlanet
 {
     BoundsAdapter.Planet = Planet.Get();
     BoundsAdapter.BodyIndex = 0;
+    if (SeaMm.IsSet()) BoundsAdapter.SeaLevelM = double(*SeaMm) * 0.001;
 #if SC_WITH_MESH_BUILDER
     SCRuntimeMesh::Prepare();
 #endif
@@ -232,7 +244,7 @@ FUCPlanetTileBuilder::~FUCPlanetTileBuilder()
 
 void FUCPlanetTileBuilder::StartWarmingPipelines()
 {
-    if (PipelineWarmup) PipelineWarmup->Start(Owner.Get(), GroundMaterial.Get());
+    if (PipelineWarmup) PipelineWarmup->Start(Owner.Get(), GroundMaterial.Get(), SeaMaterial.Get());
 }
 
 const ISCPlanetBounds* FUCPlanetTileBuilder::Bounds() const
@@ -264,9 +276,10 @@ void FUCPlanetTileBuilder::LaunchPlainBuild(const FSCPlanetNode& Node,
     TSharedPtr<FUCPlanet> PlanetRef = Planet;
     TSharedPtr<std::atomic<bool>> CancelRef = bCancelled;
     const double RadiusM = BodyRadiusM;
+    const TOptional<int32> TileSeaMm = SeaMm;
 
     UE::Tasks::FTask Task = UE::Tasks::Launch(UE_SOURCE_LOCATION,
-        [PlanetRef, CancelRef, RadiusM, Node, bForceFail, Callback = MoveTemp(OnDone)]() mutable {
+        [PlanetRef, CancelRef, RadiusM, TileSeaMm, Node, bForceFail, Callback = MoveTemp(OnDone)]() mutable {
             const double StartS = FPlatformTime::Seconds();
             FSCPlanetBuiltPayload Payload;
             Payload.Node = Node;
@@ -285,12 +298,13 @@ void FUCPlanetTileBuilder::LaunchPlainBuild(const FSCPlanetNode& Node,
                 {
                     FSCDerivedMesh Derived;
                     FUCPlanetTilePlacement Placement;
-                    if (UCPlanetTileMesh::Describe(UcTile, Posts, RadiusM, Derived, Placement, Payload.Error, false) &&
+                    if (UCPlanetTileMesh::Describe(UcTile, Posts, RadiusM, Derived, Placement, Payload.Error, TileSeaMm, false) &&
                         !CancelRef->load())
                     {
                         TUniquePtr<FSCPlainMeshData> PlainData = FSCMeshes::BuildPlain(Derived, Payload.Error);
                         if (PlainData)
                         {
+                            if (PlainData->MaterialSlots > 1) UCPlanetSea::SetSectionFlags(*PlainData);
                             Payload.HeightRange = {Placement.MinHeightM, Placement.MaxHeightM};
                             TSharedPtr<FPlainBuildBox, ESPMode::ThreadSafe> Box =
                                 MakeShared<FPlainBuildBox, ESPMode::ThreadSafe>();
@@ -357,11 +371,12 @@ FSCPlanetBuiltPayload FUCPlanetTileBuilder::BuildNaniteOnWorker(const FSCPlanetN
         {
             FSCDerivedMesh Derived;
             FUCPlanetTilePlacement Placement;
-            if (UCPlanetTileMesh::Describe(UcTile, Posts, BodyRadiusM, Derived, Placement, Payload.Error, true) &&
+            if (UCPlanetTileMesh::Describe(UcTile, Posts, BodyRadiusM, Derived, Placement, Payload.Error, SeaMm, true) &&
                 !bCancelled->load() && !NaniteCancel->IsCancelled())
             {
                 const FString Label = FString::Printf(TEXT("PlanetTile_%u_%u_%u_%u"),
                                                       Node.Face, Node.Level, Node.I, Node.J);
+                const int32 SlotCount = FMath::Max(1, Derived.MaterialNames.Num());
                 TUniquePtr<FSCRuntimeMeshData> NaniteData =
                     FSCMeshes::BuildRuntimeNanite(Derived, Label, Payload.Error, NaniteCancel.Get());
                 if (NaniteData)
@@ -372,6 +387,7 @@ FSCPlanetBuiltPayload FUCPlanetTileBuilder::BuildNaniteOnWorker(const FSCPlanetN
                         MakeShared<FNaniteBuildBox, ESPMode::ThreadSafe>();
                     Box->NaniteData = MoveTemp(NaniteData);
                     Box->Placement = Placement;
+                    Box->MaterialSlots = SlotCount;
                     Payload.Data = StaticCastSharedPtr<void>(Box);
                 }
             }
@@ -432,8 +448,10 @@ ESCPlanetInstallStatus FUCPlanetTileBuilder::InstallMesh(FSCPlanetBuiltPayload& 
             return ESCPlanetInstallStatus::Failed;
         }
         FSCMeshBuildStats Stats;
+        UMaterialInterface* Materials[] = {GroundMaterial.Get(), SeaMaterial.Get(), SeaMaterial.Get()};
+        const int32 SlotCount = FMath::Clamp(Box->PlainData->MaterialSlots, 1, 3);
         UStaticMesh* Mesh = FSCMeshes::InstallPlain(
-            *Box->PlainData, OwnerActor, NAME_None, {GroundMaterial.Get()}, Stats, OutError);
+            *Box->PlainData, OwnerActor, NAME_None, MakeArrayView(Materials, SlotCount), Stats, OutError);
         OutInstallMs = (FPlatformTime::Seconds() - StartS) * 1000.0;
         if (!Mesh) return ESCPlanetInstallStatus::Failed;
 
@@ -456,7 +474,9 @@ ESCPlanetInstallStatus FUCPlanetTileBuilder::InstallMesh(FSCPlanetBuiltPayload& 
         OutError = TEXT("empty Nanite mesh data");
         return ESCPlanetInstallStatus::Failed;
     }
-    UStaticMesh* Mesh = SCRuntimeMesh::Install(*Box->NaniteData, OwnerActor, {GroundMaterial.Get()}, OutError);
+    UMaterialInterface* Materials[] = {GroundMaterial.Get(), SeaMaterial.Get(), SeaMaterial.Get()};
+    const int32 SlotCount = FMath::Clamp(Box->MaterialSlots, 1, 3);
+    UStaticMesh* Mesh = SCRuntimeMesh::Install(*Box->NaniteData, OwnerActor, MakeArrayView(Materials, SlotCount), OutError);
     OutInstallMs = (FPlatformTime::Seconds() - StartS) * 1000.0;
     if (!Mesh)
     {
@@ -467,9 +487,9 @@ ESCPlanetInstallStatus FUCPlanetTileBuilder::InstallMesh(FSCPlanetBuiltPayload& 
         }
         return ESCPlanetInstallStatus::Failed;
     }
-    if (!Mesh->GetStaticMaterials().IsEmpty())
+    for (int32 Slot = 0; Slot < Mesh->GetStaticMaterials().Num(); ++Slot)
     {
-        Mesh->GetStaticMaterials()[0].MaterialSlotName = TEXT("Slot_0");
+        Mesh->GetStaticMaterials()[Slot].MaterialSlotName = FName(*FString::Printf(TEXT("Slot_%d"), Slot));
     }
     const uint64 Handle = NextHandle++;
     FMeshRecord Rec;

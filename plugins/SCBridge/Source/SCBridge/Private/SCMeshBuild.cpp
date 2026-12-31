@@ -637,7 +637,7 @@ TUniquePtr<FSCPlainMeshData> FSCMeshes::BuildPlain(const FSCDerivedMesh& Data, F
         To.MinVertexIndex = From.MinVertexIndex;
         To.MaxVertexIndex = From.MaxVertexIndex;
         To.bEnableCollision = false;
-        To.bCastShadow = true;
+        To.bCastShadow = !Data.NoShadowSlots.Contains(From.MaterialIndex);
         To.bVisibleInRayTracing = true;
         To.bAffectDistanceFieldLighting = false;
         To.bForceOpaque = false;
@@ -744,7 +744,8 @@ TUniquePtr<FSCRuntimeMeshData> FSCMeshes::BuildRuntimeNanite(const FSCDerivedMes
     if (!ExtractMeshData(Data, Source.Vertices, Source.Indices, Sections, Error)) return nullptr;
     Source.Sections.Reserve(Sections.Num());
     for (const FExtractedSection& Section : Sections)
-        Source.Sections.Add({Section.MaterialIndex, Section.FirstIndex, Section.NumTriangles});
+        Source.Sections.Add({Section.MaterialIndex, Section.FirstIndex, Section.NumTriangles, false,
+                             !Data.NoShadowSlots.Contains(Section.MaterialIndex)});
     FSCRuntimeMeshOptions Options;
     Options.bCollision = false; // The importer has the exact, unsplit Chaos geometry.
     const FMeshNaniteSettings Settings = NaniteSettings(Data);
@@ -830,9 +831,14 @@ bool FSCMeshes::BuildNaniteForGate(const FSCDerivedMesh& Data, const FString& La
     TArray<FExtractedSection> Sections;
     if (!ExtractMeshData(Data, Vertices, Indices, Sections, Error)) return false;
 
-    // Keep the exact input positions and indices handed to Nanite's builder (never read fallback triangles).
+    // Keep the exact input positions, colours, indices and section shadow flags handed to Nanite's builder
+    // (never read fallback triangles).
     Out.InputPositions = Vertices.Position;
     Out.InputIndices = Indices;
+    Out.InputColors = Vertices.Color;
+    Out.SectionCastShadows.Reserve(Sections.Num());
+    for (const FExtractedSection& Section : Sections)
+        Out.SectionCastShadows.Add(!Data.NoShadowSlots.Contains(Section.MaterialIndex));
     Out.NumSourceTriangles = uint32(Indices.Num() / 3);
 
 #if SC_WITH_MESH_BUILDER
@@ -842,7 +848,8 @@ bool FSCMeshes::BuildNaniteForGate(const FSCDerivedMesh& Data, const FString& La
     Source.Indices = MoveTemp(Indices);
     Source.Sections.Reserve(Sections.Num());
     for (const FExtractedSection& Section : Sections)
-        Source.Sections.Add({Section.MaterialIndex, Section.FirstIndex, Section.NumTriangles});
+        Source.Sections.Add({Section.MaterialIndex, Section.FirstIndex, Section.NumTriangles, false,
+                             !Data.NoShadowSlots.Contains(Section.MaterialIndex)});
     FSCRuntimeMeshOptions Options;
     Options.bCollision = false;
     TUniquePtr<FSCRuntimeMeshData> Built = SCRuntimeMesh::Build(MoveTemp(Source), Options, Error, nullptr, &Settings);
@@ -886,7 +893,9 @@ bool FSCMeshes::BuildNaniteForGate(const FSCDerivedMesh& Data, const FString& La
         To.NumTriangles = From.NumTriangles;
         To.MinVertexIndex = From.MinVertexIndex;
         To.MaxVertexIndex = From.MaxVertexIndex;
-        To.Flags = Nanite::EMeshDataSectionFlags::CastShadow | Nanite::EMeshDataSectionFlags::VisibleInRayTracing;
+        To.Flags = Nanite::EMeshDataSectionFlags::VisibleInRayTracing;
+        if (!Data.NoShadowSlots.Contains(From.MaterialIndex))
+            To.Flags |= Nanite::EMeshDataSectionFlags::CastShadow;
     }
     if (!Builder->BuildMaterialIndices(Input.Sections, Out.NumSourceTriangles, Input.MaterialIndices, Label))
     {

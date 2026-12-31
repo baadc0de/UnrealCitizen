@@ -129,6 +129,75 @@ bool FSCSkyInstallTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkyBodyTest, "SCBridge.Sky.Body", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSkyBodyTest::RunTest(const FString&)
+{
+    FTestWorld Level;
+    FSCSky Sky;
+    FSCSkyBody Body;
+    Body.CentreCm = FVector(100, 200, 300);
+    Body.BottomRadiusKm = 999.8f;
+    Body.HeightKm = 60;
+    Body.bAirless = true;
+    const FVector Camera = Body.CentreCm + FVector(100010000, 0, 0);
+    Sky.InstallBody(*Level.World, Body, Camera);
+    if (!Sky.GetSun() || !Sky.GetSkyLight() || !Sky.GetAir()) return false;
+    TestEqual(TEXT("sky capture starts at the camera"), Sky.GetSkyLight()->GetActorLocation(), Camera);
+    TestEqual(TEXT("air is centred on the body"), Sky.GetAir()->GetActorLocation(), Body.CentreCm);
+    TestEqual(TEXT("air has the body's bottom radius"), Sky.GetAir()->GetComponent()->BottomRadius, Body.BottomRadiusKm);
+    TestFalse(TEXT("sky capture includes the lower hemisphere"), bool(Sky.GetSkyLight()->GetLightComponent()->bLowerHemisphereIsBlack));
+
+    const FVector ToSun = FVector(1, 0, 1).GetSafeNormal();
+    const FVector NextCamera = Camera + FVector(0, 100, 50);
+    Sky.ApplyBody(NextCamera, ToSun, FSCSky::SunLux);
+    const auto* Light = CastChecked<UDirectionalLightComponent>(Sky.GetSun()->GetLightComponent());
+    TestTrue(TEXT("an airless body still has sunlight and shadows"), Light->IsVisible() && Light->CastShadows && Light->Intensity == FSCSky::SunLux);
+    TestTrue(TEXT("sun transmittance is per pixel"), bool(Light->bPerPixelAtmosphereTransmittance));
+    TestEqual(TEXT("airless body has no Rayleigh scattering"), Sky.GetAir()->GetComponent()->RayleighScatteringScale, 0.f);
+    TestEqual(TEXT("sky capture follows the camera"), Sky.GetSkyLight()->GetActorLocation(), NextCamera);
+    TestEqual(TEXT("body sky gains no clouds"), Level.Clouds(), 0);
+    Sky.ApplyBody(NextCamera, ToSun.RotateAngleAxis(0.05, FVector::YAxisVector), FSCSky::SunLux);
+    TestTrue(TEXT("sun keeps its direction inside one step"), Sky.GetSun()->GetActorForwardVector().Equals(-ToSun, 1e-6));
+    if (IConsoleVariable* Depth = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SkyAtmosphere.AerialPerspectiveLUT.Depth")))
+    {
+        const float GroundDepth = Depth->GetFloat();
+        const FVector Orbit = Body.CentreCm + FVector((Body.BottomRadiusKm + GroundDepth) * 200000.0, 0, 0);
+        Sky.ApplyBody(Orbit, ToSun, FSCSky::SunLux);
+        TestTrue(TEXT("the aerial perspective lookup reaches farther in orbit"), Depth->GetFloat() > GroundDepth);
+        Sky.Remove();
+        TestEqual(TEXT("leaving the planet restores the flat world's lookup depth"), Depth->GetFloat(), GroundDepth);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkySharedAerialTest, "SCBridge.Sky.SharedAerialDepth", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSkySharedAerialTest::RunTest(const FString&)
+{
+    IConsoleVariable* Depth = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SkyAtmosphere.AerialPerspectiveLUT.Depth"));
+    if (!TestNotNull(TEXT("the renderer exposes aerial depth"), Depth)) return false;
+    const float Baseline = Depth->GetFloat();
+    FTestWorld First, Second;
+    FSCSky Far, Near;
+    FSCSkyBody Body;
+    Body.BottomRadiusKm = 1000.f;
+    Body.HeightKm = 60.f;
+    const FVector Ground(100000000, 0, 0), LowOrbit((Body.BottomRadiusKm + Baseline) * 150000., 0, 0);
+    const FVector HighOrbit((Body.BottomRadiusKm + Baseline) * 200000., 0, 0);
+    Far.InstallBody(*First.World, Body, HighOrbit);
+    Far.ApplyBody(HighOrbit, FVector::UpVector, FSCSky::SunLux);
+    const float HighDepth = Depth->GetFloat();
+    Near.InstallBody(*Second.World, Body, LowOrbit);
+    Near.ApplyBody(LowOrbit, FVector::UpVector, FSCSky::SunLux);
+    TestEqual(TEXT("the highest active view keeps its depth"), Depth->GetFloat(), HighDepth);
+    Far.ApplyBody(Ground, FVector::UpVector, FSCSky::SunLux);
+    TestTrue(TEXT("the second view's depth survives the first view descending"), Depth->GetFloat() > Baseline && Depth->GetFloat() < HighDepth);
+    Far.Remove();
+    TestTrue(TEXT("removing the first sky preserves the second request"), Depth->GetFloat() > Baseline);
+    Near.Remove();
+    TestEqual(TEXT("the last body restores the original depth"), Depth->GetFloat(), Baseline);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkyCloudTest, "SCBridge.Sky.Clouds", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCSkyCloudTest::RunTest(const FString&)
 {
