@@ -1088,10 +1088,11 @@ bool HasActiveTest(const UWorld* World)
     return false;
 }
 
+// Meshes or a camera of an earlier run. The sun of `sun` is not one: it is there to light the next run.
 bool HasTestActors(UWorld& World)
 {
     for (TActorIterator<AActor> It(&World); It; ++It)
-        if (It->ActorHasTag(TestTag)) return true;
+        if (It->ActorHasTag(TestTag) && !It->FindComponentByClass<UDirectionalLightComponent>()) return true;
     return false;
 }
 
