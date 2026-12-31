@@ -303,3 +303,4 @@ The limit of the field of view came after these pictures, in review.
 
 The square projector frustum (WP-E1 E1-3) stays as it is: with the gobos back in the atlas it reads correctly. Fog
 (volumetric) will be brought in later and may revisit how projector beams read.
+The brief for hangar haze and projector beams is [WP-L4-hangar-haze.md](WP-L4-hangar-haze.md).
