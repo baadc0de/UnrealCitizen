@@ -7,18 +7,36 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCTerrainTile, Log, All);
 
+namespace
+{
+/** Metres of a place in the whole ground, reduced to one period: 0 <= out < P, right on either side of zero. */
+float WrapPeriodM(int64 Mm)
+{
+    int64 Wrapped = Mm % SCTerrainTile::PeriodMm;
+    if (Wrapped < 0) Wrapped += SCTerrainTile::PeriodMm;
+    return float(Wrapped) / 1000.f;
+}
+}
+
+FVector2f SCTerrainTile::OffsetM(int64 Xmm, int64 Ymm)
+{
+    return FVector2f(WrapPeriodM(Xmm), WrapPeriodM(Ymm));
+}
+
 bool SCTerrainTile::Describe(const FSCTerrainTile& Tile, FSCDerivedMesh& Out, FString& Error)
 {
     const int32 Stride = Tile.Stride();
     const int32 Posts = Stride * Stride;
     const bool bPlaced = !Tile.Positions.IsEmpty();
     const bool bCover = !Tile.Cover.IsEmpty();
+    const bool bClimate = !Tile.Climate.IsEmpty();
     if (Tile.Quads < 1 || Tile.Quads > 1024 || Tile.StepMm < 1 || Tile.Weights.Num() != Posts ||
-        (bCover && Tile.Cover.Num() != Posts) ||
+        (bCover && Tile.Cover.Num() != Posts) || (bClimate && Tile.Climate.Num() != Posts) ||
         (bPlaced ? Tile.Positions.Num() : Tile.Heights.Num()) != Posts)
     {
-        Error = FString::Printf(TEXT("a tile of %d quads of %d mm needs %d posts: %d heights, %d weights, %d positions"), Tile.Quads, Tile.StepMm, Posts,
-                                Tile.Heights.Num(), Tile.Weights.Num(), Tile.Positions.Num());
+        Error = FString::Printf(TEXT("a tile of %d quads of %d mm needs %d posts: %d heights, %d weights, %d positions, %d cover, %d climate"),
+                                Tile.Quads, Tile.StepMm, Posts, Tile.Heights.Num(), Tile.Weights.Num(), Tile.Positions.Num(),
+                                Tile.Cover.Num(), Tile.Climate.Num());
         return false;
     }
     Out = FSCDerivedMesh();
@@ -37,7 +55,7 @@ bool SCTerrainTile::Describe(const FSCTerrainTile& Tile, FSCDerivedMesh& Out, FS
     FMeshDescription& Mesh = Out.Description;
     FStaticMeshAttributes Attributes(Mesh);
     Attributes.Register();
-    Attributes.GetVertexInstanceUVs().SetNumChannels(bCover ? 2 : 1);
+    Attributes.GetVertexInstanceUVs().SetNumChannels(1 + (bCover || bClimate ? 1 : 0) + (bClimate ? 1 : 0));
     const int32 Edge = 4 * Tile.Quads;
     const int32 Vertices = (Tile.Quads + 1) * (Tile.Quads + 1) + Edge;
     const int32 Triangles = 2 * Tile.Quads * Tile.Quads + 2 * Edge;
@@ -53,19 +71,27 @@ bool SCTerrainTile::Describe(const FSCTerrainTile& Tile, FSCDerivedMesh& Out, FS
     auto Colors = Attributes.GetVertexInstanceColors();
     auto UVs = Attributes.GetVertexInstanceUVs();
 
-    // One vertex per post; Drop moves it down along its own normal.
+    // One vertex per post. The skirt's Drop goes toward the body's centre when the tile names one (a planet tile:
+    // down is radial, and a coarse tile bends by tens of degrees, so the direction is taken per vertex) and along the
+    // post's own normal otherwise, as before.
+    const bool bRadialSkirt = !Tile.BodyCentreCm.IsZero();
     const auto Vertex = [&](int32 X, int32 Y, double Drop) {
         const FVector DX = Place(X + 1, Y) - Place(X - 1, Y);
         const FVector Normal = FVector::CrossProduct(DX, Place(X, Y + 1) - Place(X, Y - 1)).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::UpVector);
         const FVector Tangent = (DX - Normal * FVector::DotProduct(DX, Normal)).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::ForwardVector);
+        const FVector Here = Place(X, Y);
         const FVertexID Id = Mesh.CreateVertex();
-        Positions[Id] = FVector3f(Place(X, Y) - Normal * Drop);
+        Positions[Id] = FVector3f(Here + (bRadialSkirt && Drop > 0.0 ? (Tile.BodyCentreCm - Here).GetSafeNormal() : -Normal) * Drop);
         const FVertexInstanceID Corner = Mesh.CreateVertexInstance(Id);
         Normals[Corner] = FVector3f(Normal);
         Tangents[Corner] = FVector3f(Tangent);
         Signs[Corner] = 1.f; // V grows along +Y
-        UVs.Set(Corner, 0, FVector2f(float((Tile.CentreMm.X + Along(X)) / 1000.0), float((Tile.CentreMm.Y + Along(Y)) / 1000.0)));
+        UVs.Set(Corner, 0, Tile.bUV0FromCentre
+            ? FVector2f(float(Along(X) / 1000.0), float(Along(Y) / 1000.0))
+            : FVector2f(float((Tile.CentreMm.X + Along(X)) / 1000.0), float((Tile.CentreMm.Y + Along(Y)) / 1000.0)));
         if (bCover) UVs.Set(Corner, 1, Tile.Cover[Index(X, Y)]);
+        else if (bClimate) UVs.Set(Corner, 1, FVector2f(0.f, 0.f)); // UV2 without Cover: UV1 zero, not refused
+        if (bClimate) UVs.Set(Corner, 2, Tile.Climate[Index(X, Y)]);
         // A mesh description holds linear colours and the build encodes them as sRGB: decoded here, the shares arrive as they are.
         Colors[Corner] = FVector4f(FLinearColor(Tile.Weights[Index(X, Y)]));
         return Corner;
@@ -83,7 +109,9 @@ bool SCTerrainTile::Describe(const FSCTerrainTile& Tile, FSCDerivedMesh& Out, FS
             Mesh.CreateTriangle(Group, {A, C, B});
             Mesh.CreateTriangle(Group, {A, D, C});
         }
-    // The skirt, counterclockwise around the edge as seen from above, a quarter of a step deep.
+    // The skirt, counterclockwise around the edge as seen from above. Its depth is the tile's own when it has one
+    // (a planet tile passes what it measured, WP-W9 §5.3), a quarter of a step otherwise.
+    const double SkirtCm = Tile.SkirtMm > 0 ? Tile.SkirtMm / 10.0 : Tile.StepMm / 40.0;
     TArray<FIntPoint> Loop;
     Loop.Reserve(Edge);
     for (int32 I = 0; I < Tile.Quads; ++I) Loop.Add({I, 0});
@@ -92,7 +120,7 @@ bool SCTerrainTile::Describe(const FSCTerrainTile& Tile, FSCDerivedMesh& Out, FS
     for (int32 I = 0; I < Tile.Quads; ++I) Loop.Add({0, Tile.Quads - I});
     TArray<FVertexInstanceID> Bottom;
     Bottom.Reserve(Edge);
-    for (const FIntPoint& P : Loop) Bottom.Add(Vertex(P.X, P.Y, Tile.StepMm / 40.0));
+    for (const FIntPoint& P : Loop) Bottom.Add(Vertex(P.X, P.Y, SkirtCm));
     for (int32 I = 0; I < Edge; ++I)
     {
         const int32 Next = (I + 1) % Edge;
@@ -118,5 +146,21 @@ void SCTerrainTile::SetUp(UStaticMeshComponent& Component, UMaterialInterface* M
     Component.SetCollisionProfileName(TEXT("NoCollision"));
     Component.bLumenHeightfield = true;
     Component.SetVisibleInRayTracing(true);
+    Component.MarkRenderStateDirty();
+}
+
+void SCTerrainTile::SetUpPlanet(UStaticMeshComponent& Component, UMaterialInterface* Material, int64 CentreXmm, int64 CentreYmm, int64 RadialMm)
+{
+    if (Material) Component.SetMaterial(0, Material);
+    Component.SetMobility(EComponentMobility::Static);
+    // The valley leaves the engine's default (Auto) because its tiles are re-posed; a planet tile never moves.
+    Component.ShadowCacheInvalidationBehavior = EShadowCacheInvalidationBehavior::Static;
+    Component.SetCollisionProfileName(TEXT("NoCollision"));
+    Component.bLumenHeightfield = false;
+    Component.SetVisibleInRayTracing(true);
+    const FVector2f Offset = OffsetM(CentreXmm, CentreYmm);
+    Component.SetCustomPrimitiveDataFloat(0, Offset.X);
+    Component.SetCustomPrimitiveDataFloat(1, Offset.Y);
+    Component.SetCustomPrimitiveDataFloat(2, WrapPeriodM(RadialMm)); // the radial height, modulo P in the same way
     Component.MarkRenderStateDirty();
 }
