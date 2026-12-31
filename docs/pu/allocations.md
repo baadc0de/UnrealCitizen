@@ -292,8 +292,8 @@ total, and are not asserted one by one.
 | Item | Value | Defined in | Owner, PR | Status |
 |---|---|---|---|---|
 | `FUCPrepared::RecordFormat` | 36 | `game/Source/UnrealCitizen/Public/UCScenario.h` | WP-F10 PR 1, #98; 36: WP-K4 | Merged |
-| `FUCPrepared::StampFormat` | 89 | `UCScenario.h` | WP-L4 PR 4, saved authored fog inputs | In review |
-| `CACHE_FORMAT_VERSION` | 89 | `crates/scviewer-core/src/cache.rs` | WP-L4 PR 4, in step with the level stamp | In review |
+| `FUCPrepared::StampFormat` | 90 | `UCScenario.h` | the ground's tile maps keep a fourth layer (WP-W10 PR 1b) | In review |
+| `CACHE_FORMAT_VERSION` | 90 | `crates/scviewer-core/src/cache.rs` | the ground's tile maps keep a fourth layer (WP-W10 PR 1b), in step with the level stamp | In review |
 | `CATALOGUE_VERSION` | 2 | `crates/scviewer-core/src/catalogue.rs` | viewer | Merged |
 | Contact gate script | `contact-gate-v1` | `crates/uc-conformance/src/gate.rs` | WP-N6b, #85 | Merged |
 
