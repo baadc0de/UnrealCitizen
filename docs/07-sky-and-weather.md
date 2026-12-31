@@ -147,7 +147,7 @@ Remedies in order: more samples inside the row; the layer marched to 40 km and t
 
 **Wet and snowy surfaces.** The ground reads wetness and temperature from the node textures at its own place, so a rain cell has its own wet ground and nothing changes when the camera enters it. Darker, smoother, puddles where the surface faces up, snow by slope and height. Hulls take the sample at the ship on the path that pushes dirt to outer hull parts today, so interiors stay dry. First version: no shelter map; ground under a roof is wet.
 
-**Wind in plants.** The sample at the camera drives it. Before that, the plant wind must take a new heading without a jump and speeds above 10 m/s; today a heading change loops over all instances and poses jump [P branch `wp/W6-wind`]. **Water** stays at docs/06's level tiles, with wind for its waves and rain for its ripples. **Sound:** a rain bed by rate and by the room's interiority, wind beds by speed, thunder late by distance / 343 m/s. The game's weather sounds are not imported yet.
+**Wind in plants.** The sample at the camera drives it. Before that, the plant wind must take a new heading without a jump and speeds above 10 m/s; today a heading change loops over all instances and poses jump [P branch `wp/W6-wind`]. **Water** stays at docs/06's level tiles, with wind for its waves and rain for its ripples ([WP-W12](work-packages/WP-W12-living-sea.md)). **Sound:** a rain bed by rate and by the room's interiority, wind beds by speed, thunder late by distance / 343 m/s. The game's weather sounds are not imported yet.
 
 ## 9. Interfaces
 
