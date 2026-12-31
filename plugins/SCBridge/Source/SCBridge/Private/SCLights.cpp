@@ -150,12 +150,13 @@ static FVector2D PlanarSizeM(const TSharedPtr<FJsonObject>& Light)
 
 static double EffectiveBulbM(const TSharedPtr<FJsonObject>& Light)
 {
-    double Bulb = LightNumber(Light, TEXT("bulb_radius_m"));
     if (LightString(Light, TEXT("semantic_light_kind")) == TEXT("area"))
     {
+        // Rect lights integrate over the panel and ignore bulb offsets.
         const FVector2D Size = PlanarSizeM(Light);
-        Bulb = FSCStarEngine::PlanarBulbM(Size.X, Size.Y);
+        return FSCStarEngine::PlanarBulbM(Size.X, Size.Y);
     }
+    const double Bulb = LightNumber(Light, TEXT("bulb_radius_m"));
     return FMath::Max3(Bulb, FSCStarEngine::MinBulbM, FogOnlyBulbFloorM(Light));
 }
 
@@ -215,7 +216,7 @@ double FSCLights::StateCandela(const TSharedPtr<FJsonObject>& Light, const TShar
     if (LightString(Light, TEXT("semantic_light_kind")) == TEXT("area"))
     {
         const FVector2D Size = PlanarSizeM(Light);
-        return Game.PlanarCandela(Raw, Size.X, Size.Y, EffectiveBulbM(Light));
+        return Game.PlanarCandela(Raw, Size.X, Size.Y);
     }
     const double Beam = BeamLengthM(Light);
     return Game.PointCandela(Raw, Beam > 0 ? Beam : EffectiveBulbM(Light), LightNumber(Light, TEXT("attenuation_tweak"), 1.0));

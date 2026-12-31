@@ -209,10 +209,10 @@ double FSCStarEngine::PlanarBulbM(double WidthM, double HeightM)
     return FMath::Max((FMath::Max(WidthM, MinPlaneM) + FMath::Max(HeightM, MinPlaneM)) / 4.0, MinBulbM);
 }
 
-double FSCStarEngine::PlanarCandela(double Intensity, double WidthM, double HeightM, double BulbFloorM) const
+double FSCStarEngine::PlanarCandela(double Intensity, double WidthM, double HeightM) const
 {
     const double W = FMath::Max(WidthM, MinPlaneM), H = FMath::Max(HeightM, MinPlaneM);
-    const double Bulb = FMath::Max(PlanarBulbM(W, H), BulbFloorM);
+    const double Bulb = PlanarBulbM(WidthM, HeightM);
     return UE_DOUBLE_PI * SceneUnitNits * Intensity * FMath::Square(1.0 + 1.0 / Bulb) * W * H;
 }
 

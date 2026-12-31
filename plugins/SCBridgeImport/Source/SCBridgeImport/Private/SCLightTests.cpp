@@ -390,7 +390,6 @@ bool FSCLightFogTest::RunTest(const FString&)
     TestEqual(TEXT("affects_fog false"), Vehicle->Lights[2]->VolumetricScatteringIntensity, 0.f);
     TestEqual(TEXT("fog bulb floor in cm"), Fog->SourceRadius, 40.f);
     const auto* Panel = CastChecked<URectLightComponent>(Vehicle->Lights[3]);
-    TestEqual(TEXT("fog panel distance bulb in cm"), Panel->AttenuationBulbRadius, 40.f);
     TestEqual(TEXT("fog panel keeps its authored width in cm"), Panel->SourceWidth, 20.f);
     TestTrue(TEXT("fog-only surface and indirect scales are zero"),
         Fog->DiffuseScale == 0.f && Fog->SpecularScale == 0.f && Fog->IndirectLightingIntensity == 0.f);
@@ -441,10 +440,12 @@ bool FSCFogBulbTest::RunTest(const FString&)
     TSharedPtr<FJsonObject> Panel;
     FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(TEXT(R"({"light_type":"Planar","semantic_light_kind":"area",
         "affects_objects":false,"affects_fog":true,"bulb_radius_m":0.05,"plane_width_m":0.2,"plane_height_m":0.2,"intensity_raw":1})")), Panel);
-    const auto PanelLaw = FSCLights::DistanceLaw(Panel);
-    TestEqual(TEXT("Planar carries the fog bulb floor"), PanelLaw.BulbM, 0.4);
-    const double PanelCandela = UE_DOUBLE_PI * Game.SceneUnitNits * (0.2 * 0.2) * FMath::Square(1 + 1 / PanelLaw.BulbM);
-    TestEqual(TEXT("Planar keeps its area and uses the same bulb in its strength"), FSCLights::StateCandela(Panel, Panel), PanelCandela, 1e-6);
+    const auto FogLaw = FSCLights::DistanceLaw(Panel);
+    const double FogCandela = FSCLights::StateCandela(Panel, Panel);
+    Panel->SetBoolField(TEXT("affects_objects"), true);
+    const auto SurfaceLaw = FSCLights::DistanceLaw(Panel);
+    TestEqual(TEXT("Fog-only Planar keeps the surface panel's bulb"), FogLaw.BulbM, SurfaceLaw.BulbM);
+    TestEqual(TEXT("Fog-only Planar keeps the surface panel's strength"), FogCandela, FSCLights::StateCandela(Panel, Panel), 1e-6);
     return true;
 }
 

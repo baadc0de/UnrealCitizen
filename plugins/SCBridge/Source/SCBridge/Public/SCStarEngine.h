@@ -115,10 +115,10 @@ struct SCBRIDGE_API FSCStarEngine
      * that is PointCandela(I, L, tweak) / (d + L / tweak)^2, with the range window as for any light.
      */
     static double BeamLength(double BulbRadiusM, double HalfFovDeg);
-    /** Normal luminous intensity (cd) of a planar light: its colour is luminance / pi (PlanarLightDiffuse), after the
-     *  client's (1 + 1 / s)^2 with s = (width + height) / 4 in the bulb's place (sub_1408b5470). */
+    /** A planar light uses (width + height) / 4 in place of its bulb radius (sub_1408b5470). */
     static double PlanarBulbM(double WidthM, double HeightM);
-    double PlanarCandela(double Intensity, double WidthM, double HeightM, double BulbFloorM = MinBulbM) const;
+    /** Normal luminous intensity (cd) of a planar light, with the client's (1 + 1 / s)^2 boost from PlanarBulbM. */
+    double PlanarCandela(double Intensity, double WidthM, double HeightM) const;
     /** The game's range window of a local light at a distance (any unit, the radius' unit): GetLightForcedDistanceFade. */
     double LightRangeFade(double Distance, double Radius) const;
     /** Scene EV of a luminance in cd/m2 (LogLumToEV). */
