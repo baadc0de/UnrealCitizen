@@ -25,6 +25,7 @@ import unreal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from planet_ground import FACE, FACE_FRAME, FACE_GRADIENTS, NEAR_COLOUR, PALETTE, PATCH_JOIN, ROCK_AXES, SINE_PERIODS, WRAP
+from planet_sea import SEA_SURFACE
 
 ROOT = "/SCBridge/Materials"
 TEX = ROOT + "/Textures"
@@ -2114,6 +2115,38 @@ def ground_master():
     return g.save()
 
 
+def planet_sea_master():
+    g = Graph("M_SC_PlanetSea", unreal.BlendMode.BLEND_OPAQUE, two_sided=True, nanite=True)
+    f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
+    f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
+    vertex = g.node(unreal.MaterialExpressionVertexColor)
+    depth = g.custom("return dot(float2(R, G), float2(2040.0, 7.96875)) - 1024.0;",
+                     f1, R=(vertex, "R"), G=(vertex, "G"))
+    world = (g.node(unreal.MaterialExpressionWorldPosition), "")
+    distance = g.op(unreal.MaterialExpressionDistance, world, (g.node(unreal.MaterialExpressionCameraPositionWS), ""))
+    uv = lambda index: (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=index), "")
+    surface = g.custom(SEA_SURFACE, unreal.CustomMaterialOutputType.CMOT_FLOAT4,
+                       XY=uv(0), ZCell=uv(1), CellXY=uv(2), Depth=depth, Metres=g.mul(distance, g.const(.01)),
+                       WavePhase=g.scalar("WavePhase", 0.0, "Sea"),
+                       TangentX=g.transform(g.const3((1, 0, 0)), "TANGENT", "WORLD"),
+                       TangentY=g.transform(g.const3((0, 1, 0)), "TANGENT", "WORLD"))
+    colour = g.custom("""
+        float clear = saturate(1 - Depth / 210.0);
+        float3 rgb = lerp(Deep, Shallow, clear * clear);
+        float near = 1 - smoothstep(450, 2000, Distance * .01);
+        float3 wetSand = Sand * lerp(1, float3(.59, .66, .72), near);
+        rgb = lerp(wetSand, rgb, smoothstep(0, 1.5, Depth));
+        rgb = lerp(rgb, float3(176, 187, 180), Foam) / 255.0;
+        return lerp(rgb / 12.92, pow((rgb + 0.055) / 1.055, 2.4), step(0.04045, rgb));
+        """, f3, Depth=depth, Distance=distance, Foam=part(g, surface, "a"), Deep=g.const3(PALETTE["sea_deep"]),
+        Shallow=g.const3(PALETTE["sea_shallow"]), Sand=g.const3(PALETTE["sand"]))
+
+    normal = g.custom("return normalize(float3(Slope.xy, 1));", f3, Slope=surface)
+    f0 = g.const3((0.02, 0.02, 0.02))
+    g.slab(g.conserve(colour, f0), f0, None, part(g, surface, "b"), normal)
+    return g.save()
+
+
 OUTDOORS = """struct PlainNoise {
     float corner(int2 p) {
         uint h = (uint)p.x * 1597334677u ^ (uint)p.y * 3812015801u;
@@ -2146,6 +2179,31 @@ for (int i = 0; i < 8; ++i) {
     slope += seen * octaves[i].z * float2(c * n.y + s * n.z, c * n.z - s * n.y);
 }
 return float4(-slope, light, 1);"""
+
+
+def fog_volume_master():
+    g = Graph("M_SC_FogVolume", unreal.BlendMode.BLEND_ADDITIVE)
+    g.m.set_editor_property("used_with_skeletal_mesh", False)
+    g.m.set_editor_property("material_domain", unreal.MaterialDomain.MD_VOLUME)
+    p = (g.node(unreal.MaterialExpressionLocalPosition, local_origin=unreal.LocalPositionOrigin.INSTANCE,
+                included_offsets=unreal.PositionIncludedOffsets.EXCLUDE_OFFSETS), "")
+    extinction = g.custom("""
+        float3 position = P / HalfExtent;
+        float3 axes = abs(position);
+        float radius = lerp(max(axes.x, max(axes.y, axes.z)), length(position), Ellipsoid);
+        float edge = SoftEdges > 0 ? smoothstep(0, SoftEdges, 1 - radius) : step(radius, 1);
+        float height = max(0, dot(position, FalloffDirection) - FalloffShift);
+        return Extinction * edge * exp2(-max(0, FalloffScale) * height);
+        """, unreal.CustomMaterialOutputType.CMOT_FLOAT1, P=p,
+        HalfExtent=g.vector("HalfExtent", (50, 50, 50)), Ellipsoid=g.scalar("Ellipsoid", 0),
+        SoftEdges=g.scalar("SoftEdges", 0), Extinction=g.scalar("Extinction", 0),
+        FalloffDirection=g.vector("FalloffDirection", (0, 0, 1)), FalloffScale=g.scalar("FalloffScale", 0),
+        FalloffShift=g.scalar("FalloffShift", 0))
+    fog = g.node(unreal.MaterialExpressionSubstrateVolumetricFogCloudBSDF)
+    g.link(*extinction, fog, "Extinction")
+    g.link(*g.vector("FogColor", (1, 1, 1)), fog, "Albedo")
+    g.out(fog, "", MP.MP_FRONT_MATERIAL)
+    return g.save()
 
 
 def outdoors_master():
@@ -2708,7 +2766,9 @@ MASTERS = {
     "M_SC_Organic": lambda n: variants(organic_master(n, False), SIDED),
     "M_SC_Organic_Wind": lambda n: variants(organic_master(n, True), SIDED),
     "M_SC_Ground": lambda n: variants(ground_master(), SIDED),
+    "M_SC_PlanetSea": lambda n: planet_sea_master(),
     "M_SC_Outdoors": lambda n: outdoors_master(),
+    "M_SC_FogVolume": lambda n: fog_volume_master(),
     "M_SC_ShelterDebug": lambda n: shelter_debug_master(),
 }
 if ONLY - set(MASTERS):

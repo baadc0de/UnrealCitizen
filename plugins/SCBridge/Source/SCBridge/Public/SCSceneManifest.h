@@ -187,6 +187,7 @@ struct SCBRIDGE_API FSCSceneInstance
     UPROPERTY(BlueprintReadOnly) FString SourceTransformBasis;
     UPROPERTY(BlueprintReadOnly) bool bInvisible = false;
     UPROPERTY(BlueprintReadOnly) TArray<FString> LightJson; // lossless state/style/attachment metadata
+    UPROPERTY(BlueprintReadOnly) TArray<FString> FogVolumeJson;
     UPROPERTY() TArray<FSCThrusterEffect> ThrusterEffects;
     UPROPERTY() FString NozzleAnimation;
     UPROPERTY() FVector ThrusterGlow = FVector::ZeroVector;

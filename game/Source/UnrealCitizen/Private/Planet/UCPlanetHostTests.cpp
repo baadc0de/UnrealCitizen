@@ -1,10 +1,15 @@
 // WP-W9 J2 (rounds 1 & 2): planet host lifecycle, ground material & orbit-map identity guard, pose-wait identity,
 // failed-tile back-off & give-up, and obsolete completed tile discard before InstallPlain.
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Components/DirectionalLightComponent.h"
+#include "Components/SkyAtmosphereComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/WorldSettings.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
@@ -14,12 +19,14 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "Planet/SCPlanetLattice.h"
 #include "Planet/UCPlanetGround.h"
 #include "Planet/UCPlanetHost.h"
 #include "Planet/UCPlanetOrbitKey.h"
 #include "Planet/UCPlanetRpc.h"
 #include "SCTerrainTile.h"
+#include "SCViewerSubsystem.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogUCPlanetHostTest, Log, All);
 
@@ -227,6 +234,89 @@ bool FUCPlanetHostLifecycleTest::RunTest(const FString&)
             TestEqual(TEXT("world bounds check restored"), Settings->bEnableWorldBoundsChecks, bOrigBounds);
             TestEqual(TEXT("world origin rebasing restored"), Settings->bEnableWorldOriginRebasing, bOrigRebase);
         }
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetDryBodyTest, "UnrealCitizen.Planet.DryBody", HostTestFlags)
+bool FUCPlanetDryBodyTest::RunTest(const FString&)
+{
+    FEnablePlanetGuard Enable;
+    for (bool bAirless : {false, true})
+    {
+        FPlanetTestWorld TestWorld;
+        ON_SCOPE_EXIT { UCPlanetRpc::Dispatch(TestWorld.World, TEXT("/planet/unload"), MakeShared<FJsonObject>()); };
+        const auto Load = MakeCorpusLoadJson(bAirless);
+        if (!bAirless) Load->SetBoolField(TEXT("draw_sea"), false);
+        const auto Loaded = UCPlanetRpc::Dispatch(TestWorld.World, TEXT("/planet/load"), Load);
+        if (!TestTrue(TEXT("load a dry body"), Loaded->GetBoolField(TEXT("ok")))) return false;
+        TestFalse(TEXT("dry and airless loads leave out the sea"), Loaded->GetObjectField(TEXT("body"))->GetBoolField(TEXT("draw_sea")));
+        AUCPlanetHost* Host = AUCPlanetHost::Find(TestWorld.World);
+        if (!Host || !TestTrue(TEXT("bake the dry body"), PumpUntil(Host, [Host] { return Host->IsBakeReady(); }))) return false;
+        TActorIterator<ASkyAtmosphere> Air(TestWorld.World);
+        int32 BasinMm = 0;
+        if (!Air || !Host->QueryHeightMm(-FVector::UpVector, BasinMm)) return false;
+        TestTrue(TEXT("the corpus has ground deeper than the wet atmosphere floor"), BasinMm < -200000);
+        TestTrue(TEXT("the dry atmosphere bottom lies below the basin"),
+                 Air->GetComponent()->BottomRadius < 10.0 + BasinMm * 1e-6);
+        if (bAirless)
+        {
+            const auto Toggle = MakeShared<FJsonObject>();
+            Toggle->SetBoolField(TEXT("airless"), false);
+            const auto Wet = UCPlanetRpc::Dispatch(TestWorld.World, TEXT("/planet/sun"), Toggle);
+            if (!TestTrue(TEXT("restore the atmosphere"), Wet->GetBoolField(TEXT("ok")))) return false;
+            TestTrue(TEXT("an allowed sea comes back with the air"), Wet->GetObjectField(TEXT("body"))->GetBoolField(TEXT("draw_sea")));
+            TestNearlyEqual(TEXT("the wet atmosphere bottom follows sea level"), Air->GetComponent()->BottomRadius, 9.8f, 1e-4f);
+        }
+    }
+    TestEqual(TEXT("the dry body fixtures released their handles"), AUCPlanetHost::OpenHandleCount(), 0);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetEnvironmentTest, "UnrealCitizen.Planet.Environment", HostTestFlags)
+bool FUCPlanetEnvironmentTest::RunTest(const FString&)
+{
+    FEnablePlanetGuard Enable;
+    USCViewerSubsystem* Viewer = USCViewerSubsystem::CreateHeadless();
+    if (!TestNotNull(TEXT("headless viewer"), Viewer)) return false;
+    ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
+    UWorld* World = Viewer->GetGameInstance()->GetWorld();
+    ON_SCOPE_EXIT { UCPlanetRpc::Dispatch(World, TEXT("/planet/unload"), MakeShared<FJsonObject>()); };
+    for (const TCHAR* Request : { TEXT("missing_planet_test_hangar.socpak"), TEXT("outdoors") })
+    {
+        Viewer->SetEnvironment(Request);
+        if (!TestTrue(TEXT("environment request is still pending"), Viewer->IsEnvironmentLoading())) return false;
+        if (!TestTrue(FString::Printf(TEXT("planet loads over pending %ls"), Request),
+                      UCPlanetRpc::Dispatch(World, TEXT("/planet/load"), MakeCorpusLoadJson())->GetBoolField(TEXT("ok"))))
+            return false;
+        if (!TestFalse(TEXT("planet load clears the pending environment"), Viewer->IsEnvironmentLoading())) return false;
+        TestEqual(TEXT("viewer switched to none"), Viewer->GetEnvironmentRequest(), FString(TEXT("none")));
+        AUCPlanetHost* Host = AUCPlanetHost::Find(World);
+        if (!TestNotNull(TEXT("planet survives its own environment request"), Host)) return false;
+
+        ADirectionalLight* Sun = nullptr;
+        for (TActorIterator<ADirectionalLight> It(World); It; ++It)
+        {
+            if (It->GetComponent()->bPerPixelAtmosphereTransmittance)
+            {
+                Sun = *It;
+                break;
+            }
+        }
+        if (!TestNotNull(TEXT("planet sun exists"), Sun)) return false;
+        TestTrue(TEXT("planet sun is visible on load"), !Sun->IsHidden() && Sun->GetComponent()->IsVisible());
+
+        // Waiting with a zero timeout pumps the viewer without waiting for the archive.
+        for (int32 Step = 0; Step < 3; ++Step) Viewer->WaitForArchive(0.f);
+        TestFalse(TEXT("environment stays settled"), Viewer->IsEnvironmentLoading());
+        TestNull(TEXT("no hangar was installed"), Viewer->GetEnvironment());
+        TestFalse(TEXT("Outdoors did not enter"), Viewer->IsOutdoors());
+        TestTrue(TEXT("planet stays loaded"), AUCPlanetHost::Find(World) == Host);
+        TestTrue(TEXT("planet sun stays visible"), IsValid(Sun) && !Sun->IsHidden() && Sun->GetComponent()->IsVisible());
+
+        Viewer->SetEnvironment(TEXT("none"));
+        TestNull(TEXT("the environment request ends the planet immediately"), AUCPlanetHost::Find(World));
+        TestEqual(TEXT("neither request leaves a planet handle"), AUCPlanetHost::OpenHandleCount(), 0);
     }
     return !HasAnyErrors();
 }

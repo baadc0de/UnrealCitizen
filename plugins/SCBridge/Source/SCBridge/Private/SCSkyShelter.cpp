@@ -3,6 +3,7 @@
 #include "SCSkyShelter.h"
 #include "SCLook.h"
 #include "SCMaterialBuilder.h"
+#include "SCMeshes.h"
 #include "SCRigComponent.h"
 #include "SCSky.h"
 #include "SCVehicle.h"
@@ -1202,7 +1203,7 @@ uint64 FSCSkyShelter::ComputeVehicleFingerprint(UWorld& World, const FSCSkyShelt
         TInlineComponentArray<UPrimitiveComponent*> Prims(Vehicle);
         for (const UPrimitiveComponent* P : Prims)
         {
-            if (!P || !P->IsRegistered() || !P->IsVisible() || P->bVisibleInSceneCaptureOnly) continue;
+            if (!FSCMeshes::IsInspectionComponent(P) || !P->IsRegistered() || !P->IsVisible() || P->bVisibleInSceneCaptureOnly) continue;
             if (!SphereOverlapsWindow(P->Bounds, Window)) continue;
             Hash = HashCombine64(Hash, uint64(P->GetUniqueID()));
             if (const auto* Rig = Cast<USCRigComponent>(P))

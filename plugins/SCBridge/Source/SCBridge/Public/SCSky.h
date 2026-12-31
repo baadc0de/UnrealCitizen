@@ -7,7 +7,6 @@
 
 class AActor;
 class ADirectionalLight;
-class AExponentialHeightFog;
 class ASkyAtmosphere;
 class ASkyLight;
 class UExponentialHeightFogComponent;
@@ -41,6 +40,23 @@ struct SCBRIDGE_API FSCSkyState
     FSCSkyWeatherState Weather;
 };
 
+struct FSCSkyBody
+{
+    FVector CentreCm = FVector::ZeroVector;
+    float BottomRadiusKm = 0.f;
+    float HeightKm = 0.f;
+    FColor GroundAlbedo = FColor::Black;
+    FLinearColor Rayleigh = FLinearColor::White;
+    FLinearColor Mie = FLinearColor::White;
+    float RayleighScale = 0.f;
+    float MieScale = 0.f;
+    float MieAbsorption = 0.f;
+    float OtherAbsorption = 0.f;
+    float RayleighHeightKm = 0.f;
+    float MieHeightKm = 0.f;
+    bool bAirless = false;
+};
+
 /** One sun, one sky light and one air: those that the world has (a prepared level's), or new ones. */
 class SCBRIDGE_API FSCSky
 {
@@ -60,6 +76,10 @@ public:
     void Apply(const FSCSkyState& State);
     /** Updates live weather amounts (wetness, rain, snow, clock) without rebuilding clouds/rays. */
     void UpdateWeather(const FSCSkyWeatherState& Weather);
+    /** A body gets its own sky, with the capture positioned before it starts. */
+    void InstallBody(UWorld& World, const FSCSkyBody& Body, const FVector& CameraCm);
+    void SetBody(const FSCSkyBody& Body);
+    void ApplyBody(const FVector& CameraCm, const FVector& WantedSun, float Lux);
     /** Updates view-centred sky state (shelter height capture around the camera). */
     void UpdateView(const FVector& Position);
     /** Destroys what Install made and puts back what it changed. */
@@ -77,6 +97,8 @@ public:
     static FVector Step(const FVector& Shown, const FVector& Wanted);
 
 private:
+    void Install(UWorld& World, const FVector* BodyCamera);
+    void TurnSun(const FVector& WantedSun);
     void ApplyClouds(const FSCSkyState& State);
     void RemoveClouds();
     void ApplyRays(const FSCSkyState& State);
@@ -87,7 +109,6 @@ private:
     FVector CloudUp = FVector::UpVector;
     TFunction<void()> RestoreCloudSun;
     TSharedPtr<class FSCCloudSampling> CloudSampling;
-    TWeakObjectPtr<AExponentialHeightFog> Fog;
     TOptional<FSCSkyState> RayState;
     FDelegateHandle RayToggleHandle;
     TFunction<void()> RestoreRayLight;
@@ -97,8 +118,9 @@ private:
     float BaseSunVolumetricScattering = 1.f;
     bool bRayAirSaved = false;
     TSharedPtr<class FSCAirRayCVars> AirRayCVars;
-    TSharedPtr<class FSCFogRayCVars> FogRayCVars;
     TWeakObjectPtr<UWorld> Installed;
+    bool bBodySky = false;
+    TSharedPtr<class FSCBodyAerialDepth> BodyAerialDepth;
     TWeakObjectPtr<ADirectionalLight> Sun;
     TWeakObjectPtr<ASkyLight> SkyLight;
     TWeakObjectPtr<ASkyAtmosphere> Air;

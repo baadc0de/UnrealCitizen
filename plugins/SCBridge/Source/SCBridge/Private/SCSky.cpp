@@ -14,6 +14,12 @@ DEFINE_LOG_CATEGORY_STATIC(LogSCSky, Log, All);
 
 namespace
 {
+IConsoleVariable* AerialDepth()
+{
+    return IConsoleManager::Get().FindConsoleVariable(TEXT("r.SkyAtmosphere.AerialPerspectiveLUT.Depth"));
+}
+const FName BodyAerialDepthTag(TEXT("SCSkyBody"));
+
 /** The world's actor of a kind, one that is drawn before a hidden one. */
 template <typename T, typename C> T* Find(UWorld& World, C Component)
 {
@@ -55,11 +61,61 @@ private:
     static FName Tag() { return TEXT("SCSky"); }
 };
 
+/** A process-wide lookup serves every body view, so it must reach the farthest active view. */
+class FSCBodyAerialDepth
+{
+public:
+    static TSharedRef<FSCBodyAerialDepth> Hold()
+    {
+        static TWeakPtr<FSCBodyAerialDepth> Held;
+        TSharedPtr<FSCBodyAerialDepth> Now = Held.Pin();
+        if (!Now) Held = Now = MakeShared<FSCBodyAerialDepth>();
+        return Now.ToSharedRef();
+    }
+
+    FSCBodyAerialDepth()
+    {
+        if (const IConsoleVariable* Depth = AerialDepth()) BaselineKm = Depth->GetFloat();
+    }
+
+    void Set(const FSCSky& Sky, float HorizonKm)
+    {
+        const float RequestKm = BaselineKm > 0.f && HorizonKm > BaselineKm ? 8.f * FMath::CeilToFloat(HorizonKm / 8.f) : 0.f;
+        if (Requests.FindRef(&Sky) == RequestKm) return;
+        if (RequestKm > 0.f) Requests.Add(&Sky, RequestKm);
+        else Requests.Remove(&Sky);
+
+        float FarthestKm = 0.f;
+        for (const auto& Entry : Requests) FarthestKm = FMath::Max(FarthestKm, Entry.Value);
+        if (FarthestKm == AppliedKm) return;
+        if (IConsoleVariable* Depth = AerialDepth())
+        {
+            if (FarthestKm > 0.f)
+                Depth->Set(FarthestKm, EConsoleVariableFlags(ECVF_SetByTemp | ECVF_Set_ReplaceExistingTag), BodyAerialDepthTag);
+            else
+                Depth->Unset(ECVF_SetByTemp, BodyAerialDepthTag);
+        }
+        AppliedKm = FarthestKm;
+    }
+
+private:
+    TMap<const FSCSky*, float> Requests;
+    float BaselineKm = 0.f;
+    float AppliedKm = 0.f;
+};
+
 void FSCSky::Install(UWorld& World)
 {
-    if (Installed.Get() == &World && Sun.IsValid() && SkyLight.IsValid() && Air.IsValid()) return;
+    Install(World, nullptr);
+}
+
+void FSCSky::Install(UWorld& World, const FVector* BodyCamera)
+{
+    const bool bNewBodySky = BodyCamera != nullptr;
+    if (Installed.Get() == &World && bBodySky == bNewBodySky && Sun.IsValid() && SkyLight.IsValid() && Air.IsValid()) return;
     Remove();
     Installed = &World;
+    bBodySky = bNewBodySky;
     StoredLight = FSCStoredLight::Hold();
     // What is put back for an actor of the level: whether it was drawn and where it stood.
     auto Keep = [this](AActor* Actor, USceneComponent* Component) {
@@ -79,7 +135,7 @@ void FSCSky::Install(UWorld& World)
         if (Out.IsValid()) Made.Add(Out.Get());
     };
 
-    Sun = Find<ADirectionalLight>(World, [](ADirectionalLight* A) { return A->GetLightComponent(); });
+    if (!bBodySky) Sun = Find<ADirectionalLight>(World, [](ADirectionalLight* A) { return A->GetLightComponent(); });
     if (Sun.IsValid())
     {
         Keep(Sun.Get(), Sun->GetLightComponent());
@@ -101,6 +157,7 @@ void FSCSky::Install(UWorld& World)
             Sun->GetLightComponent()->SetCastShadows(true);
             UDirectionalLightComponent* C = CastChecked<UDirectionalLightComponent>(Sun->GetLightComponent());
             C->SetAtmosphereSunLight(true);
+            if (bBodySky) C->bPerPixelAtmosphereTransmittance = true;
             C->SetAtmosphereSunDiskColorScale(FLinearColor(0.1f, 0.1f, 0.1f)); // the disc in the sky, not the light: its full glow shows rings
         }
     }
@@ -108,12 +165,21 @@ void FSCSky::Install(UWorld& World)
     // a sun that comes after it.
     if (Sun.IsValid()) Sun->GetLightComponent()->SetLightingChannels(true, true, true);
 
-    SkyLight = Find<ASkyLight>(World, [](ASkyLight* A) { return A->GetLightComponent(); });
+    if (!bBodySky) SkyLight = Find<ASkyLight>(World, [](ASkyLight* A) { return A->GetLightComponent(); });
     if (SkyLight.IsValid()) Keep(SkyLight.Get(), SkyLight->GetLightComponent());
     else
     {
         Spawn(SkyLight);
-        if (SkyLight.IsValid()) SkyLight->GetLightComponent()->SetMobility(EComponentMobility::Movable);
+        if (SkyLight.IsValid())
+        {
+            USkyLightComponent* C = SkyLight->GetLightComponent();
+            C->SetMobility(EComponentMobility::Movable);
+            if (BodyCamera)
+            {
+                SkyLight->SetActorLocation(*BodyCamera);
+                C->bLowerHemisphereIsBlack = false;
+            }
+        }
     }
     if (SkyLight.IsValid() && !SkyLight->GetLightComponent()->bRealTimeCapture)
     {
@@ -128,7 +194,7 @@ void FSCSky::Install(UWorld& World)
         C->SetRealTimeCapture(true);
     }
 
-    Air = Find<ASkyAtmosphere>(World, [](ASkyAtmosphere* A) { return A->GetComponent(); });
+    if (!bBodySky) Air = Find<ASkyAtmosphere>(World, [](ASkyAtmosphere* A) { return A->GetComponent(); });
     if (Air.IsValid())
     {
         Keep(Air.Get(), Air->GetComponent());
@@ -155,13 +221,11 @@ FVector FSCSky::Step(const FVector& Shown, const FVector& Wanted)
 
 void FSCSky::Apply(const FSCSkyState& State)
 {
+    if (bBodySky) return;
     if (ADirectionalLight* A = Sun.Get())
     {
         Show(A, A->GetLightComponent(), State.bOn);
-        const FVector Wanted = State.ToSun.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
-        const FVector Next = ToSun.IsSet() ? Step(*ToSun, Wanted) : Wanted;
-        if (!ToSun.IsSet() || Next != *ToSun) A->SetActorRotation((-Next).Rotation());
-        ToSun = Next;
+        TurnSun(State.ToSun);
     }
     if (ASkyLight* A = SkyLight.Get()) Show(A, A->GetLightComponent(), State.bOn);
     if (ASkyAtmosphere* A = Air.Get())
@@ -187,11 +251,75 @@ void FSCSky::UpdateView(const FVector& Position)
     Shelter.UpdateView(Position);
 }
 
+void FSCSky::InstallBody(UWorld& World, const FSCSkyBody& Body, const FVector& CameraCm)
+{
+    Install(World, &CameraCm);
+    if (!BodyAerialDepth) BodyAerialDepth = FSCBodyAerialDepth::Hold();
+    SetBody(Body);
+    if (ASkyLight* A = SkyLight.Get(); A && A->GetActorLocation() != CameraCm) A->SetActorLocation(CameraCm);
+}
+
+void FSCSky::SetBody(const FSCSkyBody& Body)
+{
+    if (!bBodySky) return;
+    if (ASkyAtmosphere* A = Air.Get())
+    {
+        USkyAtmosphereComponent* C = A->GetComponent();
+        A->SetActorLocation(Body.CentreCm);
+        C->SetBottomRadius(Body.BottomRadiusKm);
+        C->SetAtmosphereHeight(Body.HeightKm);
+        C->SetGroundAlbedo(Body.GroundAlbedo);
+        C->SetRayleighScattering(Body.Rayleigh);
+        C->SetRayleighExponentialDistribution(Body.RayleighHeightKm);
+        C->SetRayleighScatteringScale(Body.bAirless ? 0.f : Body.RayleighScale);
+        C->SetMieScattering(Body.Mie);
+        C->SetMieExponentialDistribution(Body.MieHeightKm);
+        C->SetMieScatteringScale(Body.bAirless ? 0.f : Body.MieScale);
+        C->SetMieAbsorptionScale(Body.bAirless ? 0.f : Body.MieAbsorption);
+        C->SetOtherAbsorptionScale(Body.bAirless ? 0.f : Body.OtherAbsorption);
+        C->SetMultiScatteringFactor(Body.bAirless ? 0.f : 1.f);
+        C->SetTransmittanceMinLightElevationAngle(90.f);
+        C->SetAerialPerspectiveStartDepth(0.f);
+    }
+}
+
+void FSCSky::ApplyBody(const FVector& CameraCm, const FVector& WantedSun, float Lux)
+{
+    if (!bBodySky) return;
+    if (ASkyLight* A = SkyLight.Get(); A && A->GetActorLocation() != CameraCm) A->SetActorLocation(CameraCm);
+    TurnSun(WantedSun);
+    if (ADirectionalLight* A = Sun.Get(); A && A->GetLightComponent()->Intensity != Lux)
+        A->GetLightComponent()->SetIntensity(Lux);
+    if (const ASkyAtmosphere* A = Air.Get(); A && BodyAerialDepth)
+    {
+        const double RadiusKm = A->GetComponent()->BottomRadius;
+        const double CameraRadiusKm = FVector::Distance(CameraCm, A->GetActorLocation()) * 1e-5;
+        const double HorizonKm = FMath::Sqrt(FMath::Max(0.0, FMath::Square(CameraRadiusKm) - FMath::Square(RadiusKm)));
+        BodyAerialDepth->Set(*this, float(HorizonKm));
+    }
+}
+
+void FSCSky::TurnSun(const FVector& WantedSun)
+{
+    if (ADirectionalLight* A = Sun.Get())
+    {
+        const FVector Wanted = WantedSun.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+        const FVector Next = ToSun.IsSet() ? Step(*ToSun, Wanted) : Wanted;
+        if (!ToSun.IsSet() || Next != *ToSun) A->SetActorRotation((-Next).Rotation());
+        ToSun = Next;
+    }
+}
+
 void FSCSky::Remove()
 {
     Shelter.Remove();
     RemoveRays(true);
     RemoveClouds();
+    if (BodyAerialDepth)
+    {
+        BodyAerialDepth->Set(*this, 0.f);
+        BodyAerialDepth.Reset();
+    }
     const UWorld* World = Installed.Get();
     // A world that is going takes its actors along.
     if (World && !World->bIsTearingDown)
@@ -205,6 +333,7 @@ void FSCSky::Remove()
     PutBack.Reset();
     ToSun.Reset();
     Installed.Reset();
+    bBodySky = false;
     Sun.Reset();
     SkyLight.Reset();
     Air.Reset();

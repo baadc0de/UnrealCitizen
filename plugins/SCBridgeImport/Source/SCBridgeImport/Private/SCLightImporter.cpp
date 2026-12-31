@@ -78,7 +78,7 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
     ON_SCOPE_EXIT
     {
         if (Unlit)
-            UE_LOGF(LogSCImport, Display, "LIGHT_SKIPPED instance=%ls lights_no_surface=%d of %d", *Instance.EntityName, Unlit, Instance.LightJson.Num());
+            UE_LOGF(LogSCImport, Display, "LIGHT_SKIPPED instance=%ls lights_no_surface_or_fog=%d of %d", *Instance.EntityName, Unlit, Instance.LightJson.Num());
         if (NonUnitSpecular)
             UE_LOGF(LogSCImport, Display, "LIGHT_SPECULAR instance=%ls non_unit=%d of %d", *Instance.EntityName, NonUnitSpecular,
                    Instance.LightJson.Num());
@@ -98,7 +98,9 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
             Warnings.Add(Name + TEXT(": unsupported light basis"));
             continue;
         }
-        if (!FSCLights::LightsSurfaces(J))
+        const bool bSurfaces = FSCLights::LightsSurfaces(J);
+        const bool bFog = FSCLights::LightsFog(J);
+        if (!bSurfaces && !bFog)
         {
             ++Unlit;
             continue;
@@ -108,6 +110,18 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
         {
             Warnings.Add(Name + TEXT(": unsupported light kind ") + Kind);
             continue;
+        }
+        const bool bFogOnly = !bSurfaces;
+        const FString TexturePath = LightString(J, TEXT("projector_texture"));
+        UMaterialInterface* Gobo = nullptr;
+        if (bFogOnly && LightString(J, TEXT("light_type")) == TEXT("Projector"))
+        {
+            Gobo = FSCLights::GoboLightFunction(Vehicle, LoadGobo(Source, Vehicle, TexturePath));
+            if (!Gobo)
+            {
+                Warnings.Add(Name + TEXT(": gobo unavailable: ") + TexturePath);
+                continue;
+            }
         }
         ULightComponent* Light = NewObject<ULightComponent>(Vehicle, Class, NAME_None, RF_Transient);
         Vehicle->AddInstanceComponent(Light);
@@ -187,9 +201,22 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
         // The authored shadowParams.shadowCasting flag when exported, else the radius quartile.
         const bool bAuthored = HasAuthoredModel(J);
         bool bAuthoredShadow = false;
+        const bool bHasShadowFlag = J->TryGetBoolField(TEXT("shadow_casting"), bAuthoredShadow);
         State.bFallbackShadow = !Cast<ULocalLightComponent>(Light) ||
-                                (bAuthored && J->TryGetBoolField(TEXT("shadow_casting"), bAuthoredShadow) ? bAuthoredShadow
+                                (bAuthored && bHasShadowFlag ? bAuthoredShadow
                                                                                                           : State.RadiusM >= ShadowRadius);
+        // The DataCore Light record uses a unit multiplier when the component has no override.
+        State.FogScattering = bFog ? float(FMath::Max(0., LightNumber(J, TEXT("fog_multiplier"), 1.0))) : 0.f;
+        State.bFogShadowInBasic = bHasShadowFlag && bAuthoredShadow;
+        FSCLights::ApplyFog(*Light, State, Vehicle->bMegaLightsActive);
+        if (bFogOnly)
+        {
+            Light->SetDiffuseScale(0.f);
+            Light->SetIndirectLightingIntensity(0.f);
+            Light->SetAffectTranslucentLighting(false);
+            Light->SetAffectReflection(false);
+            Light->SetAffectGlobalIllumination(false);
+        }
         State.BaseCandela = FSCLights::StateCandela(J, Selected);
         State.bEnabled = State.ActiveState != TEXT("offState") && State.BaseCandela > 0;
         const FVector Color = LightVector(Selected, TEXT("color"), LightVector(J, TEXT("color"), FVector(1)));
@@ -198,8 +225,9 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
         // miscParams.specularMultiplier scales the light's specular in the game's shaders (0 = diffuse only); packages without
         // the field keep UE's 1.
         const double Specular = FMath::Max(0., LightNumber(J, TEXT("specular_multiplier"), 1.0));
-        Light->SetSpecularScale(float(Specular));
+        Light->SetSpecularScale(bFogOnly ? 0.f : float(Specular));
         NonUnitSpecular += Specular != 1.0;
+        const FSCLights::FDistanceLaw Law = (bAuthored || bFogOnly) ? FSCLights::DistanceLaw(J) : FSCLights::FDistanceLaw{};
         if (auto* Local = Cast<ULocalLightComponent>(Light))
         {
             Local->SetIntensityUnits(ELightUnits::Candelas);
@@ -221,22 +249,22 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
             // GetLightForcedDistanceFade: every light fades over the last forcedFalloffFraction of its radius (the fixture), in
             // place of UE's (1 - (d / R)^4)^2 (engine fork, WP-E1 E1-2).
             Local->SetRangeFade(ELightRangeFade::SquaredLinearTail, float(FSCStarEngine::Get().ForcedFadeFraction));
+            // Share the attenuation radius with the strength calculation. Rect lights retain their emitting area.
+            if ((bFogOnly || (bAuthored && Light->IsA<UPointLightComponent>())) &&
+                ULocalLightComponent::IsValidBulbOffsetAttenuation(float(Law.BulbM * 100), float(Law.OffsetM * 100)))
+                Local->SetDistanceAttenuation(ELightDistanceAttenuation::BulbOffset, float(Law.BulbM * 100), float(Law.OffsetM * 100));
         }
         // Emitter size from the authored bulb / plane (CryEngine's attenuation bulb is the source radius).
-        if (bAuthored)
+        if (bAuthored || bFogOnly)
         {
             if (auto* Point = Cast<UPointLightComponent>(Light)) // also spot lights
             {
                 // The game's direct specular (GetSpecModelLightType, AreaLightIntersection): an Omni's bulb shows as a disc, a
                 // SoftOmni's only widens the highlight.
-                const double BulbCm = FMath::Max(0., LightNumber(J, TEXT("bulb_radius_m"))) * 100;
+                const double BulbCm = 100 * (bFogOnly ? Law.BulbM : FMath::Max(0., LightNumber(J, TEXT("bulb_radius_m"))));
                 const bool bSoft = LightString(J, TEXT("light_type")) == TEXT("SoftOmni");
                 Point->SetSourceRadius(bSoft ? 0.f : float(BulbCm));
                 Point->SetSoftSourceRadius(bSoft ? float(BulbCm) : 0.f);
-                // GetPhysicalLightAttenuation: candela / (max(d, bulb) + offset)^2, the engine fork's bulb offset law (WP-E1 E1-2).
-                const FSCLights::FDistanceLaw Law = FSCLights::DistanceLaw(J);
-                if (ULocalLightComponent::IsValidBulbOffsetAttenuation(float(Law.BulbM * 100), float(Law.OffsetM * 100)))
-                    Point->SetDistanceAttenuation(ELightDistanceAttenuation::BulbOffset, float(Law.BulbM * 100), float(Law.OffsetM * 100));
             }
             else if (auto* Rect = Cast<URectLightComponent>(Light))
             {
@@ -273,10 +301,10 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
             Light->SetupAttachment(Parent);
             Light->SetRelativeTransform(FTransform(Orientation, Basis(P) * 100));
         }
-        const FString TexturePath = LightString(J, TEXT("projector_texture"));
         if (!TexturePath.IsEmpty())
         {
-            if (UMaterialInterface* Gobo = FSCLights::GoboLightFunction(Vehicle, LoadGobo(Source, Vehicle, TexturePath)))
+            if (!Gobo) Gobo = FSCLights::GoboLightFunction(Vehicle, LoadGobo(Source, Vehicle, TexturePath));
+            if (Gobo)
             {
                 Light->SetLightFunctionMaterial(Gobo);
                 // The game's projector is the texture over the square FOV frustum, without a cone falloff (MakeProjector).

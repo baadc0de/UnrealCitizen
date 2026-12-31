@@ -110,6 +110,7 @@ bool FUCPlanetGate1CmTest::RunTest(const FString&)
     LoadParams.Threads = 4;
     LoadParams.CacheDir = TEXT("none");
     LoadParams.bCorpus = true;
+    LoadParams.bDrawSea = false; // The south pole witness is under the sea.
 
     FString Err;
     if (!TestTrue(TEXT("host loaded corpus body: ") + Err, Host->Load(LoadParams, Err)))

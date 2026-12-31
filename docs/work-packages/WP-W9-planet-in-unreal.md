@@ -182,13 +182,13 @@ Run the `view` example with `--paint` for the hills, orbit and four comparison p
 
 ### 5.6 Sea
 
-One level per body. A tile whose lowest post is under the sea gets a second section: the tile's own grid on the sea's sphere, no posts needed. A tile wholly under the sea by more than a metre draws the sea alone. The material is **opaque and deferred**, coloured by depth (sea level less the post, in the vertex colour): Single Layer Water takes the sun's factor once per view and so has no terminator from orbit [P `BasePassCommon.ush`]. Moving normals; no wind and no rain rings until docs/07. Budget 0.4 and 0.6 ms (§10).
+One level per body. Airless bodies are dry, and `/planet/load` accepts `draw_sea: false` for a dry body with air. A tile whose lowest post is under the sea gets a surface section that casts shadows and an overlapping skirt that keeps the surface phase. A tile wholly under the sea by more than a metre draws the sea alone. The opaque deferred material reads signed depth from vertex colour. Swell, wind waves and ripples follow deep-water dispersion rounded to whole cycles in a 64-second period. The session tick sets one shared phase. Body-space noise breaks up the crests, waves smaller than two pixels contribute slope variance to roughness, and shallow water calms the waves and lays broken foam over wet sand. The wet body's orbit maps include water colour by depth and radial normals. Dry bodies use the terrain palette at every distance. Budget 0.4 and 0.6 ms (§10).
 
 ### 5.7 Sky and sun (docs/07 sections 5, 8, 10)
 
-`SCSky` learns a body. It waits for WP-Y3. Until then pull request J sets a directional light and a `SkyAtmosphere` itself, at noon or at a low sun, as `AddSun` in `SCRuntimeMeshTest.cpp` does: the first stills need a low sun to be read at all.
+`SCSky` owns the round body's sun, air and sky light. The planet host supplies the generated body's air profile and the body-frame sun from `uc_sun`. The `/planet/sun` route can set a fixed direction or local elevation and azimuth for pictures.
 
-- The body's centre and radius in place of "up and altitude at the origin"; the bottom sphere 200 m under the sea, or at the lowest dry ground where that is deeper. Height, scale heights and colours of the air from the stand-in list of bodies, set by eye. An airless body keeps its sun and an air component of zero density, so that the ground still shadows.
+- The atmosphere is centred on the body, with its bottom sphere 200 m below the sea or, on a dry body, 200 m below the lowest ground. An airless body keeps its sun and zero-density air so that the ground still shadows.
 - The sky light is carried to the camera before the first frame and in every frame: at the centre the engine would normalize a zero vector [P `SkyAtmosphereCommonData.cpp`]. Lower hemisphere not black.
 - The sun: per-pixel air transmittance on, never dimmed, turned in steps of 0.1° (`SCSky::Step`). Its direction is `uc_sun`'s body-frame vector as it is; `UCSky` gets a call that returns it before the valley's compass.
 - `TransmittanceMinLightElevationAngle` 90 from the first day: with the star over the equator the pole sees the sun at 0° all day, and fog, glass and water would have a sunset colour everywhere [C]. Aerial perspective depth by altitude.
@@ -198,7 +198,7 @@ One level per body. A tile whose lowest post is under the sea gets a second sect
 
 - The body's centre is the world origin for the whole stay. Offset 0, no rebase. WP-F9 section 16.3 rebases at 10 km: docs/06 counts, and a rebase during M1 would falsify it.
 - Poses and tile origins are binary64; vertices are `f32` from the tile's centre. `UCPlanet::Up(p) = normalize(p)`; `UCPresent` is a name in two documents and no code. **The hundred-odd `UpVector` uses are not converted here:** nearly all wait for a walker, cargo or a ship (steps 3 and later).
-- The viewer's hangar, floor, lights and primary ship stand at the origin, which is now the planet's centre. The run hides them and puts them back; it starts with `-SCShowcase -SCEnvironment=none -SCNoArchive`. The world bounds check is off while a body is loaded (the kill plane is at Z = −10.5 km [P]).
+- Loading a planet clears the viewer's place through `SetEnvironment("none")`, including any load in progress. A new environment request unloads the planet first. While the planet is loaded, the host hides the map's hangar, floor, lights and primary ship at the body's centre and turns off world bounds checks (the kill plane is at Z = −10.5 km [P]). It restores them on unload.
 
 ### 5.9 Routes and camera
 
