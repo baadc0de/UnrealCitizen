@@ -1,3 +1,4 @@
+using System.IO;
 using UnrealBuildTool;
 public class SCViewer : ModuleRules
 {
@@ -6,6 +7,10 @@ public class SCViewer : ModuleRules
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "SCBridge" });
         PrivateDependencyModuleNames.AddRange(new[] { "Slate", "SlateCore", "InputCore", "AppFramework", "Json" }); // AppFramework: the colour picker
+        if (Target.bBuildEditor)
+        {
+            PrivateDependencyModuleNames.Add("SCBridgeImport"); // the tree beam and bone-budget tests
+        }
         // Read at run time from Config (the game's effects, SCFxRules): staged with a packaged build.
         RuntimeDependencies.Add("$(ProjectDir)/Config/FX/effects.json", StagedFileType.UFS);
     }

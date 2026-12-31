@@ -118,6 +118,8 @@ struct Variant {
     stages: [u32; 2],
     cover: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    biome_tag: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     canopy_mm: Option<i32>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     litter: bool,
@@ -355,9 +357,10 @@ impl Variant {
             x.max(y)
         };
         let cover = r.get("bGroundCover")?;
+        let biome_tag = plant.then(|| r.value["biomeTag"].as_u64()).flatten();
         // Untagged cover and untagged fallen sub-assets supply litter in this valley.
         let litter = plant
-            && r.value["biomeTag"].as_u64() == Some(0)
+            && biome_tag == Some(0)
             && (cover || r.value["bGravityAligned"].as_bool() == Some(false));
         // StarCitizen.exe 5.0.205.51942 sub_1406f00f0 reads the two shade width multipliers.
         let canopy_mm = (plant && !cover && !litter)
@@ -379,6 +382,7 @@ impl Variant {
                 [0, 0]
             },
             cover,
+            biome_tag,
             canopy_mm,
             litter,
             scale_ppm: r.get::<[f64; 2]>("vRandomScale")?.map(|v| scaled(v, PPM)),

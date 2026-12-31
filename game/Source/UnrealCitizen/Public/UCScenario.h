@@ -228,8 +228,9 @@ struct UNREALCITIZEN_API FUCPrepared
      *  80: PIPE-8 (game 5.0) the staged audio of a vehicle or a place says how its reverbs' channels are laid out.
      *  81: WP-W6 J generated valley ground and vegetation.
      *  82: a vehicle knows the slots of its engine glow, and all three limits of the control.
-     *  83: WP-U2 the Illum second blend layer and the HardSurface / LayerBlend hue lookup. */
-    static constexpr int32 StampFormat = 83;
+     *  83: WP-U2 the Illum second blend layer and the HardSurface / LayerBlend hue lookup.
+     *  84: WP-W6 valley plants save their rigs and shared wind tracks. */
+    static constexpr int32 StampFormat = 84;
     /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
      *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
      *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance); it also gained, at 35,
