@@ -298,7 +298,7 @@ void Ping(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, float Opacity
 {
     const auto Picture = [&](int32 Index, const TCHAR* Param, ESCTextureRole Role)
     { if (const FObj Slot = SlotAt(Sub, Index)) Tex(D, Param, Str(Slot, TEXT("export_path")), Role); };
-    Picture(1, TEXT("DiffuseMap"), ESCTextureRole::Color); // the ring's noise; its name since the first M_SC_Ping, for kept instances
+    Picture(1, TEXT("DiffuseMap"), ESCTextureRole::Color); // the ring's noise
     Picture(4, TEXT("RimNoiseMap"), ESCTextureRole::Color);
     Picture(3, TEXT("RingGradientMap"), ESCTextureRole::Linear);
     Picture(11, TEXT("RimGradientMap"), ESCTextureRole::Linear);
@@ -310,9 +310,16 @@ void Ping(FSCMaterialDesc& D, const FObj& Sub, const FAuthored& A, float Opacity
     // PingPS: the material's linear glow, but never less than one scene unit, and at most 0.99 of the opacity.
     D.Scalars.Add(TEXT("EmissiveStrength"), float(FMath::Max(Game.GlowNits(AuthoredGlow(A)), Game.SceneUnitNits)) * FMath::Min(Opacity, 0.99f));
 }
-/** The constant move of a blended surface (TexMod_*OscillatorType 2 of its diffuse slot): rate x amplitude turns per second.
- *  The other modes stand still. The game moves the base coordinate by the diffuse slot's matrix (modificatortc.cfib _TCModify),
- *  and Illum.cfxb reads all its maps at that coordinate, the second layer's and the blend mask too; no other slot has a move. */
+/** A TexMod block's TileU or TileV; 0 means 1, as in the game. */
+float TexTiling(const FObj& Mod, const TCHAR* Key)
+{
+    const float Tiling = float(Num(Mod, Key, 1.));
+    return Tiling == 0.f ? 1.f : Tiling;
+}
+/** The constant move of a blended Illum surface (TexMod_*OscillatorType 2 of its diffuse slot): rate x amplitude turns per second,
+ *  then the slot's tiling, which scales the picture and the move alike. The other modes stand still, and a surface that does not
+ *  move is left as it is. The game moves the base coordinate by the diffuse slot's matrix (modificatortc.cfib _TCModify), and
+ *  Illum.cfxb reads all its maps at that coordinate, the second layer's and the blend mask too; no other slot has a move. */
 void MovingPicture(FSCMaterialDesc& D, const FObj& Sub)
 {
     const FObj Mod = Child(Child(Slot(Sub, TEXT("base_color")), TEXT("texture_transform")), TEXT("attributes"));
@@ -322,7 +329,11 @@ void MovingPicture(FSCMaterialDesc& D, const FObj& Sub)
         const auto Value = [&](const TCHAR* What) { return float(Num(Mod, *FString::Printf(TEXT("TexMod_%sOscillator%s"), Axis, What), 0.)); };
         return Value(TEXT("Type")) == 2.f ? Value(TEXT("Rate")) * Value(TEXT("Amplitude")) : 0.f;
     };
-    D.Vectors.Add(TEXT("UVSpeed"), FLinearColor(Speed(TEXT("U")), Speed(TEXT("V")), 0.f));
+    const float U = Speed(TEXT("U")), V = Speed(TEXT("V"));
+    if (U == 0.f && V == 0.f) return;
+    const FLinearColor Tiling(TexTiling(Mod, TEXT("TileU")), TexTiling(Mod, TEXT("TileV")), 0.f);
+    D.Vectors.Add(TEXT("UVTiling"), Tiling);
+    D.Vectors.Add(TEXT("UVSpeed"), FLinearColor(U, V, 0.f) * Tiling);
 }
 /** The colour of hair by its pigments. Chiang et al. 2016, "A Practical and Controllable Hair and Fur Model for Production
  *  Path Tracing", relate a fibre's absorption s to the colour C many of them show: s = (ln C / F(b))^2, F a quintic of the
@@ -431,13 +442,8 @@ void PaneUVTransform(FSCMaterialDesc& D, const FObj& Slot, const TCHAR* RowX, co
 {
     const FObj Mod = Child(Child(Slot, TEXT("texture_transform")), TEXT("attributes"));
     if (!Mod) return;
-    auto Scale = [&Mod](const TCHAR* Key)
-    {
-        const float Tiling = float(Num(Mod, Key, 1.));
-        return Tiling == 0.f ? 1.f : Tiling;
-    };
-    D.Vectors.Add(RowX, FLinearColor(Scale(TEXT("TileU")), 0.f, bTranslate ? float(Num(Mod, TEXT("OffsetU"), 0.)) : 0.f));
-    D.Vectors.Add(RowY, FLinearColor(0.f, Scale(TEXT("TileV")), bTranslate ? float(Num(Mod, TEXT("OffsetV"), 0.)) : 0.f));
+    D.Vectors.Add(RowX, FLinearColor(TexTiling(Mod, TEXT("TileU")), 0.f, bTranslate ? float(Num(Mod, TEXT("OffsetU"), 0.)) : 0.f));
+    D.Vectors.Add(RowY, FLinearColor(0.f, TexTiling(Mod, TEXT("TileV")), bTranslate ? float(Num(Mod, TEXT("OffsetV"), 0.)) : 0.f));
     for (const auto& Entry : Mod->Values)
     {
         if (Entry.Key == TEXT("TileU") || Entry.Key == TEXT("TileV") || Entry.Key == TEXT("OffsetU") || Entry.Key == TEXT("OffsetV")
@@ -1079,7 +1085,7 @@ FSCMaterialDesc FSCMaterialBuilder::Describe(const FSCSubmaterial& In, const FSC
         }
         if (D.Master == ESCMaster::Translucent || (D.Master == ESCMaster::IllumBlend && D.Blend == ESCBlend::Translucent))
         {
-            MovingPicture(D, Sub);
+            if (F == TEXT("Illum")) MovingPicture(D, Sub); // the only family of this master whose shader is known to move all maps
             ShieldLight(D, A);
         }
         if (F == TEXT("DisplayScreen")) PanePrint(D, Sub, A); // reports an enabled sheet whose export is missing

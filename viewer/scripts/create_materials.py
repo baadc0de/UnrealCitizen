@@ -1058,13 +1058,15 @@ def glass_master():
 
 def decal_surface(g, with_coverage=True, moving=False):
     """Shared decal inputs: POM (bump offset from height) UVs, TexSlot1 sample, coverage = alpha x Opacity.
-    moving: the coordinate of all maps slides by UVSpeed (turns of U and V per second, the diffuse slot's constant TexMod move):
-    the game applies the diffuse slot's matrix to the base coordinate, and Illum reads every map there."""
+    moving: the coordinate of all maps is scaled by UVTiling and slides by UVSpeed (turns of U and V per second, the diffuse slot's
+    constant TexMod move and its tiling): the game applies the diffuse slot's matrix to the base coordinate, and Illum reads
+    every map there."""
     base_uv = g.uv(g.scalar("Tiling", 1.0))
     if moving:
-        speed = g.node(unreal.MaterialExpressionVectorParameter, parameter_name="UVSpeed", default_value=unreal.LinearColor(0, 0, 0, 0), group="SC")
-        speed = g.op(unreal.MaterialExpressionAppendVector, (speed, "R"), (speed, "G"))
-        base_uv = g.add(base_uv, g.mul((g.node(unreal.MaterialExpressionTime), ""), speed))
+        def pair(name, value):
+            v = g.node(unreal.MaterialExpressionVectorParameter, parameter_name=name, default_value=unreal.LinearColor(value, value, 0, 0), group="SC")
+            return g.op(unreal.MaterialExpressionAppendVector, (v, "R"), (v, "G"))
+        base_uv = g.add(g.mul(base_uv, pair("UVTiling", 1)), g.mul((g.node(unreal.MaterialExpressionTime), ""), pair("UVSpeed", 0)))
     height = (g.texture("HeightMap", g.black_linear, ST.SAMPLERTYPE_MASKS, base_uv), "R")
     bump = g.node(unreal.MaterialExpressionBumpOffset)
     g.link(*base_uv, bump, "Coordinate")
@@ -1348,8 +1350,7 @@ return (ringLight * lines.x + rimLight * lines.y) * Colour * Strength;"""
 
 def ping_master():
     """M_SC_Ping: Ping.cfx surfaces (PING), additive, unlit and two-sided: a force field is seen from both sides.
-    The ring's noise is `DiffuseMap`, as in the first version, and the rim's is black by default: an instance kept since then
-    has that one picture and still shows it."""
+    The gradients are white by default: a material without the ring's gradient (Glow_Walkway_Pulse) has no other light."""
     check_ported(PING_PORTED)
     g = Graph("M_SC_Ping", unreal.BlendMode.BLEND_ADDITIVE, two_sided=True)
 

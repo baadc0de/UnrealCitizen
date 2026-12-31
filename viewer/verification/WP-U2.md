@@ -908,9 +908,13 @@ alpha alone and drew it a hundred times too bright. `M_SC_Translucent` and `M_SC
 opacity, for every blended Illum surface. The light of the room is blended by the opacity once, as in the game
 (`Reflectance_SingleColourBlend` puts out the lit colour and the opacity apart).
 
-**The move.** `UVSpeed` is the constant TexMod mode (type 2) of the diffuse slot: rate × amplitude turns per second. It moves all maps of the
-surface, the normal, the second layer and the blend mask too: `_TCModify` (`modificatortc.cfib`) puts the diffuse slot's matrix on the base
-coordinate, and `Illum.cfxb` reads every map there. A separate matrix for the normal map exists, and only the decal shaders use it.
+**The move.** A blended Illum surface moves by the constant TexMod mode (type 2) of its diffuse slot: rate × amplitude turns per second,
+then the slot's tiling, which scales the picture (`UVTiling`) and the move (`UVSpeed`) alike. It moves all maps of the surface, the normal, the
+second layer and the blend mask too: `_TCModify` (`modificatortc.cfib`) puts the diffuse slot's matrix on the base coordinate, and `Illum.cfxb`
+reads every map there. A separate matrix for the normal map exists, and only the decal shaders use it. Of the game's 208,234 materials 263 are
+such surfaces, and 77 of them have a tiling other than 1. The door's field has none. Other families on `M_SC_Translucent` (50 materials
+with such a move, 40 of them `VFX_Transparent`) stand still as before, because their shaders are not read yet. The slot's offset (7 of the 263)
+and rotation (25) are not applied.
 
 **Our exposure.** By the game's numbers alone the field is all but gone in our picture. The light of a surface that its material classes as a
 shield (`SurfaceType` `shield_…`, both materials of the door have it) is therefore multiplied by one constant, `FSCMaterialBuilder::ShieldGlow`
@@ -920,8 +924,10 @@ shield (`SurfaceType` `shield_…`, both materials of the door have it) is there
 follows the distance to what lies behind. The rim follows the angle of view and fades out where the field touches the hangar.
 A gradient turns each amount into lines, and a moving noise lets only its brightest threads through. `NoiseOctave0` / `1` are the noise's tiling
 along U and V, `NoiseSpeed0` / `1` its speed. The strength is the material's glow, but at least one scene unit. `DepthOffset` is left out.
-Where a gradient is black, as over most of a field seen straight on, the shader reads no noise. The ring's noise keeps the parameter name
-`DiffuseMap` of the first version, so that instances kept since then still show it.
+Where a gradient is black, as over most of a field seen straight on, the shader reads no noise. The game's
+64 Ping materials share three gradient pictures, and none of them has a single channel. Ping instances kept as assets before 2026-12-31 have
+no gradients: keep the ship again. The default gradient stays white: the two materials that leave the
+ring's gradient out (one is `Glow_Walkway_Pulse`) have no light but the ring's.
 
 Cost (2026-12-31), the whole door straight on (1920 × 1080, RTX 4090, medians of two 8 s samples each, the same build with the old and the
 new masters): the translucent pass 0.379 ms before and 0.396 ms after. The GPU frame went from 6.30 to 6.51 ms, 0.11 ms of it in MegaLights:
@@ -932,4 +938,5 @@ Hercules C2 (`Glows_Unlinked`, `Opacity` 0.96). Strips, lamps and paint stay. On
 between 0 and 1, is a little darker.
 
 `SCBridge.Materials.FamilyMapping` checks the values. `SCBridge.Materials.BlendedGlow` works the graphs of both masters out by numbers: at
-opacity 0.01 a hundredth of the glow, blended by 0.01 once more, and the lit colour only blended.
+opacity 0.01 a hundredth of the glow, blended by 0.01 once more, and the lit colour only blended. `SCBridge.Materials.MovingPicture` does the
+same for the move: a tiling of 2 at one turn a second gives scale 2 and two turns.
