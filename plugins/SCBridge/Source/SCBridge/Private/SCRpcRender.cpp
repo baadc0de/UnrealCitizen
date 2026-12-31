@@ -2,6 +2,7 @@
 #if SC_WITH_RPC
 #include "SCRenderPath.h"
 #include "SCLook.h"
+#include "SCSkyShelter.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -205,6 +206,7 @@ USceneCaptureComponent2D* CreateCapture(UWorld* World, int32 Width, int32 Height
     CaptureFlags.SetTemporalAA(Flags.TemporalAA);
     CaptureFlags.SetMotionBlur(Flags.MotionBlur);
     CaptureFlags.SetSeparateTranslucency(Flags.SeparateTranslucency);
+    FSCSkyShelter::ExcludeProxies(Capture);
     return Capture;
 }
 // The readback already has a finite set of half-float bit patterns. Compute the transfer once
@@ -470,6 +472,7 @@ bool FSCRpcRender::CaptureFrame(bool bWrite, FString& Error)
         Capture->CustomProjectionMatrix = Projection.ProjectionMatrix * ClipScale * ClipOffset;
         Capture->PostProcessSettings = View.PostProcessSettings;
         Capture->PostProcessBlendWeight = View.PostProcessBlendWeight;
+        FSCSkyShelter::ExcludeProxies(Capture);
         Capture->CaptureScene();
         if (!bWrite) continue;
         TArray<FFloat16Color> Pixels;

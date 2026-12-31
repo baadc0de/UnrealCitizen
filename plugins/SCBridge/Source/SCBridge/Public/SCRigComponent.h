@@ -31,6 +31,8 @@ public:
     /** The character this rig is for its vehicle's animation controller (a landing gear leg, `children[].scope_context`);
      *  None for the vehicle itself and every other item. */
     UPROPERTY(BlueprintReadOnly, Category = "SC") FName ScopeContext;
+    /** Incremented whenever RefreshBoneTransforms applies a pose (used by in-window shelter fingerprinting). */
+    uint64 PoseEvaluations = 0;
     virtual void RefreshBoneTransforms(FActorComponentTickFunction* TickFunction = nullptr) override;
     /** A rig that only carries a skeleton (doors, lockers, lift parts: no render vertex in any LOD) stays out of the
      *  render scene (VIEW-3): the engine otherwise makes a mesh object for it, warns "Invalid Lod" for every LOD each
