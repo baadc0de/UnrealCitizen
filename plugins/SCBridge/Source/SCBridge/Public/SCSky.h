@@ -6,7 +6,6 @@
 
 class AActor;
 class ADirectionalLight;
-class AExponentialHeightFog;
 class ASkyAtmosphere;
 class ASkyLight;
 class UExponentialHeightFogComponent;
@@ -78,7 +77,6 @@ private:
     FVector CloudUp = FVector::UpVector;
     TFunction<void()> RestoreCloudSun;
     TSharedPtr<class FSCCloudSampling> CloudSampling;
-    TWeakObjectPtr<AExponentialHeightFog> Fog;
     TOptional<FSCSkyState> RayState;
     FDelegateHandle RayToggleHandle;
     TFunction<void()> RestoreRayLight;
@@ -88,7 +86,6 @@ private:
     float BaseSunVolumetricScattering = 1.f;
     bool bRayAirSaved = false;
     TSharedPtr<class FSCAirRayCVars> AirRayCVars;
-    TSharedPtr<class FSCFogRayCVars> FogRayCVars;
     TWeakObjectPtr<UWorld> Installed;
     TWeakObjectPtr<ADirectionalLight> Sun;
     TWeakObjectPtr<ASkyLight> SkyLight;

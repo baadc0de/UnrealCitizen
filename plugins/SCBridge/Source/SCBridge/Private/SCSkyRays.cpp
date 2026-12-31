@@ -2,11 +2,10 @@
 // per-pixel SkyAtmosphere cloud shadows for kilometre-scale cloud shafts, thin ground-hugging volumetric fog for
 // near-ship and open-hold sun beams, and subtle screen-space bloom for edge glow behind a low sun.
 #include "SCSky.h"
+#include "SCVolumetricFog.h"
 #include "Components/DirectionalLightComponent.h"
-#include "Components/ExponentialHeightFogComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Engine/DirectionalLight.h"
-#include "Engine/ExponentialHeightFog.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 
@@ -48,9 +47,6 @@ constexpr FRayPreset Presets[] = {
 };
 
 const FColor WarmSunBloomTint(255, 244, 224, 255);
-constexpr float AnalyticalFogMinOpacity = 0.0001f; // Passes PassesHeightFogThresholds (> 1e-5) without adding a grey veil.
-constexpr float AnalyticalFogCutoffCm = 1.0f;      // Disables analytical height fog beyond 1 cm; volumetric fog ignores it.
-constexpr float FogNearFadeInCm = 150.f;
 } // namespace
 
 // Per-pixel atmosphere and cloud aerial perspective tracing while a sky draws cloud rays at Default quality.
@@ -89,46 +85,6 @@ private:
             {TEXT("r.SkyAtmosphere.SampleCountMax"), 20.f, false},
             {TEXT("r.SkyAtmosphere.DistanceToSampleCountMax"), 20.f, false},
             {TEXT("r.VolumetricCloud.HighQualityAerialPerspective"), 1.f, true},
-        };
-        for (const auto& S : Settings)
-            if (auto* C = IConsoleManager::Get().FindConsoleVariable(S.Name)) Apply(*C, S.Value, S.bInt);
-    }
-};
-
-// Froxel grid and history for crisp near-ship volumetric shafts while thin ground mist is active.
-class FSCFogRayCVars
-{
-public:
-    static TSharedRef<FSCFogRayCVars> Hold()
-    {
-        static TWeakPtr<FSCFogRayCVars> Held;
-        auto Instance = Held.Pin();
-        if (!Instance) Held = Instance = MakeShared<FSCFogRayCVars>();
-        return Instance.ToSharedRef();
-    }
-
-    FSCFogRayCVars()
-    {
-        Visit([](IConsoleVariable& C, float Value, bool bInt) {
-            if (bInt) C.Set(int32(Value), ECVF_SetByTemp, Tag());
-            else C.Set(Value, ECVF_SetByTemp, Tag());
-        });
-    }
-    ~FSCFogRayCVars()
-    {
-        Visit([](IConsoleVariable& C, float, bool) { C.Unset(ECVF_SetByTemp, Tag()); });
-    }
-    UE_NONCOPYABLE(FSCFogRayCVars)
-
-private:
-    static FName Tag() { return TEXT("SCFogRays"); }
-    template <typename F> static void Visit(F Apply)
-    {
-        const struct { const TCHAR* Name; float Value; bool bInt; } Settings[] = {
-            {TEXT("r.VolumetricFog.GridPixelSize"), 8.f, true},
-            {TEXT("r.VolumetricFog.GridSizeZ"), 64.f, true},
-            {TEXT("r.VolumetricFog.HistoryWeight"), 0.9f, false},
-            {TEXT("r.VolumetricFog.DepthDistributionScale"), 32.f, false},
         };
         for (const auto& S : Settings)
             if (auto* C = IConsoleManager::Get().FindConsoleVariable(S.Name)) Apply(*C, S.Value, S.bInt);
@@ -253,47 +209,13 @@ void FSCSky::ApplyRays(const FSCSkyState& State)
 
     // 2. Thin ground volumetric fog (Default quality only, fading out with high sun).
     const float FogDensity = bLow ? 0.f : Preset.FogDensity * LowSun;
-    if (FogDensity > 1e-5f)
+    if (USCVolumetricFog* Host = World->GetSubsystem<USCVolumetricFog>())
     {
-        FogRayCVars = FSCFogRayCVars::Hold();
-        if (!Fog.IsValid())
-        {
-            FActorSpawnParameters Params;
-            Params.ObjectFlags |= RF_Transient;
-            Params.OverrideLevel = World->PersistentLevel;
-            Fog = World->SpawnActor<AExponentialHeightFog>(Params);
-            if (AExponentialHeightFog* FogActor = Fog.Get())
-            {
-                UExponentialHeightFogComponent* C = FogActor->GetComponent();
-                C->bVisibleInRealTimeSkyCaptures = false;
-                C->SetVolumetricFog(true);
-                C->SetFogMaxOpacity(AnalyticalFogMinOpacity);
-                C->SetFogCutoffDistance(AnalyticalFogCutoffCm);
-                C->SetFogInscatteringColor(FLinearColor::Black);
-                C->SetDirectionalInscatteringColor(FLinearColor::Black);
-                C->SetSkyAtmosphereAmbientContributionColorScale(FLinearColor::Black);
-                C->SetVolumetricFogAlbedo(FColor::White);
-                C->SetVolumetricFogExtinctionScale(1.0f);
-                C->SetVolumetricFogStartDistance(0.f);
-                C->SetVolumetricFogNearFadeInDistance(FogNearFadeInCm);
-            }
-        }
-        if (AExponentialHeightFog* FogActor = Fog.Get())
-        {
-            const FVector GroundOrigin = Up * (-State.AltitudeM * 100.0);
-            if (!FogActor->GetActorLocation().Equals(GroundOrigin, 1.0)) FogActor->SetActorLocation(GroundOrigin);
-            UExponentialHeightFogComponent* C = FogActor->GetComponent();
-            if (!FMath::IsNearlyEqual(C->FogDensity, FogDensity, 1e-5f)) C->SetFogDensity(FogDensity);
-            if (!FMath::IsNearlyEqual(C->FogHeightFalloff, Preset.FogHeightFalloff, 1e-4f)) C->SetFogHeightFalloff(Preset.FogHeightFalloff);
-            if (!FMath::IsNearlyEqual(C->VolumetricFogScatteringDistribution, Preset.FogPhaseG, 1e-4f)) C->SetVolumetricFogScatteringDistribution(Preset.FogPhaseG);
-            if (!FMath::IsNearlyEqual(C->VolumetricFogDistance, Preset.FogDistanceCm, 1.f)) C->SetVolumetricFogDistance(Preset.FogDistanceCm);
-        }
-    }
-    else
-    {
-        if (Fog.IsValid() && !World->bIsTearingDown) Fog->Destroy();
-        Fog.Reset();
-        FogRayCVars.Reset();
+        TOptional<FSCVolumetricFogSky> SkyFog;
+        if (FogDensity > 1e-5f)
+            SkyFog = FSCVolumetricFogSky{Up * (-State.AltitudeM * 100.0), FogDensity, Preset.FogHeightFalloff,
+                Preset.FogPhaseG, Preset.FogDistanceCm};
+        Host->SetSky(SkyFog);
     }
 
     // 3. Sun properties: cloud shadow on atmosphere, volumetric scattering boost, subtle screen-space bloom edge glow.
@@ -324,8 +246,9 @@ void FSCSky::ApplyRays(const FSCSkyState& State)
 
 UExponentialHeightFogComponent* FSCSky::GetFog() const
 {
-    const AExponentialHeightFog* Actor = Fog.Get();
-    return Actor ? Actor->GetComponent() : nullptr;
+    const UWorld* World = Installed.Get();
+    const USCVolumetricFog* Host = World ? World->GetSubsystem<USCVolumetricFog>() : nullptr;
+    return Host ? Host->GetSkyFog() : nullptr;
 }
 
 void FSCSky::RemoveRays(bool bLeaving)
@@ -341,7 +264,7 @@ void FSCSky::RemoveRays(bool bLeaving)
     }
     if (UWorld* World = Installed.Get(); World && !World->bIsTearingDown)
     {
-        if (Fog.IsValid()) Fog->Destroy();
+        if (USCVolumetricFog* Host = World->GetSubsystem<USCVolumetricFog>()) Host->SetSky({});
         if (RestoreRayLight) RestoreRayLight();
         if (RestoreRayAir) RestoreRayAir();
     }
@@ -351,7 +274,5 @@ void FSCSky::RemoveRays(bool bLeaving)
     BaseMieScatteringScale = 0.f;
     BaseMieAnisotropy = 0.f;
     BaseSunVolumetricScattering = 1.f;
-    Fog.Reset();
     AirRayCVars.Reset();
-    FogRayCVars.Reset();
 }
