@@ -132,6 +132,11 @@ Remedies in order: more samples inside the row; the layer marched to 40 km and t
 | Lumen | missed rays read the captured sky, so an overcast sky lights right | the World Cache takes the sun without air or cloud: E1 |
 | Clouds' own ambient | the distant sky light | one value, at the pole: E2; from orbit the night side glows: E4 |
 
+**God rays (`SCSkyRays.cpp`).** Outdoors combines three engine paths, scaled by weather and sun elevation, and restores every console variable and light or air setting on leaving, at sunset (0° or below) and in clear noon light (above 42°); `sc.Sky.Rays 0` disables them for comparisons.
+- *Cloud shafts:* in Broken and Deck at Default quality, `SCSky` traces the sky per pixel (`r.SkyAtmosphere.FastSkyLUT` 0, `r.SkyAtmosphere.AerialPerspectiveLUT.FastApplyOnOpaque` 0, 6 to 20 samples over 20 km) with `r.VolumetricCloud.HighQualityAerialPerspective` 1, lifted Mie haze (`0.028`–`0.032` at low sun, `0.011`–`0.013` high, anisotropy `0.85`) and `CloudShadowOnAtmosphereStrength` 1. `bCastShadowsOnAtmosphere` stays off because ship shadows do not resolve across kilometre steps. Storm keeps the LUT sky and `CloudShadowOnAtmosphereStrength` 1 so the solid deck darkens the air beneath without bright rim noise at the distant march cutoff.
+- *Near-ship and open-hold sun shafts:* at Default quality below 42° sun, a transient `AExponentialHeightFog` anchored to ground height runs volumetric fog over 100 m (`r.VolumetricFog.GridPixelSize` 8, `GridSizeZ` 64, `HistoryWeight` 0.9, `DepthDistributionScale` 32, height falloff `0.30`–`0.38`, density `0.004`–`0.009`, phase `0.65`–`0.72`) with the sun's `VolumetricScatteringIntensity` raised (`8`–`9`; `2.5` in Storm). Analytical height fog is suppressed (`FogMaxOpacity` `0.0001` to pass the engine's fog threshold, `FogCutoffDistance` 1 cm) and ambient sky-atmosphere fog scattering is black, so closed cabins and holds stay dark and hulls keep no grey veil.
+- *Edge glow and Low quality:* subtle screen-space `LightShaftBloom` (threshold 10, scale up to `0.05`, max brightness `4.0`–`4.5`, warm tint, occlusion off) adds a soft glow behind edges at low sun. When `low_cloud_quality` is set, per-pixel sky tracing, lifted Mie haze and volumetric fog stay off, leaving `LightShaftBloom` and the cloudy presets' `CloudShadowOnAtmosphereStrength` 1.
+
 **Sun, moon, night.** The sun is docs/06's one light, never dimmed. Every sun, moon and flash sets lighting channels 0, 1 and 2, or ship rooms stay dark [P `SCLightAreas.cpp:360, 472-491`; no picture yet]. Fills and flashes switch `bAtmosphereSunLight` off.
 - When the sun sinks below the camera's horizon, the far shadow and the forward-shading priority go to the moon. Fog and canopies take only one directional light, by priority, then by brightness [P `LightGridInjection.cpp:2012-2014`], and the undimmed sun would keep the place all night.
 - When it is 30° down (35 minutes after sunset at 7 h [C]) and the last lit air is nearly gone, the two swap their atmosphere index and the moon lights the clouds; above the air they never swap. So clouds have one light and one shadow map at any time; the variant with two is dear [P `SkyAtmosphereRendering.cpp:897-916`].
@@ -197,6 +202,19 @@ Outdoors marches up to 26 km with 192 samples at Default and about 62 at Low. Th
 | 2160p Basic (Run 8) | 0.00 / 10.23 | 2.73 / 13.02 | 2.28 / 12.50 | 2.56 / 12.78 |
 
 Default fits the 2 ms limit at 1080p. Low fits 1 ms in every preset. The ray march drops from 1.24–1.34 ms to 0.46–0.50 ms. Reconstruction and compositing together cost about 0.03 ms on both levels. The RTX 3080 remains to be measured.
+
+**God rays in Outdoors [M].** RTX 4090, the machine reserved, one Gladius, 1080p native TSR (`-dpcvars=r.NGX.DLSS.Enable=0`), ray tracing, the camera looking past the ship toward a low sun so that all ray passes run at full strength. `sc.Sky.Rays` 0 against 1, legs of 5 s, medians of the GPU frame. The target is +0.5 ms (at most +0.8 ms) at Default and +0.2 ms at Low; both hold.
+
+| Preset and quality | Rays off (ms) | Rays on (ms) | Delta (ms) | Main pass deltas (ms) |
+|---|---:|---:|---:|---|
+| Broken 12°, Default | 7.71 | 8.12 | +0.41 | VolumetricFog +0.18, SkyAtmosphere +0.11, MegaLights +0.05, Fog +0.03, VolumetricCloud +0.02 |
+| Broken 12°, Low | 6.53 | 6.60 | +0.06 | in no named pass |
+| Deck 14°, Default | 7.46 | 7.93 | +0.47 | VolumetricFog +0.18, SkyAtmosphere +0.11, MegaLights +0.05, Fog +0.03, VolumetricCloud +0.03 |
+| Storm 12°, Default | 7.64 | 7.90 | +0.26 | VolumetricFog +0.18, MegaLights +0.05, Fog +0.03 |
+| Clear 12°, Default | 5.80 | 6.01 | +0.21 | VolumetricFog +0.18, MegaLights +0.05, Fog +0.03 |
+| Clear 55°, Default | 5.78 | 5.78 | 0.00 | none |
+
+The RTX 3080 and 2160p remain to be measured.
 
 One 2160p ray-traced Broken Cloud warm-up hit `DXGI_ERROR_DEVICE_HUNG` with Substrate classification and stochastic lighting active. The log shows 7.9 GB used against a 23.4 GB VRAM budget. Three identical launches and captures completed. A Run 9 ray-traced 1080p launch also hung in the same stages before the first timed preset. The retry completed.
 
