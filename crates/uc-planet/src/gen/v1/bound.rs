@@ -188,7 +188,9 @@ mod tests {
         let y = (n as i64 / 2 * Q..)
             .step_by((Q / 2) as usize)
             .take(16)
-            .find(|&y| ground.gather::<true>(0, x, y, &mut [(0, 0, 0, 0); 4]) != 0)
+            .find(|&y| {
+                ground.gather::<true>(0, x, y, &mut [super::super::PieceHit::default(); 4]) != 0
+            })
             .expect("a small choice across the edge");
         let tc = |q: i64| {
             libm::tan(std::f64::consts::FRAC_PI_4 * (2.0 * q as f64 / (n as i64 * Q) as f64 - 1.0))
