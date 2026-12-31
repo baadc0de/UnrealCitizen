@@ -22,8 +22,8 @@ def node(kind, x, y, **settings):
     return expression
 
 
-def link(source, target, name):
-    if not EDIT.connect_material_expressions(source, "", target, name):
+def link(source, target, name, pin=""):
+    if not EDIT.connect_material_expressions(source, pin, target, name):
         raise RuntimeError(f"Could not connect {name}")
 
 
@@ -35,7 +35,8 @@ def custom(y, code, output, **inputs):
         pins.append(pin)
     expression = node(unreal.MaterialExpressionCustom, -540, y, code=code, output_type=output, inputs=pins)
     for name, source in inputs.items():
-        link(source, expression, name)
+        source, pin = source if isinstance(source, tuple) else (source, "")
+        link(source, expression, name, pin)
     return expression
 
 
@@ -52,7 +53,43 @@ def vector(y, name, default):
 coverage = texture(0, "Coverage", "/Engine/EngineResources/DefaultTexture")
 noise = texture(130, "DetailNoise", "/Engine/EngineResources/DefaultVolumeTexture")
 tile = node(unreal.MaterialExpressionScalarParameter, -900, 260, parameter_name="TileKm", default_value=96)
+shadow = custom(-160, """
+    #if SHADER_SHADOW_PS
+    uint map = RenderVolumetricCloudParameters.TraceShadowmapMode;
+    if (map > 0)
+    {
+        // Measure from the unsnapped ground point in the light's projection.
+        float3 eyeKm = DFDemote(PrimaryView.WorldCameraOrigin) * 0.00001;
+        float3 center = RenderVolumetricCloudParameters.CloudLayerCenterKm;
+        float3 radial = eyeKm - center;
+        float altitudeKm = length(radial) - RenderVolumetricCloudParameters.PlanetRadiusKm;
+        float3 sampleKm = DFDemote(Parameters.AbsoluteWorldPosition) * 0.00001;
+        float3 fromGround = sampleKm - eyeKm + normalize(radial) * altitudeKm;
+        float3 light = RenderVolumetricCloudParameters.CloudShadowmapLightDir[map - 1].xyz;
+        float alongLight = dot(fromGround, light);
+        float across2 = dot(fromGround, fromGround) - alongLight * alongLight;
+        float reach2 = ReachKm * ReachKm;
+        float localWeight = reach2 > 0 ? 1 - smoothstep(0.36 * reach2, reach2, across2) : 0;
+        if (localWeight >= 1) return float2(1, 0);
+
+        // The fit is spaced in sqrt(local) to resolve the mean of deep and empty rays as they fade.
+        float4 weights = saturate(1 - abs(4 * sqrt(localWeight) - float4(0, 1, 2, 3)));
+        float opticalDepth = dot(weights, Fill);
+        float layerKm = RenderVolumetricCloudParameters.TopRadiusKm - RenderVolumetricCloudParameters.BottomRadiusKm;
+        float pathScale = abs(dot(normalize(sampleKm - center), light));
+        // Keep the integrated fill, with a larger mean extinction for the clamped border ray.
+        float height = MaterialExpressionCloudSampleNormAltitudeInLayer(Parameters);
+        float fill = height >= 1 - TopFraction ? opticalDepth * pathScale / (1000 * layerKm * TopFraction) : 0;
+        return float2(localWeight, fill);
+    }
+    #endif
+    return float2(1, 0);
+""", unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+    ReachKm=node(unreal.MaterialExpressionScalarParameter, -900, 1170, parameter_name="ShadowReachKm"),
+    Fill=(vector(1300, "ShadowFillOpticalDepth", (0, 0, 0)), "RGBA"),
+    TopFraction=node(unreal.MaterialExpressionScalarParameter, -900, 1430, parameter_name="FarShadowTopFraction", default_value=0.25))
 shape = custom(0, """
+    if (Shadow.x <= 0) return float4(1, 0, 0, 0);
     float3 p = DFDemote(Parameters.AbsoluteWorldPosition) * 0.00001;
     float altitude = MaterialExpressionCloudSampleAltitude(Parameters) * 0.00001;
     float2 xy = float2(dot(p, East.xyz), dot(p, North.xyz)) - Wind.xy - Wind.z * Clock * float2(0.014, 0.005);
@@ -69,10 +106,12 @@ shape = custom(0, """
     float h = saturate(aboveBase / max(0.04, w.b - w.g));
     float profile = smoothstep(0, 0.04, aboveBase) * lerp(0.64, 1, smoothstep(0, 0.32, h))
                   * (1 - smoothstep(0.34, 1, h));
-    return float4(w.r * smoothstep(0.08, 0.22, w.r) * profile, h, xy);
+    float density = w.r * smoothstep(0.08, 0.22, w.r) * profile;
+    if (Shadow.y > 0) density = max(density, 0.0001);
+    return float4(density, h, xy);
 """, unreal.CustomMaterialOutputType.CMOT_FLOAT4, Cover=coverage, Noise=noise, Tile=tile,
     East=vector(390, "East", (1, 0, 0)), North=vector(520, "North", (0, 1, 0)),
-    Wind=vector(650, "WindKm", (0, 0, 0)), Clock=node(unreal.MaterialExpressionTime, -900, 780))
+    Wind=vector(650, "WindKm", (0, 0, 0)), Clock=node(unreal.MaterialExpressionTime, -900, 780), Shadow=shadow)
 advanced = node(unreal.MaterialExpressionVolumetricAdvancedMaterialOutput, -160, 0,
                 const_phase_g=-0.55, const_phase_g2=0.2, const_phase_blend=0.16,
                 gray_scale_material=True, ground_contribution=True, multi_scattering_approximation_octave_count=2,
@@ -82,32 +121,12 @@ occlusion = node(unreal.MaterialExpressionConstant, -540, 130, r=0.67)
 link(occlusion, advanced, "MultiScatteringOcclusion")
 
 extinction = custom(240, """
-    if (Shape.x <= 0) return 0;
-    #if SHADER_SHADOW_PS
-    float fade = 1;
-    uint map = RenderVolumetricCloudParameters.TraceShadowmapMode;
-    if (map > 0)
-    {
-        // Measure from the unsnapped ground point in the light's projection.
-        float3 eyeKm = DFDemote(PrimaryView.WorldCameraOrigin) * 0.00001;
-        float3 radial = eyeKm - RenderVolumetricCloudParameters.CloudLayerCenterKm;
-        float altitudeKm = length(radial) - RenderVolumetricCloudParameters.PlanetRadiusKm;
-        float3 sampleKm = DFDemote(Parameters.AbsoluteWorldPosition) * 0.00001;
-        float3 fromGround = sampleKm - eyeKm + normalize(radial) * altitudeKm;
-        float3 light = RenderVolumetricCloudParameters.CloudShadowmapLightDir[map - 1].xyz;
-        float alongLight = dot(fromGround, light);
-        float across2 = dot(fromGround, fromGround) - alongLight * alongLight;
-        float reach2 = ShadowReachKm * ShadowReachKm;
-        if (reach2 <= 0 || across2 >= reach2) return 0;
-        float fullDensityKm = 0.65 * ShadowReachKm;
-        fade = 1 - smoothstep(fullDensityKm * fullDensityKm, reach2, across2);
-    }
-    #endif
+    if (Shape.x <= 0 || Shadow.x <= 0) return Shadow.y;
     float altitude = MaterialExpressionCloudSampleAltitude(Parameters) * 0.00001;
     float3 p = float3(Shape.zw, altitude);
     float broad = Noise.SampleLevel(NoiseSampler, p / 18.8, 0).r;
     float body = saturate((broad + Shape.x - 1) / max(Shape.x, 0.01));
-    if (body <= 0.1) return 0;
+    if (body <= 0.1) return Shadow.y;
     float upper = smoothstep(0.06, 0.72, Shape.y);
     float medium = Noise.SampleLevel(NoiseSampler, p / 5.2 + float3(0.39, 0.13, 0.53), 0).g;
     float fine = Noise.SampleLevel(NoiseSampler, p.zxy / 1.32 + float3(0.23, 0.71, 0.39), 0).g;
@@ -131,12 +150,8 @@ extinction = custom(240, """
             density = saturate(density - wear * (1 - smoothstep(0.17, 0.78, density)));
         }
     }
-    #if SHADER_SHADOW_PS
-    density *= fade * fade * fade * fade;
-    #endif
-    return 0.022 * density;
-""", unreal.CustomMaterialOutputType.CMOT_FLOAT1, Shape=shape, Noise=noise,
-    ShadowReachKm=node(unreal.MaterialExpressionScalarParameter, -900, 1170, parameter_name="ShadowReachKm"))
+    return 0.022 * density * Shadow.x + Shadow.y;
+""", unreal.CustomMaterialOutputType.CMOT_FLOAT1, Shape=shape, Noise=noise, Shadow=shadow)
 albedo = node(unreal.MaterialExpressionConstant, -540, 460, r=0.985)
 fill = node(unreal.MaterialExpressionScalarParameter, -900, 910, parameter_name="DiffuseBounce", default_value=350)
 sky = node(unreal.MaterialExpressionScalarParameter, -900, 1040, parameter_name="SkyBounce", default_value=1)

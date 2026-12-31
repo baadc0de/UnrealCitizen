@@ -297,6 +297,7 @@ With the architecture:
 | 7 | Relief stays within ±10 km of the reference sphere, and nobody walks or falls freely above that until the EVA package | the rungs; the manifest's range |
 | 8 | With a large ship in view the RTX 4090 keeps 60 fps; tree distance gives way first (4 km to 2 km), then the far shadow levels | step 4's gate |
 | 9 | Driving comes last (step 9), under a vehicle rule with its own brief | the order of steps |
+| 10 | On 2026-12-31: simulate every biome of `nyx1` (LIVE 5.0) on our generated planet with continuous blending, ground and rock kinds carried for later ore rules, and Outdoors in the viewer as many biome-and-weather places without waiting for the planet | `docs/work-packages/WP-W10-biomes.md` |
 
 **On the relief, 2026-12-30.** Version 1's noise did look bland (decision 6), so eroded pieces came at once. Of three libraries,
 our own, real elevation and both mixed, the owner chose our own. No elevation data ships.
