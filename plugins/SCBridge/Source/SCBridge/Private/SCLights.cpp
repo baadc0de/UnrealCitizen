@@ -119,6 +119,27 @@ bool FSCLights::LightsSurfaces(const TSharedPtr<FJsonObject>& Light)
     if (Light->TryGetBoolField(TEXT("affects_objects"), bAffectsObjects) && !bAffectsObjects) return false;
     return LightString(Light, TEXT("light_type")) != TEXT("Projector") || !LightString(Light, TEXT("projector_texture")).IsEmpty();
 }
+
+bool FSCLights::LightsFog(const TSharedPtr<FJsonObject>& Light)
+{
+    bool bAffectsFog = false;
+    return Light->TryGetBoolField(TEXT("affects_fog"), bAffectsFog) && bAffectsFog &&
+        (LightString(Light, TEXT("light_type")) != TEXT("Projector") || !LightString(Light, TEXT("projector_texture")).IsEmpty());
+}
+
+void FSCLights::ApplyFog(ULightComponent& Light, const FSCImportedLightState& State, bool bMegaLightsActive)
+{
+    const float Scattering = State.FogScattering;
+    Light.SetVolumetricScatteringIntensity(Scattering);
+    Light.SetCastVolumetricShadow(Scattering > 0 && (bMegaLightsActive || State.bFogShadowInBasic));
+}
+
+static double FogOnlyBulbFloorM(const TSharedPtr<FJsonObject>& Light)
+{
+    // StarEngine's fog attenuation bulb floor, WP-L3 part 4.
+    return !FSCLights::LightsSurfaces(Light) && FSCLights::LightsFog(Light) ? 0.4 : 0.0;
+}
+
 double FSCLights::BeamLengthM(const TSharedPtr<FJsonObject>& Light)
 {
     bool bFocused = false;
@@ -126,18 +147,20 @@ double FSCLights::BeamLengthM(const TSharedPtr<FJsonObject>& Light)
     if (!Light->TryGetBoolField(TEXT("focused_beam"), bFocused) || !bFocused || HalfFov < 0 ||
         LightString(Light, TEXT("semantic_light_kind")) != TEXT("spot"))
         return 0;
-    return FSCStarEngine::BeamLength(LightNumber(Light, TEXT("bulb_radius_m")), HalfFov);
+    return FSCStarEngine::BeamLength(FMath::Max(LightNumber(Light, TEXT("bulb_radius_m")), FogOnlyBulbFloorM(Light)), HalfFov);
 }
 FSCLights::FDistanceLaw FSCLights::DistanceLaw(const TSharedPtr<FJsonObject>& Light)
 {
     const double Tweak = LightNumber(Light, TEXT("attenuation_tweak"), 1.0);
-    if (const double Beam = BeamLengthM(Light); Beam > 0 && Tweak > 0) return {0, FMath::Max(Beam, FSCStarEngine::MinBulbM) / Tweak};
-    const double Bulb = FMath::Max(LightNumber(Light, TEXT("bulb_radius_m")), FSCStarEngine::MinBulbM);
+    const double Floor = FogOnlyBulbFloorM(Light);
+    if (const double Beam = BeamLengthM(Light); Beam > 0 && Tweak > 0)
+        return {Floor, FMath::Max(Beam, FSCStarEngine::MinBulbM) / Tweak};
+    const double Bulb = FMath::Max3(LightNumber(Light, TEXT("bulb_radius_m")), FSCStarEngine::MinBulbM, Floor);
     return {Bulb, FSCStarEngine::Get().AttenuationOffset(Bulb, Tweak)};
 }
 UClass* FSCLights::ComponentClass(const TSharedPtr<FJsonObject>& Light)
 {
-    if (LightString(Light, TEXT("transform_basis")) != TEXT("cryengine_z_up") || !LightsSurfaces(Light)) return nullptr;
+    if (LightString(Light, TEXT("transform_basis")) != TEXT("cryengine_z_up") || (!LightsSurfaces(Light) && !LightsFog(Light))) return nullptr;
     const FString Kind = LightString(Light, TEXT("semantic_light_kind"));
     if (Kind == TEXT("point")) return UPointLightComponent::StaticClass();
     if (Kind == TEXT("spot")) return USpotLightComponent::StaticClass();
@@ -295,8 +318,12 @@ static void ApplyShadowPolicy(ASCVehicle* Vehicle, bool bMegaLightsActive)
     Vehicle->bMegaLightsActive = bMegaLightsActive;
     const bool bEvery = FSCLights::EveryLightCastsNow(Vehicle->bMegaLightsActive);
     for (const auto& State : Vehicle->LightStates)
-        if (auto* Local = Cast<ULocalLightComponent>(State.Component))
-            Local->SetCastShadows(FSCLights::CastsShadow(State.bFallbackShadow, bEvery));
+        if (ULightComponent* Light = State.Component)
+        {
+            if (auto* Local = Cast<ULocalLightComponent>(Light))
+                Local->SetCastShadows(FSCLights::CastsShadow(State.bFallbackShadow, bEvery));
+            FSCLights::ApplyFog(*Light, State, bMegaLightsActive);
+        }
     FSCLightAreas::ConfineLights(Vehicle);
 }
 

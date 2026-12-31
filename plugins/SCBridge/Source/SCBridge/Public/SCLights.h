@@ -74,6 +74,8 @@ public:
      *  sources of a glow or a lens flare; about a third of a ship's or hangar's lit lights) and not with a projector that has no
      *  texture (StarCitizen.exe 4.10.201.48085 sub_1408b5470, sub_146e13240). Packages without the field light everything. */
     static bool LightsSurfaces(const TSharedPtr<FJsonObject>& Light);
+    static bool LightsFog(const TSharedPtr<FJsonObject>& Light);
+    static void ApplyFog(ULightComponent& Light, const FSCImportedLightState& State, bool bMegaLightsActive);
     /** Beam length (m) of a focused projector (FSCStarEngine::BeamLength); 0 for every other light. */
     static double BeamLengthM(const TSharedPtr<FJsonObject>& Light);
     /**

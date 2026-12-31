@@ -360,6 +360,43 @@ bool FSCLightNoSurface::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLightFogTest, "SCBridge.Lights.Fog",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCLightFogTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    auto* Vehicle = World->SpawnActor<ASCVehicle>();
+    ON_SCOPE_EXIT { Vehicle->Destroy(); World->DestroyWorld(false); };
+    FSCFolderPackageSource Source(TEXT("/tmp"));
+    TArray<FString> Warnings;
+    FSCSceneInstance Instance;
+    const TCHAR* Common = TEXT(R"("transform_basis":"cryengine_z_up","radius_m":3,"intensity_raw":2,"bulb_radius_m":0.1)");
+    for (const TCHAR* Record : {
+        TEXT(R"("name":"FogOnly","semantic_light_kind":"point","light_type":"Omni","affects_objects":false,"affects_fog":true,"fog_multiplier":2.5,"shadow_casting":false)"),
+        TEXT(R"("name":"FogAndSurface","semantic_light_kind":"point","light_type":"Omni","affects_fog":true,"shadow_casting":true)"),
+        TEXT(R"("name":"SurfaceOnly","semantic_light_kind":"point","light_type":"Omni","affects_fog":false,"fog_multiplier":8)"),
+        TEXT(R"("name":"NoGobo","semantic_light_kind":"spot","light_type":"Projector","affects_objects":false,"affects_fog":true)")})
+        Instance.LightJson.Add(FString::Printf(TEXT("{%s,%s}"), Record, Common));
+    FSCLightImporter::Build(Source, Instance, Vehicle, Vehicle->GetRootComponent(), [](const FString&) -> USceneComponent* { return nullptr; }, Warnings);
+    if (!TestEqual(TEXT("three supported lights"), Vehicle->Lights.Num(), 3)) return false;
+    const auto* Fog = CastChecked<UPointLightComponent>(Vehicle->Lights[0]);
+    const auto* Surface = Vehicle->Lights[1].Get();
+    TestEqual(TEXT("authored fog multiplier"), Fog->VolumetricScatteringIntensity, 2.5f);
+    TestEqual(TEXT("DataCore unit fallback"), Surface->VolumetricScatteringIntensity, 1.f);
+    TestEqual(TEXT("affects_fog false"), Vehicle->Lights[2]->VolumetricScatteringIntensity, 0.f);
+    TestEqual(TEXT("fog bulb floor in cm"), Fog->SourceRadius, 40.f);
+    TestTrue(TEXT("fog-only surface and indirect scales are zero"),
+        Fog->DiffuseScale == 0.f && Fog->SpecularScale == 0.f && Fog->IndirectLightingIntensity == 0.f);
+    TestFalse(TEXT("fog-only light has no translucent, reflection or GI contribution"),
+        Fog->bAffectTranslucentLighting || Fog->bAffectReflection || Fog->bAffectGlobalIllumination);
+    FSCLights::RefreshShadows(Vehicle, false);
+    TestFalse(TEXT("Basic skips unauthored fog shadow"), bool(Fog->bCastVolumetricShadow));
+    TestTrue(TEXT("Basic keeps authored fog shadow"), bool(Surface->bCastVolumetricShadow));
+    FSCLights::RefreshShadows(Vehicle, true);
+    TestTrue(TEXT("MegaLights enables volume shadow"), bool(Fog->bCastVolumetricShadow));
+    return true;
+}
+
 // What the renderer draws of a planar light: its luminance. The component's intensity (candela: luminance times
 // area) cannot show it: UE's 5.x engines divided by half the area and drew twice that, ue6-main divides by the area
 // (WP-U6 section 4). It needs a GPU session: a -nullrhi scene makes no proxies, and the engine does not export this one's class.
