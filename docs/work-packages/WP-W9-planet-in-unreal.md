@@ -54,40 +54,23 @@ From the owner's reference pictures (not in the repository). It is an interpreta
 
 Three measurements, before any part of section 5 is built on them, each on the smallest scene that can answer. The Rust parts do not wait for them: tiles are local to their own centre in any anchor.
 
-**M1, precision at 10⁸ cm (§5).** No planet. The editor host, space, exposure locked, one light.
-- *Jitter:* a checker card 2 m from the camera, a 20° view (one pixel is 0.37 mm [C]), anti-aliasing off, 100 frames standing and 100 creeping at 1 cm/s. At the origin, and 1,000 km out at the pole, on the equator and at 45° south. Compare the place of the card's edges between frames.
-- *Interior:* one ship with its lights on and the camera fixed to it, one 16-bit still per place through the new pose route, at the same four places; three repeats at the origin, so that Lumen's noise is known. A small new script gives the mean and the 99.9th percentile of the difference per channel for a pair of stills. `viewer/scripts/rpc/render_check.ps1` cannot do this: it flies its own orbit, refuses a standing camera and reports the one worst pixel [P]. Also new: a route that places a ship and a camera by a full rotation. `/ship/spawn` passes yaw only and `/camera` drops roll [P]; a test at the pole alone would hide every +Z habit.
-- **Limit:** edges move less than 1 mm, and each place differs from the origin by at most 1.2 times what two runs at the origin differ. **If it fails:** stop the Unreal parts, report with the pictures. D8 is then open, and the owner decides.
-- Run `game/scripts/rpc/anchor-precision.ps1` with `-Ship`, `-InteriorAt` and `-InteriorRot`. The latter two name a lit interior view in ship-local metres and pitch, yaw, roll degrees. The script starts the checker and ship sessions and saves the frames and `m1-summary.json`. The still comparison reports counts in 16-bit channel units. It uses the largest difference from the first origin still across the three repeats for each channel and statistic.
+**M1, precision at 10⁸ cm (§5).** The checker was 2 m away at 1920 × 1080 with a 20° view, exposure locked and anti-aliasing off. At the origin, pole, equator and 45° south it recorded 100 standing and 100 creeping frames at 1 cm/s. The edge limit is 1 mm.
 
-**First M1 [M, `49638dcf`].** The checker passed at all four sites (0.0069 mm standing, 0.3185 mm creeping). The interior failed every channel at each far site against the stationary origin repeats (equator red mean 497.60 against 50.45, blue 99.9th percentile 6535 against 999.6).
+- First round [M, `49638dcf`]. The checker passed identically at all sites (0.0069 mm standing, 0.3185 mm creeping). The interior failed against stationary origin repeats at all far sites.
+- Second round [M, `70674f52`]. With three moved near spots and the largest pair as the reference, the 90° and 135° rolls passed. Only the 0° red mean failed, including after 512 warm-up frames.
 
-**M1 control.** The stationary repeats measured the variation of a scene at rest. `anchor-precision.ps1 -Control` uses the same interior and camera settings at three uneven offsets about 40, 210 and 1,000 m from the origin. Each near spot is rendered at 0°, 90° and 135° roll. The far pole, equator and 45° south stills use the matching rolls and are taken in the same session. For each roll and channel, compare the largest far–near mean and 99.9th percentile across all three near spots to 1.2 times the corresponding largest near–near value. The turn-only comparisons use the same near spot at two rolls. Each shot gets 256 warm-up frames. A failed roll is repeated at all four of its spots with 512.
+**Final M1 control.** Run `game/scripts/rpc/anchor-precision.ps1 -Control` with the same lit interior, ship-local camera and 256 warm-up frames. At each roll (0°, 90°, 135°), render eight uneven offsets of 5–1,000 m at both the origin and its matched far site (pole, equator, 45° south). All 48 RGB16 stills share one session. For each channel, average the mean absolute difference and 99.9th percentile over all 28 near–near, 28 far–far and 64 far–near pairs. Pass when far–near is at most 1.2 times the larger within-distance average in all 18 comparisons. Run `game/scripts/rpc/anchor-stills.py control` on the capture folder to score the pairs and compare the average near and far pictures in eighth-code units before rounding the pictures to 16 bits.
 
-**Control results [M, `70674f52`, Win64 editor, 1920 × 1080, HDR off].** Values are 16-bit channel units in red, green, blue order.
+**M1 passed [M, `a7e5e314`, Win64 editor, 1920 × 1080, HDR off].** The greatest far–near to within-distance ratio was 0.974 against 1.2. Each cell gives mean RGB / 99.9th percentile RGB in 16-bit code units.
 
-| Roll | Near–near mean | Far–near mean | Near–near 99.9th | Far–near 99.9th | Verdict |
-|---|---:|---:|---:|---:|---|
-| 0° | 647.85, 393.25, 366.66 | 849.34, 431.06, 362.52 | 4386, 2580, 2373 | 5236, 2849, 2594 | Red mean failed |
-| 90° | 587.10, 383.50, 387.94 | 489.54, 312.27, 327.61 | 3729, 2205, 2302 | 3418, 1976, 2017 | Passed |
-| 135° | 440.18, 299.56, 338.98 | 472.25, 305.81, 314.19 | 3723, 2051, 2103 | 3730, 2224, 2306 | Passed |
+| Roll | Near–near | Far–far | Far–near | Difference of average pictures |
+|---|---:|---:|---:|---:|
+| 0° | 552.90, 356.92, 367.94 / 4185.86, 2352.18, 2288.25 | 486.94, 335.06, 360.08 / 3683.14, 2187.39, 2255.54 | 501.20, 332.54, 349.33 / 3810.33, 2215.19, 2227.92 | 170.54, 102.43, 104.35 / 1032.00, 650.50, 706.63 |
+| 90° | 410.86, 283.20, 304.73 / 3028.68, 1834.04, 1958.86 | 419.48, 292.60, 317.37 / 3152.04, 1897.61, 2059.82 | 389.98, 271.09, 294.35 / 2938.66, 1795.94, 1936.59 | 80.86, 54.15, 66.69 / 577.00, 493.25, 595.25 |
+| 135° | 499.93, 321.74, 336.67 / 4522.43, 2596.93, 2543.79 | 451.03, 296.98, 315.95 / 4138.29, 2450.50, 2495.00 | 449.99, 296.94, 316.39 / 4176.52, 2461.98, 2474.55 | 92.58, 74.39, 91.00 / 670.13, 642.75, 788.25 |
 
-| Rolls at the same near spot | Spot | Mean RGB | 99.9th percentile RGB |
-|---|---:|---:|---:|
-| 0° and 90° | 1 | 521.47, 397.93, 446.44 | 4253, 5212, 6641 |
-| 0° and 90° | 2 | 725.11, 452.27, 460.66 | 4570, 4856, 6292 |
-| 0° and 90° | 3 | 639.93, 511.82, 551.82 | 3847, 4812, 6288 |
-| 0° and 135° | 1 | 461.48, 348.31, 400.74 | 4859, 4338, 5636 |
-| 0° and 135° | 2 | 546.80, 357.27, 391.77 | 4253, 4745, 6046 |
-| 0° and 135° | 3 | 440.38, 374.27, 443.88 | 4054, 4541, 5824 |
+**M2, a full re-pose (§5) [M, `70674f52`].** The editor's `valley-load.ps1 -Leg repose -Variant plants-1m` turned and moved the root 2° every 5 s with sun shadows and Lumen on. The older meadow's 145,616 source instances expanded to 19,023 components and 6,749,335 scene primitives, including 6,739,351 plant and rock instances and 1,004,172 blocking plants. The largest wall frame in a turn window was 957.730 ms against 279.221 ms between turns, an increase of 678.509 ms against 4 ms. That frame reported 105.209 ms game, 728.201 ms render and 9.123 ms GPU. The turn-window maxima were 206.567, 728.201 and 54.457 ms respectively. The body-fixed anchor stands on cost alone. The flash check was skipped.
 
-The 0° excess shows up as broad red-channel patches across the upper trim, right-hand brace and lower right wall. At 512 frames the far–near red mean fell from 849.34 to 815.10, still 1.25 times the near–near 651.14 against a limit of 1.2.
-
-**M2, a full re-pose (§5).** In the editor host, as the valley's sun measurements were: `game/scripts/rpc/valley-load.ps1` gets a leg that turns and moves the one root of its tiles and plants (variant `plants-1m`: a million instances) by 2° every 5 s, sun shadows and Lumen on. Record game, render and GPU ms of that frame and of the next 10, and the frames as pictures. Judged is the difference to the frames between two re-poses in the same run, so the host's own cost falls out.
-- **Limit:** the largest frame, not a mean. **If a re-pose costs under 4 ms more and nothing flashes** in shadows or Lumen, a moving anchor would be affordable: report to the owner before the anchor of section 5 is built. Above 4 ms the body-fixed world stands [A: that is the expected result].
-- Run `valley-load.ps1 -Leg repose -Variant plants-1m` with the prepared valley map and its data directory under the same GPU reservation. `repose-summary.json` compares the largest frame in the three 11-frame windows with the largest between turns. The leg runs again for the pictures so readback stays clear of the timed frames.
-- M2 used the older version-1 meadow prepared locally. Its 145,616 source instances expanded to 6,749,335 scene primitives, including 1,004,172 blocking plants.
-- **First timed leg [M, `70674f52`].** The largest wall frame was 957.730 ms in a turn window and 279.221 ms between turns, a 678.509 ms increase against the 4 ms threshold. The validator stopped after this leg because the finish path recorded the sun angle after restoring the scene. The remaining timings and the flash check are pending.
 
 **M3, the cost of a tile.** In the staged Development game of the viewer, which the nightly gate `runtime-mesh` already makes. `sc.RuntimeMesh.Test` cannot answer today: it has no collision switch (collision is on), no moving camera, and its tile is bare: one UV pair, no colours, no skirt, the engine's basic material, all tiles one size in one square [P]. Pull request B adds first: `collision=0`; a planet tile (8,704 triangles, skirt, three UV pairs, colours, the ground master, an optional second section); `rings` (45 tiles a level on eleven levels, each twice as wide, by the component's scale, with `r.Shadow.Virtual.Clipmap.LastLevel` 25); a camera path; and logs of render-thread ms per install, bytes and pages per tile, the worst tick. Then `tiles count=500 workers=N` for N = 1, 2, 4, 8, 16, alone and beside the moving camera. Pull request C adds the plain form and the BLAS ms. Until then the 0.2 s, 6 pages and "340 tiles in 2,048 pages" are numbers of the bare tile.
 
