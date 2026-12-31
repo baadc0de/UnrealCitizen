@@ -60,9 +60,21 @@ Three measurements, before any part of section 5 is built on them, each on the s
 - **Limit:** edges move less than 1 mm, and each place differs from the origin by at most 1.2 times what two runs at the origin differ. **If it fails:** stop the Unreal parts, report with the pictures. D8 is then open, and the owner decides.
 - Run `game/scripts/rpc/anchor-precision.ps1` with `-Ship`, `-InteriorAt` and `-InteriorRot`. The latter two name a lit interior view in ship-local metres and pitch, yaw, roll degrees. The script starts the checker and ship sessions and saves the frames and `m1-summary.json`. The still comparison reports counts in 16-bit channel units. It uses the largest difference from the first origin still across the three repeats for each channel and statistic.
 
+**M1 failed [M, `49638dcf`, Win64 editor, 1920 × 1080, HDR off].** At all four sites the largest checker residual was 0.0069 mm standing and 0.3185 mm creeping, below 1 mm. The interior exceeded both limits in every channel at all three distant sites. These are absolute differences from the first origin still, in red, green, blue order.
+
+| Site | Mean RGB | 99.9th percentile RGB |
+|---|---:|---:|
+| Limit (1.2 × largest origin repeat) | 50.45, 54.05, 79.16 | 571.2, 613.2, 999.6 |
+| Pole | 195.49, 138.61, 160.16 | 2064, 1108, 1262 |
+| Equator | 497.60, 401.38, 454.65 | 4196, 5091, 6535 |
+| 45° south | 430.21, 352.79, 414.52 | 4144, 4797, 6046 |
+
+The Unreal parts stop here and D8 is open.
+
 **M2, a full re-pose (§5).** In the editor host, as the valley's sun measurements were: `game/scripts/rpc/valley-load.ps1` gets a leg that turns and moves the one root of its tiles and plants (variant `plants-1m`: a million instances) by 2° every 5 s, sun shadows and Lumen on. Record game, render and GPU ms of that frame and of the next 10, and the frames as pictures. Judged is the difference to the frames between two re-poses in the same run, so the host's own cost falls out.
 - **Limit:** the largest frame, not a mean. **If a re-pose costs under 4 ms more and nothing flashes** in shadows or Lumen, a moving anchor would be affordable: report to the owner before the anchor of section 5 is built. Above 4 ms the body-fixed world stands [A: that is the expected result].
 - Run `valley-load.ps1 -Leg repose -Variant plants-1m` with the prepared valley map and its data directory under the same GPU reservation. `repose-summary.json` compares the largest frame in the three 11-frame windows with the largest between turns. The leg runs again for the pictures so readback stays clear of the timed frames.
+- M2 is held at the M1 gate. The older version-1 meadow was prepared locally. Its 145,616 source instances expanded to 6,749,335 scene primitives in the load preflight, including 1,004,172 blocking plants.
 
 **M3, the cost of a tile.** In the staged Development game of the viewer, which the nightly gate `runtime-mesh` already makes. `sc.RuntimeMesh.Test` cannot answer today: it has no collision switch (collision is on), no moving camera, and its tile is bare: one UV pair, no colours, no skirt, the engine's basic material, all tiles one size in one square [P]. Pull request B adds first: `collision=0`; a planet tile (8,704 triangles, skirt, three UV pairs, colours, the ground master, an optional second section); `rings` (45 tiles a level on eleven levels, each twice as wide, by the component's scale, with `r.Shadow.Virtual.Clipmap.LastLevel` 25); a camera path; and logs of render-thread ms per install, bytes and pages per tile, the worst tick. Then `tiles count=500 workers=N` for N = 1, 2, 4, 8, 16, alone and beside the moving camera. Pull request C adds the plain form and the BLAS ms. Until then the 0.2 s, 6 pages and "340 tiles in 2,048 pages" are numbers of the bare tile.
 
