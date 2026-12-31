@@ -18,7 +18,7 @@ constexpr float WeatherTileKm = 96.f;
 constexpr int32 WeatherSide = 256;
 constexpr float ShadowExtentKm = 12.f;
 constexpr struct { float Sun, Sky, Bounce; } CloudLighting[] = {
-    {}, {1.12f, 0.9f, 590.f}, {1.16f, 0.62f, 210.f}, {0.26f, 0.16f, 45.f}};
+    {}, {1.12f, 0.9f, 590.f}, {1.48f, 0.62f, 210.f}, {0.26f, 0.16f, 45.f}};
 
 uint8 Pack(float Value)
 {
@@ -58,7 +58,7 @@ UTexture2D* MakeCoverage(ESCSkyWeather Weather, int32 Seed, TArray<FColor>& Cell
             if (Weather == ESCSkyWeather::Deck)
             {
                 const float Banks = 0.55f * Front + 0.65f * Periodic(UV, 21) + 0.27f * Periodic(UV, 37);
-                Top += 0.26f * FMath::SmoothStep(0.03f, 0.36f, Banks) + 0.17f * FMath::SmoothStep(0.24f, 0.59f, Banks);
+                Top += 0.30f * FMath::SmoothStep(-0.02f, 0.34f, Banks) + 0.23f * FMath::SmoothStep(0.16f, 0.42f, Banks);
                 Cover -= 0.68f * FMath::SmoothStep(0.30f, 0.62f, -Front);
             }
             Cells[Y * Side + X] = FColor(Pack(Cover),

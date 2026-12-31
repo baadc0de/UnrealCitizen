@@ -118,7 +118,8 @@ extinction = custom(240, """
     float3 fromGround = DFDemote(Parameters.AbsoluteWorldPosition) * 0.00001 - groundKm;
     float alongSun = dot(fromGround, ShadowSun.xyz);
     float acrossSun2 = dot(fromGround, fromGround) - alongSun * alongSun;
-    density *= 1 - smoothstep(100, 400, acrossSun2);
+    float fade = 1 - smoothstep(64, 400, acrossSun2);
+    density *= fade * fade * fade * fade;
     #endif
     return 0.022 * density;
 """, unreal.CustomMaterialOutputType.CMOT_FLOAT1, Shape=shape, Noise=noise,
