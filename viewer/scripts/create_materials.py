@@ -25,6 +25,7 @@ import unreal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from planet_ground import FACE, FACE_FRAME, FACE_GRADIENTS, NEAR_COLOUR, PALETTE, PATCH_JOIN, ROCK_AXES, SINE_PERIODS, WRAP
+from planet_sea import SEA_SURFACE
 
 ROOT = "/SCBridge/Materials"
 TEX = ROOT + "/Textures"
@@ -2100,31 +2101,28 @@ def planet_sea_master():
     vertex = g.node(unreal.MaterialExpressionVertexColor)
     depth = g.custom("return dot(float2(R, G), float2(2040.0, 7.96875)) - 1024.0;",
                      f1, R=(vertex, "R"), G=(vertex, "G"))
+    world = (g.node(unreal.MaterialExpressionWorldPosition), "")
+    distance = g.op(unreal.MaterialExpressionDistance, world, (g.node(unreal.MaterialExpressionCameraPositionWS), ""))
+    uv = lambda index: (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=index), "")
+    surface = g.custom(SEA_SURFACE, unreal.CustomMaterialOutputType.CMOT_FLOAT4,
+                       XY=uv(0), ZCell=uv(1), CellXY=uv(2), Depth=depth, Metres=g.mul(distance, g.const(.01)),
+                       Time=(g.node(unreal.MaterialExpressionTime), ""),
+                       TangentX=g.transform(g.const3((1, 0, 0)), "TANGENT", "WORLD"),
+                       TangentY=g.transform(g.const3((0, 1, 0)), "TANGENT", "WORLD"))
     colour = g.custom("""
         float clear = saturate(1 - Depth / 210.0);
         float3 rgb = lerp(Deep, Shallow, clear * clear);
-        rgb = lerp(Sand, rgb, smoothstep(0, 1.5, Depth)) / 255.0;
+        float near = 1 - smoothstep(450, 2000, Distance * .01);
+        float3 wetSand = Sand * lerp(1, float3(.59, .66, .72), near);
+        rgb = lerp(wetSand, rgb, smoothstep(0, 1.5, Depth));
+        rgb = lerp(rgb, float3(176, 187, 180), Foam) / 255.0;
         return lerp(rgb / 12.92, pow((rgb + 0.055) / 1.055, 2.4), step(0.04045, rgb));
-        """, f3, Depth=depth, Deep=g.const3(PALETTE["sea_deep"]),
+        """, f3, Depth=depth, Distance=distance, Foam=part(g, surface, "a"), Deep=g.const3(PALETTE["sea_deep"]),
         Shallow=g.const3(PALETTE["sea_shallow"]), Sand=g.const3(PALETTE["sand"]))
 
-    phase_xy = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=0), "")
-    phase_z = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=1), "")
-    gradient = g.custom("""
-        float3 p = float3(XY, Z.x);
-        const float3 a = float3(11, 6, 8), b = float3(-28, 41, 12), c = float3(82, 31, -95);
-        float3 q = float3(dot(a, p), dot(b, p), dot(c, p));
-        float2 swell = float2(dot(p, float3(3, -2, 4)), dot(p, float3(5, 1, -3)));
-        q += 0.55 * sin(6.2831853 * (float3(swell, swell.x + swell.y) + Time * 0.11));
-        float3 footprint = max(abs(ddx(q)), abs(ddy(q)));
-        float3 fade = 1 - smoothstep(0.08, 0.45, footprint);
-        float3 wave = fade * cos(6.2831853 * (q + Time * float3(0.23, -0.47, 0.91)));
-        return smoothstep(0.1, 3.0, Depth) * (a * (0.0040 * wave.x) + b * (0.0013 * wave.y) + c * (0.00045 * wave.z));
-        """, f3, XY=phase_xy, Z=phase_z, Depth=depth, Time=(g.node(unreal.MaterialExpressionTime), ""))
-    normal = g.custom("return normalize(float3(Slope.xy, 1));", f3, Slope=g.transform(gradient, "WORLD", "TANGENT"))
-    rough = g.custom("return lerp(0.75, 0.24, smoothstep(0.05, 3.0, Depth));", f1, Depth=depth)
+    normal = g.custom("return normalize(float3(Slope.xy, 1));", f3, Slope=surface)
     f0 = g.const3((0.02, 0.02, 0.02))
-    g.slab(g.conserve(colour, f0), f0, None, rough, normal)
+    g.slab(g.conserve(colour, f0), f0, None, part(g, surface, "b"), normal)
     return g.save()
 
 

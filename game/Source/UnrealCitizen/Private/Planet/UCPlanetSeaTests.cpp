@@ -81,4 +81,64 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
             return false;
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetSeaPhaseTest, "UnrealCitizen.Planet.SeaPhase",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FUCPlanetSeaPhaseTest::RunTest(const FString&)
+{
+    constexpr int32 Quads = UC_PLANET_TILE_SIDE - 3;
+    constexpr double RadiusM = 1000000.0;
+    constexpr double CellCm = 25600.0;
+    TArray<UcPlanetPost> Posts;
+    Posts.SetNumZeroed(UC_PLANET_TILE_POSTS);
+
+    for (const FSCPlanetNode Node : {FSCPlanetNode{0, 10, 527, 643}, FSCPlanetNode{0, 10, 1023, 643}})
+    {
+        const FSCPlanetNode Neighbour = SCPlanetLattice::StepNode(Node, 1, 0);
+        const FVector Up = SCPlanetLattice::PostDirection(Node.Face, Node.Level + 6, (Node.I + 1) * Quads, Node.J * Quads + Quads / 2);
+        const FVector SharedPoint = Up * (RadiusM * 100.0 - 2.0);
+        for (const FSCPlanetNode TileNode : {Node, Neighbour, Neighbour.Parent()})
+        {
+            UcPlanetTile Tile = UCSim::Record<UcPlanetTile>();
+            Tile.face = TileNode.Face;
+            Tile.level = TileNode.Level;
+            Tile.i = TileNode.I;
+            Tile.j = TileNode.J;
+            const FVector Radial = SCPlanetLattice::NodeCenterDirection(TileNode);
+            const FTransform Placement(FRotationMatrix::MakeFromZ(Radial).ToQuat(), Radial * RadiusM * 100.0);
+            FSCDerivedMesh Mesh;
+            UCPlanetSea::Append(Tile, Posts, RadiusM, 0, Placement, Mesh);
+            const FStaticMeshConstAttributes Attributes(Mesh.Description);
+            const auto Positions = Attributes.GetVertexPositions();
+            const auto UVs = Attributes.GetVertexInstanceUVs();
+
+            bool bFound = false;
+            bool bSkirtOverlaps = false;
+            for (const FVertexInstanceID Corner : Mesh.Description.VertexInstances().GetElementIDs())
+            {
+                const FVector Position = Placement.TransformPosition(FVector(Positions[Mesh.Description.GetVertexInstanceVertex(Corner)]));
+                const FVector2f LocalXY = UVs.Get(Corner, 0);
+                const FVector2f LocalZCellZ = UVs.Get(Corner, 1);
+                const FVector2f CellXY = UVs.Get(Corner, 2);
+                const FVector Local(LocalXY.X, LocalXY.Y, LocalZCellZ.X);
+                const FVector Cell(CellXY.X, CellXY.Y, LocalZCellZ.Y);
+                const FVector WavePoint = (Cell + Local) * CellCm;
+                if (Position.Equals(SharedPoint, 0.1))
+                {
+                    TestTrue(TEXT("split wave coordinates reconstruct the same point across tiles, levels and faces"),
+                             WavePoint.Equals(SharedPoint, 0.1));
+                    bFound = true;
+                }
+                else if (WavePoint.Equals(SharedPoint, 0.1))
+                {
+                    const FVector Outward = FVector::VectorPlaneProject(SharedPoint - Placement.GetLocation(), Up).GetSafeNormal();
+                    bSkirtOverlaps = FVector::DotProduct(Position - SharedPoint, Outward) > 1.0;
+                }
+            }
+            TestTrue(TEXT("the neighbour has the shared sea post"), bFound);
+            TestTrue(TEXT("the skirt overlaps the neighbour and keeps the surface wave phase"), bSkirtOverlaps);
+        }
+    }
+    return !HasAnyErrors();
+}
 #endif

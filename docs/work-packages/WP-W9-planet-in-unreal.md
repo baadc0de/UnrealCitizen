@@ -182,7 +182,7 @@ Run the `view` example with `--paint` for the hills, orbit and four comparison p
 
 ### 5.6 Sea
 
-One level per body. A tile whose lowest post is under the sea gets a second section on the sea sphere. A tile wholly under it by more than a metre draws the sea alone. The opaque deferred material reads signed depth from vertex colour. Small waves fade into level sand at the shore, and radial skirts cover the gaps between levels. The orbit maps include water colour by depth and radial normals. Budget 0.4 and 0.6 ms (§10).
+One level per body. A tile whose lowest post is under the sea gets a second section on the sea sphere. A tile wholly under it by more than a metre draws the sea alone. The opaque deferred material reads signed depth from vertex colour. Swell, wind waves and ripples follow deep-water dispersion. Body-space noise breaks up their crests across tiles, levels and faces. Waves smaller than two pixels contribute slope variance to roughness, and shallow water calms the waves and lays broken foam over wet sand. Sea skirts overlap neighbouring tiles and keep the wave phase of the surface above. The orbit maps include water colour by depth and radial normals. Budget 0.4 and 0.6 ms (§10).
 
 ### 5.7 Sky and sun (docs/07 sections 5, 8, 10)
 

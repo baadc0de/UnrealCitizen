@@ -13,16 +13,17 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
 {
     constexpr int32 Quads = UC_PLANET_TILE_SIDE - 3;
     constexpr int32 Side = Quads + 1;
-    constexpr double WavePeriodCm = 25600.0;
+    constexpr double WaveCellCm = 25600.0;
     // Keep an exactly level beach out of the depth tie. The mesh remains inside the requested sea sphere.
     constexpr double ShoreBiasCm = 2.0;
     const double SeaRadiusCm = RadiusM * 100.0 + SeaMm * 0.1 - ShoreBiasCm;
     const double EdgeStepCm = SCPlanetLattice::NominalEdgeM(RadiusM, Tile.level) * 100.0 / Quads;
-    // Radial skirts cover the chord gap against twice-coarser neighbours.
+    // Drop below the coarser chord, then overlap the neighbour to cover raster precision gaps.
     const double SkirtCm = EdgeStepCm * EdgeStepCm / SeaRadiusCm + ShoreBiasCm;
+    const double OverlapCm = FMath::Max(2.0, EdgeStepCm * 0.04);
     const FVector Centre = Placement.GetLocation();
-    const FVector Wrapped(FMath::Fmod(Centre.X, WavePeriodCm), FMath::Fmod(Centre.Y, WavePeriodCm),
-                          FMath::Fmod(Centre.Z, WavePeriodCm));
+    const FVector WaveCell(FMath::FloorToDouble(Centre.X / WaveCellCm), FMath::FloorToDouble(Centre.Y / WaveCellCm),
+                           FMath::FloorToDouble(Centre.Z / WaveCellCm));
 
     Out.bHasGeometry = true;
     FMeshDescription& Mesh = Out.Description;
@@ -52,7 +53,13 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
 
     const auto Vertex = [&](int32 X, int32 Y, double DropCm) {
         const FVector Up = SCPlanetLattice::PostDirection(Tile.face, PostLevel, Tile.i * Quads + X, Tile.j * Quads + Y);
-        const FVector World = Up * (SeaRadiusCm - DropCm);
+        const FVector Surface = Up * SeaRadiusCm;
+        FVector World = Surface;
+        if (DropCm > 0)
+        {
+            const FVector Outward = FVector::VectorPlaneProject(Surface - Centre, Up).GetSafeNormal();
+            World += Outward * OverlapCm - Up * DropCm;
+        }
         const FVector3f Normal(Placement.InverseTransformVectorNoScale(Up));
         const FVector3f Tangent = FVector3f::VectorPlaneProject(FVector3f::XAxisVector, Normal).GetSafeNormal();
         const FVertexID Id = Mesh.CreateVertex();
@@ -61,10 +68,11 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
         Normals[Corner] = Normal;
         Tangents[Corner] = Tangent;
         Signs[Corner] = 1.f;
-        const FVector Phase = (World - Centre + Wrapped) / WavePeriodCm;
+        // Keep the fractional position precise for ripples and the cell address for continuous packet noise.
+        const FVector Phase = (Surface - WaveCell * WaveCellCm) / WaveCellCm;
         UVs.Set(Corner, 0, FVector2f(float(Phase.X), float(Phase.Y)));
-        UVs.Set(Corner, 1, FVector2f(float(Phase.Z), 0.f));
-        UVs.Set(Corner, 2, FVector2f::ZeroVector);
+        UVs.Set(Corner, 1, FVector2f(float(Phase.Z), float(WaveCell.Z)));
+        UVs.Set(Corner, 2, FVector2f(float(WaveCell.X), float(WaveCell.Y)));
         // RG stores signed depth in steps of 1/32 m. Decode before clamping so the depth crosses zero at the shore.
         const int32 HeightMm = Posts[(Y + 1) * UC_PLANET_TILE_SIDE + X + 1].height_mm;
         const int32 Depth = FMath::RoundToInt32(FMath::Clamp((double(SeaMm) - HeightMm) * 0.032, -32768., 32767.)) + 32768;
