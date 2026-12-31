@@ -729,10 +729,7 @@ bool FSCPlanetFactoryInstallBudgetRefusalTest::RunTest(const FString&)
             Builder.AdvanceFrame(0.016);
             Factory.Step(EquatorCam(LonRad), FVector::ZeroVector, Builder.NowS, 0.016);
             const FSCPlanetFactoryStats Cur = Factory.Stats();
-            if (K == 1 && Cur.TilesInstalledNanite == InitialNaniteInstalled && Cur.PlainPendingInstall > 0)
-            {
-                bSawCompetingCheapWork = true;
-            }
+            bSawCompetingCheapWork |= Cur.PlainPendingInstall > 0;
             if (Cur.TilesInstalledNanite > InitialNaniteInstalled)
             {
                 WaitFrames = K;
@@ -740,11 +737,63 @@ bool FSCPlanetFactoryInstallBudgetRefusalTest::RunTest(const FString&)
                 break;
             }
         }
-        TestTrue(TEXT("cheap work genuinely competed on frame 1 while 3 ms Nanite waited"), bSawCompetingCheapWork);
+        TestTrue(TEXT("cheap installs were left waiting while the 3 ms Nanite install had its turn"), bSawCompetingCheapWork);
         TestTrue(TEXT("3 ms Nanite install was not starved by steady cheap work"), bInstalledExpensiveNanite);
         TestTrue(FString::Printf(TEXT("3 ms Nanite install completed in %d frames (<= %d)"),
                                  WaitFrames, MaxAllowedWaitFrames),
                  bInstalledExpensiveNanite && WaitFrames <= MaxAllowedWaitFrames);
+        Factory.Shutdown();
+    }
+
+    // Part A5 (swaps among themselves): a family that costs more than a frame's budget to retire is not passed over for ever
+    // by cheaper swaps in steady flight, and a retirement dearer than the budget shares its frame with nothing else, whether
+    // the renderer took the entering tile late or at once.
+    {
+        FStandInPlanetBuilder Builder;
+        Builder.bSupportsNanite = false;
+        Builder.PlainBuildDurationS = 0.005;
+        Builder.PlainInstallMs = 0.1;
+        Builder.RegisterComponentMs = 0.05;
+        Builder.DestroyComponentMs = 0.6; // one parent 0.6 ms, a family of four 2.4 ms > 2 ms
+        Builder.ReleaseMeshMs = 0.05;
+        Builder.ProxyDelayFrames = 1;
+
+        FSCPlanetFactoryConfig Cfg;
+        Cfg.PlainWorkers = 16;
+        Cfg.ColdStartPlainWorkers = 16;
+        Cfg.InstallBudgetMs = 2.0;
+
+        const FSCPlanetBody Body = SmallFactoryBody(/*LeafLevel*/ 6, 40000.0);
+        FSCPlanetFactory Factory(Body, Builder, Cfg);
+        int32 MixedFrames = 0, LoneFrames = 0;
+        FVector Last(Body.RadiusM + 1000.0, 0.0, 0.0);
+        auto Fly = [&](double LonRad, double HeightM) {
+            const double R = Body.RadiusM + HeightM;
+            const FVector Cam(R * std::cos(LonRad), R * std::sin(LonRad), 0.0);
+            Builder.AdvanceFrame(0.016);
+            Builder.ResetCallCounters();
+            Factory.Step(Cam, (Cam - Last) / 0.016, Builder.NowS, 0.016);
+            Last = Cam;
+            const double SpentMs = Builder.InstallCalls * Builder.PlainInstallMs + Builder.RegisterCalls * Builder.RegisterComponentMs +
+                Builder.DestroyCalls * Builder.DestroyComponentMs + Builder.ReleaseCalls * Builder.ReleaseMeshMs;
+            if (SpentMs > Cfg.InstallBudgetMs + 1e-6)
+            {
+                ++(Builder.InstallCalls + Builder.RegisterCalls + Builder.ReleaseCalls > 0 ? MixedFrames : LoneFrames);
+            }
+        };
+        for (int32 K = 0; K < 1500 && !Factory.IsSettled(); ++K) Fly(0.0, 1000.0);
+        TestTrue(TEXT("settled before the flight"), Factory.IsSettled());
+        MixedFrames = LoneFrames = 0; // the first retirement of all has no cost to go by yet
+
+        double LonRad = 0.0;
+        for (int32 K = 0; K < 300; ++K) Fly(LonRad += 120.0 / (Body.RadiusM + 1000.0), 1000.0);
+        TestTrue(TEXT("the flight retired families dearer than the budget"), LoneFrames > 0);
+        TestTrue(FString::Printf(TEXT("no family stood double for long (%d frames)"), Factory.Stats().MaxDoubleDrawFrames),
+                 Factory.Stats().MaxDoubleDrawFrames <= 30); // 17; 283 with the newest swap first
+
+        Builder.ProxyDelayFrames = 0; // the last refinement had late proxies, now the coarse tiles stand at once
+        for (int32 K = 0; K < 200; ++K) Fly(LonRad, 1000.0 + 200.0 * K);
+        TestEqual(TEXT("frames over the budget with more than one retirement in them"), MixedFrames, 0);
         Factory.Shutdown();
     }
 

@@ -701,7 +701,8 @@ void FSCPlanetFactory::ProcessNaniteInstalls(double NowWallS, FFrameGtBudget& Bu
 void FSCPlanetFactory::AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, double NowWallS, FFrameGtBudget& Budget,
                                           bool& bOutHadOverlap, bool& bOutDidWork, bool& bOutDeferred)
 {
-    for (int32 Idx = ActiveSwaps.Num() - 1; Idx >= 0; --Idx)
+    // Oldest first: the first piece of a frame, which may be dearer than the budget, goes to the swap that stood longest.
+    for (int32 Idx = 0; Idx < ActiveSwaps.Num(); ++Idx)
     {
         FActiveSwap& Swap = ActiveSwaps[Idx];
 
@@ -741,7 +742,7 @@ void FSCPlanetFactory::AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, doub
                 }
             }
             Budget.FinishPiece();
-            ActiveSwaps.RemoveAtSwap(Idx, EAllowShrinking::No);
+            ActiveSwaps.RemoveAt(Idx--, EAllowShrinking::No);
             bOutDidWork = true;
             continue;
         }
@@ -758,7 +759,7 @@ void FSCPlanetFactory::AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, doub
                     CatchingUpRoots.Add(RootOf(RootNode).Key());
                 }
                 RecordFirstDrawn(RootNode, NowWallS);
-                ActiveSwaps.RemoveAtSwap(Idx, EAllowShrinking::No);
+                ActiveSwaps.RemoveAt(Idx--, EAllowShrinking::No);
                 bOutDidWork = true;
             }
             // RootEntry has no retiring parent, so it is not double-drawing.
@@ -792,7 +793,7 @@ void FSCPlanetFactory::AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, doub
                     Entry->MeshHandle = Swap.UpgradeNewMesh;
                     Entry->Form = ESCPlanetTileForm::Nanite;
                 }
-                ActiveSwaps.RemoveAtSwap(Idx, EAllowShrinking::No);
+                ActiveSwaps.RemoveAt(Idx--, EAllowShrinking::No);
                 bOutDidWork = true;
             }
             else
@@ -841,7 +842,7 @@ void FSCPlanetFactory::AdvanceActiveSwaps(const TSet<uint64>& VisibleRoots, doub
                 AddToDrawn(E);
                 RecordFirstDrawn(E, NowWallS);
             }
-            ActiveSwaps.RemoveAtSwap(Idx, EAllowShrinking::No);
+            ActiveSwaps.RemoveAt(Idx--, EAllowShrinking::No);
             bOutDidWork = true;
         }
         else
@@ -958,9 +959,7 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
             ConsumedRemoved.Add(P);
             for (int32 Q = 0; Q < 4; ++Q) ConsumedAdded.Add(Children[Q]);
 
-            const double ExpectedRefineMs =
-                4.0 * EstRegisterMs.Expected() + (bLastSwapHadImmediateProxy ? EstDestroyMs.Expected() : 0.0);
-            if (!Budget.CanAfford(ExpectedRefineMs))
+            if (!Budget.CanAfford(4.0 * EstRegisterMs.Expected()))
             {
                 bOutDeferred = true;
                 continue;
@@ -984,11 +983,14 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
                     bAllProxiesNow = false;
                 }
             }
-            bLastSwapHadImmediateProxy = bAllProxiesNow;
+            Budget.FinishPiece();
+            bOutDidWork = true;
 
-            if (bAllProxiesNow)
+            // Retiring the parent is a piece of its own: with proxies and budget it goes now (0 overlap frames),
+            // else the family stands together until AdvanceActiveSwaps can afford it.
+            const bool bRetireNow = bAllProxiesNow && Budget.CanAfford(EstDestroyMs.Expected());
+            if (bRetireNow)
             {
-                // All 4 children already have proxies on this frame: retire parent immediately (0 overlap frames).
                 if (FBuiltTile* ParentEntry = Built.Find(P))
                 {
                     DestroyComponentTracked(ParentEntry->ComponentHandle, &Budget);
@@ -999,6 +1001,7 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
                     AddToDrawn(Children[Q]);
                     RecordFirstDrawn(Children[Q], NowWallS);
                 }
+                Budget.FinishPiece();
                 bCommittedAny = true;
             }
             else
@@ -1012,9 +1015,8 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
                 MaxDoubleDrawFrames = FMath::Max(MaxDoubleDrawFrames, Pending.OverlapFrames);
                 ActiveSwaps.Add(MoveTemp(Pending));
                 bOutHadOverlap = true;
+                bOutDeferred |= bAllProxiesNow;
             }
-            Budget.FinishPiece();
-            bOutDidWork = true;
         }
 
         // B. Coarsen swaps: tile W in AddedSet replacing its removed descendants in RemovedSet (one atomic piece).
@@ -1036,10 +1038,7 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
             ConsumedAdded.Add(W);
             for (const FSCPlanetNode& D : Descendants) ConsumedRemoved.Add(D);
 
-            const double ExpectedCoarsenMs =
-                EstRegisterMs.Expected() +
-                (bLastSwapHadImmediateProxy ? double(Descendants.Num()) * EstDestroyMs.Expected() : 0.0);
-            if (!Budget.CanAfford(ExpectedCoarsenMs))
+            if (!Budget.CanAfford(EstRegisterMs.Expected()))
             {
                 bOutDeferred = true;
                 continue;
@@ -1051,7 +1050,11 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
             {
                 WEntry->ComponentHandle = RegisterComponentTracked(W, WEntry->MeshHandle, WEntry->Form, Budget);
             }
-            if (Builder.HasSceneProxy(WEntry->ComponentHandle))
+            Budget.FinishPiece();
+            bOutDidWork = true;
+
+            const bool bProxyNow = Builder.HasSceneProxy(WEntry->ComponentHandle);
+            if (bProxyNow && Budget.CanAfford(double(Descendants.Num()) * EstDestroyMs.Expected()))
             {
                 for (const FSCPlanetNode& D : Descendants)
                 {
@@ -1060,6 +1063,7 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
                 }
                 AddToDrawn(W);
                 RecordFirstDrawn(W, NowWallS);
+                Budget.FinishPiece();
                 bCommittedAny = true;
             }
             else
@@ -1073,9 +1077,8 @@ void FSCPlanetFactory::LaunchNewSwaps(const TSet<uint64>& VisibleRoots, double N
                 MaxDoubleDrawFrames = FMath::Max(MaxDoubleDrawFrames, Pending.OverlapFrames);
                 ActiveSwaps.Add(MoveTemp(Pending));
                 bOutHadOverlap = true;
+                bOutDeferred |= bProxyNow;
             }
-            Budget.FinishPiece();
-            bOutDidWork = true;
         }
 
         // C. Newly visible roots (count as drawn ONLY once their scene proxy stands!) and under-horizon drops.
@@ -1705,19 +1708,13 @@ void FSCPlanetFactory::Step(const FVector& CameraPositionM, const FVector& Camer
         for (const FSCPlanetNode& W : LastSelection.Wanted) VisibleRoots.Add(RootOf(W).Key());
     }
 
-    // Update per-queue frame wait counters.
+    // A queue with work left over waits until it goes first in a frame; smaller work that it did meanwhile does not count,
+    // or its dearest piece would never have its turn.
     for (int32 QI = 0; QI < NumQueues; ++QI)
     {
-        if (bDidWork[QI] || !bQueueDeferred[QI])
-        {
-            QueueWaitFrames[QI] = 0;
-        }
-        else
-        {
-            ++QueueWaitFrames[QI];
-            bDeferredByBudget = true;
-        }
-        if (bQueueDeferred[QI]) bDeferredByBudget = true;
+        const bool bWentFirst = QI == static_cast<int32>(Order[0]);
+        QueueWaitFrames[QI] = bQueueDeferred[QI] && !bWentFirst ? QueueWaitFrames[QI] + 1 : 0;
+        bDeferredByBudget |= bQueueDeferred[QI];
     }
     bSwapChanged = bDidWork[static_cast<int32>(EGtQueue::Swaps)] || bDidWork[static_cast<int32>(EGtQueue::Releases)];
 

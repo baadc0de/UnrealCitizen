@@ -430,7 +430,6 @@ private:
     bool bNeedSelection = true;
     bool bWorkDirty = true;
     bool bSawPipelinesWarm = false;
-    bool bLastSwapHadImmediateProxy = true;
     bool bCoveredOnce = false;
     bool bShutdown = false;
 
