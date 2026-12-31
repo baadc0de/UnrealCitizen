@@ -1,9 +1,12 @@
 #include "UCValleyLoad.h"
 #include "SCFoliageWind.h"
+#include "SCPlantWind.h"
 
+#include "Animation/TransformProviderData.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/InstancedSkinnedMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
@@ -43,7 +46,10 @@ constexpr double WalkCmS = 500, FlightCmS = 30000;
 constexpr double SunDegreesPerSecond = 0.25;
 constexpr double SunStepDegrees = 0.1;
 constexpr int32 BasePlants = 300000, MillionPlants = 1000000;
-const TMap<FString, double> LegSeconds{{TEXT("forest"), 20}, {TEXT("edge"), 20}, {TEXT("walk"), 30}, {TEXT("flight"), 43}, {TEXT("far"), 20}};
+const TMap<FString, double> LegSeconds{{TEXT("forest"), 20}, {TEXT("edge"), 20}, {TEXT("walk"), 30}, {TEXT("flight"), 43},
+    {TEXT("far"), 20}, {TEXT("repose"), 20}};
+constexpr double ReposeInterval = 5, ReposeDegrees = 2;
+const FVector ReposePivot(0, 0, -100000000); // centre of a 1,000 km body under the valley
 
 const TCHAR* Foliage = TEXT("r.Nanite.Foliage");
 const TCHAR* MaterialMode = TEXT("r.MegaLights.HardwareRayTracing.EvaluateMaterialMode");
@@ -65,9 +71,8 @@ public:
     }
 };
 
-void CopyDrawing(UStaticMeshComponent& To, const UStaticMeshComponent& From)
+void CopyAppearance(UMeshComponent& To, const UMeshComponent& From)
 {
-    To.SetStaticMesh(From.GetStaticMesh());
     for (int32 I = 0; I < From.OverrideMaterials.Num(); ++I)
         if (From.OverrideMaterials[I]) To.SetMaterial(I, From.OverrideMaterials[I]);
     To.CastShadow = From.CastShadow;
@@ -75,6 +80,21 @@ void CopyDrawing(UStaticMeshComponent& To, const UStaticMeshComponent& From)
     To.bAffectDynamicIndirectLighting = From.bAffectDynamicIndirectLighting;
     To.SetVisibility(From.GetVisibleFlag());
     To.SetCollisionProfileName(TEXT("NoCollision"));
+}
+
+void CopyDrawing(UStaticMeshComponent& To, const UStaticMeshComponent& From)
+{
+    To.SetStaticMesh(From.GetStaticMesh());
+    CopyAppearance(To, From);
+}
+
+template <typename T>
+void SetPlantDrawing(T& Component, int32 Distance, bool bRayTracing, int32 EndCull)
+{
+    Component.SetEvaluateWorldPositionOffset(Distance > 0);
+    Component.SetWorldPositionOffsetDisableDistance(Distance);
+    Component.SetVisibleInRayTracing(bRayTracing);
+    Component.SetCullDistances(0, EndCull);
 }
 
 template <typename T>
@@ -191,6 +211,8 @@ bool AUCValleyLoad::Load(const FString& Dir, int32 PlantsWanted, bool bMillion, 
     StartWarnings();
     Source->SetActorHiddenInGame(true);
     Source->SetActorEnableCollision(false);
+    const FLinearColor Wind = SCPlantWind::Read(*GetWorld());
+    const FVector WindDirection = FVector(Wind.R, Wind.G, 0.).GetSafeNormal();
     for (int32 K = 0; K < Copies; ++K)
     {
         const int32 X = K % Across, Y = K / Across;
@@ -210,6 +232,34 @@ bool AUCValleyLoad::Load(const FString& Dir, int32 PlantsWanted, bool bMillion, 
             const auto& Part = Pair.Value;
             const auto& Instances = bFullCopy ? Part.Full : Part.BlockersAndRocks;
             if (Instances.Transforms.IsEmpty()) continue;
+            if (const auto* From = Part.Skinned)
+            {
+                auto& To = NewPart<UInstancedSkinnedMeshComponent>(*this, Copy);
+                To.SetSkinnedAssetAndUpdate(From->GetSkinnedAsset());
+                To.SetTransformProvider(From->GetTransformProvider());
+                To.SetAnimationMinScreenSize(SCPlantWind::AnimationMinScreenSize);
+                To.ComponentTags = From->ComponentTags;
+                CopyAppearance(To, *From);
+                To.SetNumCustomDataFloats(4);
+                for (int32 I = 0; I < Instances.Transforms.Num(); ++I)
+                {
+                    const auto Custom = MakeArrayView(Instances.Custom.GetData() + 4 * I, 4);
+                    const FTransform& At = Instances.Transforms[I];
+                    const auto Id = To.AddInstance(At, SCPlantWind::Track(At * Copy * GetActorTransform(), WindDirection, Custom[2]));
+                    if (!To.SetCustomData(Id, Custom))
+                    {
+                        Error = TEXT("The renderer did not accept the copied skinned instance data.");
+                        return false;
+                    }
+                }
+                const int32 Limit = From->EvaluateWorldPositionOffset() ? From->GetWorldPositionOffsetDisableDistance() : 0;
+                Plants.Add({&To, Limit, From->GetTransformProvider()});
+                SetPlantDrawing(To, FMath::Min(WindDistance, Limit), From->bVisibleInRayTracing, 0);
+                To.RegisterComponent();
+                ++Components;
+                if (To.GetVisibleFlag()) Primitives += To.GetInstanceCount();
+                continue;
+            }
             auto& To = NewPart<UInstancedStaticMeshComponent>(*this, Copy);
             CopyDrawing(To, *Part.Source);
             To.SetNumCustomDataFloats(4);
@@ -223,7 +273,8 @@ bool AUCValleyLoad::Load(const FString& Dir, int32 PlantsWanted, bool bMillion, 
             {
                 const bool bVoxel = To.GetStaticMesh() && SCFoliageWind::HasVoxels(*To.GetStaticMesh());
                 const auto* From = Part.Source;
-                const int32 Limit = bVoxel ? (From->ComponentHasTag(TEXT("SCVoxelWind")) ? From->GetWorldPositionOffsetDisableDistance() : 0) : MAX_int32;
+                const int32 Limit = !From->bEvaluateWorldPositionOffset ? 0
+                    : bVoxel ? (From->ComponentHasTag(TEXT("SCVoxelWind")) ? From->GetWorldPositionOffsetDisableDistance() : 0) : MAX_int32;
                 Plants.Add({&To, Limit});
                 To.SetEvaluateWorldPositionOffset(Limit > 0);
                 To.SetWorldPositionOffsetDisableDistance(FMath::Min(WindDistance, Limit));
@@ -285,14 +336,16 @@ bool AUCValleyLoad::ApplyVariant(const FString& Name, FString& Error)
     // Apply the component switches even on the first leg. A copied mesh can have different prepared defaults.
     if (Variant.IsEmpty() || WantedWind != WindDistance || bWantedRayTracing != bPlantsInRayTracing || WantedEnd != PlantEnd)
         for (const auto& Plant : Plants)
-            if (auto* Component = Plant.Component.Get())
+        {
+            const int32 Distance = FMath::Min(WantedWind, Plant.WindLimit);
+            if (auto* Component = Cast<UInstancedStaticMeshComponent>(Plant.Component.Get()))
+                SetPlantDrawing(*Component, Distance, bWantedRayTracing, WantedEnd);
+            else if (auto* Skin = Cast<UInstancedSkinnedMeshComponent>(Plant.Component.Get()))
             {
-                const int32 Distance = FMath::Min(WantedWind, Plant.WindLimit);
-                Component->SetEvaluateWorldPositionOffset(Distance > 0);
-                Component->SetWorldPositionOffsetDisableDistance(Distance);
-                Component->SetVisibleInRayTracing(bWantedRayTracing);
-                Component->SetCullDistances(0, WantedEnd);
+                Skin->SetTransformProvider(WantedWind > 0 ? Plant.Provider.Get() : nullptr);
+                SetPlantDrawing(*Skin, Distance, bWantedRayTracing, WantedEnd);
             }
+        }
     WindDistance = WantedWind;
     bPlantsInRayTracing = bWantedRayTracing;
     PlantEnd = WantedEnd;
@@ -301,16 +354,27 @@ bool AUCValleyLoad::ApplyVariant(const FString& Name, FString& Error)
     return true;
 }
 
-bool AUCValleyLoad::Run(const FString& Name, const FString& Setting, double Seconds, const FString& Out, bool bDiscard, FString& Error)
+double UCValleyLoad::LegDuration(const FString& Leg)
+{
+    return LegSeconds.FindRef(Leg);
+}
+
+bool AUCValleyLoad::Run(const FString& Name, const FString& Setting, double Seconds, const FString& Out, bool bDiscard, bool bPictures, FString& Error)
 {
     static const TSet<FString> Variants{TEXT("base"), TEXT("plants-100k"), TEXT("plants-1m"), TEXT("sun-rest"), TEXT("foliage-off"),
         TEXT("plants-no-rt"), TEXT("masked"), TEXT("wpo-50"), TEXT("wpo-200"), TEXT("no-wind"), TEXT("rt-mode-2"),
         TEXT("rt-radius-600"), TEXT("pool-512"), TEXT("pool-2048"), TEXT("shadows-high"), TEXT("tsr"),
         TEXT("plants-2km"), TEXT("plants-1km"), TEXT("plants-500m"), TEXT("sun-steps")};
-    const double* DefaultSeconds = LegSeconds.Find(Name);
-    if (bRunning || !DefaultSeconds || !Variants.Contains(Setting) || !FMath::IsFinite(Seconds) || Seconds < 0 || Seconds > *DefaultSeconds)
+    const double DefaultSeconds = UCValleyLoad::LegDuration(Name);
+    if (bRunning || DefaultSeconds == 0 || !Variants.Contains(Setting) || !FMath::IsFinite(Seconds) || Seconds < 0 || Seconds > DefaultSeconds)
     {
         Error = TEXT("Use an idle valley, a known leg and variant, and seconds between zero and the leg's full duration.");
+        return false;
+    }
+    const bool bRepose = Name == TEXT("repose");
+    if ((bRepose && Setting != TEXT("plants-1m")) || (bPictures && (!bRepose || bDiscard)))
+    {
+        Error = TEXT("Re-pose needs plants-1m. Pictures need a dedicated re-pose pass.");
         return false;
     }
     if (!Source.IsValid() || !Sun.IsValid() || !GEngine || !GEngine->GameViewport || !GEngine->GameViewport->Viewport || !GDynamicRHI)
@@ -343,10 +407,20 @@ bool AUCValleyLoad::Run(const FString& Name, const FString& Setting, double Seco
     Leg = Name;
     Variant = Setting;
     bWarmup = bDiscard;
-    Duration = Seconds > 0 ? Seconds : *DefaultSeconds;
+    Duration = Seconds > 0 ? Seconds : DefaultSeconds;
     OutDir = Out.IsEmpty() ? FPaths::ProjectSavedDir() / TEXT("ValleyLoad") / Variant / Leg : Out;
     End.Reset();
     Frames = FUCFrameTimes::CsvHeader;
+    ReposeFrames = TEXT("tick,step,offset,wall_ms,game_ms,render_ms,gpu_ms\n");
+    ReposeOrigin = GetActorTransform();
+    ReposeStep = 0;
+    ReposeOffset = INDEX_NONE;
+    bReposePictures = bPictures;
+    if (bReposePictures && !IFileManager::Get().MakeDirectory(*OutDir, true))
+    {
+        Error = TEXT("Cannot create the re-pose picture directory.");
+        return false;
+    }
     WallSamples.Reset();
     VideoMemory = 0;
     bVideoMemoryValid = false;
@@ -523,9 +597,17 @@ void AUCValleyLoad::Tick(float DeltaSeconds)
     }
 
     const double WallMs = FUCFrameTimes::WallInterval(Now, LastWall);
+    const bool bRepose = Leg == TEXT("repose");
     if (WallMs > 0)
     {
-        FUCFrameTimes::Read(WallMs).Append(Frames, WallSamples.Num(), 0, PreviousStreamUs, false, Elapsed);
+        const FUCFrameTimes Times = FUCFrameTimes::Read(WallMs);
+        Times.Append(Frames, WallSamples.Num(), 0, PreviousStreamUs, false, Elapsed);
+        if (bRepose)
+        {
+            ReposeFrames += FString::Printf(TEXT("%d,%d,%d,%.3f,%.3f,%.3f,%.3f\n"), WallSamples.Num(), ReposeStep,
+                ReposeOffset, Times.WallMs, Times.GameMs, Times.RenderMs, Times.GpuMs);
+            if (ReposeOffset >= 0 && ++ReposeOffset > 10) ReposeOffset = INDEX_NONE;
+        }
         WallSamples.Add(WallMs);
     }
     if (Elapsed >= NextWarningSample)
@@ -537,14 +619,28 @@ void AUCValleyLoad::Tick(float DeltaSeconds)
         VideoMemory = FMath::Max(VideoMemory, Memory.UsedLocal);
         NextWarningSample = Elapsed + 0.5;
     }
+    if (bRepose && Elapsed < Duration && ReposeOffset == INDEX_NONE && Elapsed >= (ReposeStep + 1) * ReposeInterval)
+    {
+        ++ReposeStep;
+        ReposeOffset = 0;
+        const FQuat Turn(FVector::YAxisVector, FMath::DegreesToRadians(ReposeStep * ReposeDegrees));
+        SetActorLocationAndRotation(ReposePivot + Turn.RotateVector(ReposeOrigin.GetLocation() - ReposePivot),
+            Turn * ReposeOrigin.GetRotation(), false, nullptr, ETeleportType::TeleportPhysics);
+    }
     if (bMovingSun)
     {
         FRotator Direction = OriginalSun;
         const double Turned = Elapsed * SunDegreesPerSecond;
         Direction.Yaw += Variant == TEXT("sun-steps") ? FMath::FloorToDouble(Turned / SunStepDegrees) * SunStepDegrees : Turned;
-        Sun->SetActorRotation(Direction);
+        const FQuat Light = bRepose ? GetActorQuat() * ReposeOrigin.GetRotation().Inverse() * Direction.Quaternion() : Direction.Quaternion();
+        Sun->SetActorRotation(Light);
     }
     PoseCamera(Elapsed);
+    if (bReposePictures && (WallSamples.Num() == 1 || ReposeOffset >= 0))
+    {
+        const FString Name = ReposeOffset < 0 ? TEXT("baseline.png") : FString::Printf(TEXT("repose-%d-%02d.png"), ReposeStep, ReposeOffset);
+        FScreenshotRequest::RequestScreenshot(FPaths::ConvertRelativePathToFull(OutDir / Name), false, false);
+    }
     PreviousStreamUs = Leg == TEXT("flight") ? Stream(FPlatformTime::Seconds(), Elapsed) : 0;
     if (Elapsed >= Duration) EndWall = Now;
 }
@@ -579,6 +675,12 @@ bool AUCValleyLoad::Finish(const TCHAR* Reason)
     bRunning = false;
     End = Reason;
     if (End == TEXT("done") && DrawnRect() != Resolution) End = TEXT("drawn viewport changed during the leg");
+    const double SunDegrees = Sun.IsValid() ? FRotator::NormalizeAxis(Sun->GetActorRotation().Yaw - OriginalSun.Yaw) : 0.0;
+    if (Leg == TEXT("repose"))
+    {
+        SetActorTransform(ReposeOrigin, false, nullptr, ETeleportType::TeleportPhysics);
+        if (Sun.IsValid()) Sun->SetActorRotation(OriginalSun);
+    }
     if (bWarmup)
     {
         ClearFlight();
@@ -609,13 +711,29 @@ bool AUCValleyLoad::Finish(const TCHAR* Reason)
         if (const auto* CVar = IConsoleManager::Get().FindConsoleVariable(Name)) Settings->SetNumberField(Name, CVar->GetInt());
     Settings->SetNumberField(TEXT("wpo_cm"), WindDistance);
     Settings->SetBoolField(TEXT("plants_ray_traced"), bPlantsInRayTracing);
+    if (Leg == TEXT("repose"))
+    {
+        Settings->SetNumberField(TEXT("reposes"), ReposeStep);
+        Settings->SetBoolField(TEXT("sun_shadows"), Sun.IsValid() && Sun->GetLightComponent()->CastShadows);
+        for (const TCHAR* Name : {TEXT("r.HDR.EnableHDROutput"), TEXT("r.DynamicGlobalIlluminationMethod"), TEXT("r.Lumen.DiffuseIndirect.Allow"), TEXT("r.ShadowQuality")})
+            if (const auto* CVar = IConsoleManager::Get().FindConsoleVariable(Name)) Settings->SetNumberField(Name, CVar->GetInt());
+    }
     // As the components have it, -1 when they differ.
     TOptional<int32> CullEnd;
     for (const auto& Plant : Plants)
-        if (const auto* Component = Plant.Component.Get())
-            CullEnd = !CullEnd || *CullEnd == Component->InstanceEndCullDistance ? Component->InstanceEndCullDistance : -1;
+    {
+        int32 EndCull;
+        if (const auto* Component = Cast<UInstancedStaticMeshComponent>(Plant.Component.Get())) EndCull = Component->InstanceEndCullDistance;
+        else if (const auto* Skin = Cast<UInstancedSkinnedMeshComponent>(Plant.Component.Get()))
+        {
+            int32 StartCull;
+            Skin->GetCullDistances(StartCull, EndCull);
+        }
+        else continue;
+        CullEnd = !CullEnd || *CullEnd == EndCull ? EndCull : -1;
+    }
     Settings->SetNumberField(TEXT("plants_end_cm"), CullEnd.Get(0));
-    Settings->SetNumberField(TEXT("sun_degrees"), Sun.IsValid() ? FRotator::NormalizeAxis(Sun->GetActorRotation().Yaw - OriginalSun.Yaw) : 0.0);
+    Settings->SetNumberField(TEXT("sun_degrees"), SunDegrees);
     O->SetObjectField(TEXT("settings"), Settings);
 
     int32 Late = 0;
@@ -640,6 +758,7 @@ bool AUCValleyLoad::Finish(const TCHAR* Reason)
     O->SetField(TEXT("warnings"), SCRpcJson::Strings(Messages));
     const bool bSaved = IFileManager::Get().MakeDirectory(*OutDir, true) &&
         FFileHelper::SaveStringToFile(Frames, *(OutDir / TEXT("frames.csv"))) &&
+        (Leg != TEXT("repose") || FFileHelper::SaveStringToFile(ReposeFrames, *(OutDir / TEXT("repose.csv")))) &&
         FFileHelper::SaveStringToFile(SCRpcJson::Print(O), *(OutDir / TEXT("result.json")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
     if (!bSaved) End = TEXT("cannot write results");
     ClearFlight();
@@ -721,7 +840,8 @@ public:
                 {
                     if (!Scene) return Reply(ReplyError(TEXT("Load the valley first.")));
                     if (!Scene->Run(SCRpcArgs::Str(Body, TEXT("leg")), SCRpcArgs::Str(Body, TEXT("variant"), TEXT("base")),
-                        SCRpcArgs::Num(Body, TEXT("seconds"), 0), SCRpcArgs::Str(Body, TEXT("out")), SCRpcArgs::Flag(Body, TEXT("warmup"), false), Error))
+                        SCRpcArgs::Num(Body, TEXT("seconds"), 0), SCRpcArgs::Str(Body, TEXT("out")), SCRpcArgs::Flag(Body, TEXT("warmup"), false),
+                        SCRpcArgs::Flag(Body, TEXT("pictures"), false), Error))
                         return Reply(ReplyError(Error));
                 }
                 if (Action == EAction::Stop && Scene)

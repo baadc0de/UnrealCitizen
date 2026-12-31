@@ -15,6 +15,6 @@ public class SCBridgeImport : ModuleRules
             "AudioMixer", "AudioExtensions", "SignalProcessing", "Synthesis", "AssetRegistry" });
         PrivateDependencyModuleNames.Add("Renderer"); // the spot light proxy SCLightTests checks
         if (Target.bBuildEditor)
-            PrivateDependencyModuleNames.AddRange(new[] { "TargetPlatform", "NaniteBuilder", "MeshBuilder", "MeshUtilities" });
+            PrivateDependencyModuleNames.AddRange(new[] { "TargetPlatform", "NaniteBuilder", "MeshBuilder", "MeshUtilities", "SkeletalMeshDescription", "AnimationCore" });
     }
 }

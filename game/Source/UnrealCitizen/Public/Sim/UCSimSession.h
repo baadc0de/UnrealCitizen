@@ -95,6 +95,10 @@ UNREALCITIZEN_API bool HasIncarnations(const UcApi& Table);
 /** UC_CAP_SKY: the library starts a session at a label and has the sun's calls. Without it a session starts at 0 only. */
 UNREALCITIZEN_API bool HasSky();
 UNREALCITIZEN_API bool HasSky(const UcApi& Table);
+/** UC_CAP_PLANET (WP-W9 section 5.2): the library bakes planets on their own threads and answers the planet
+ *  slots from any. Without it there is no planet (one warning line at load). */
+UNREALCITIZEN_API bool HasPlanet();
+UNREALCITIZEN_API bool HasPlanet(const UcApi& Table);
 /** The tick a session of this game starts at (docs/07-sky-and-weather.md section 5): the wall clock's, 60 a second since
  *  1970 (UTC), or -UCStartTick=<n>, so that a picture can be repeated and a test starts at 0. Without a shard this is the
  *  only place where a label comes from. Without UC_CAP_SKY it is 0, unless the switch asks for one (then refused). */

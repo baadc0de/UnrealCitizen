@@ -84,6 +84,24 @@ fn every_entry_point_but_the_bootstrap_refuses_another_mode_before_touching_anyt
             let mut id_required = 77u32;
             let sky = UcSkyBody { star: [1 << 30, 0, 0], ..Default::default() };
             let (mut sun, mut local) = (UcSun { reserved: 77, ..Default::default() }, UcLocalSun { reserved: 77, ..Default::default() });
+            // UC_CAP_PLANET: a dangling handle and sentinel outputs; the mode refusal comes before any is read.
+            let planet_config = UcPlanetConfig::default();
+            let planet = ptr::dangling_mut::<UcPlanet>();
+            let mut out_planet = ptr::dangling_mut::<UcPlanet>();
+            let mut planet_status = UcPlanetStatus { phase: 77, ..Default::default() };
+            let mut body_info = UcPlanetBodyInfo { id: 77, ..Default::default() };
+            let mut tile = UcPlanetTile { skirt_mm: 77, ..Default::default() };
+            let mut post = UcPlanetPost {
+                position_mm: [77.0; 3],
+                height_mm: 77,
+                record: [77; 8],
+                rock_tint: 77,
+                reserved: [77; 7],
+            };
+            let mut bound = [77i32; 2];
+            let mut height = 77i32;
+            let mut map_required = 77u32;
+            let direction = [77.0f64; 3];
             let calls: Vec<(&str, u32)> = vec![
                 ("uc_create", uc_create(&config, &mut out_session)),
                 ("uc_create_with_pack", uc_create_with_pack(&config, pack.as_ptr(), pack.len() as u32, &mut out_session)),
@@ -115,6 +133,15 @@ fn every_entry_point_but_the_bootstrap_refuses_another_mode_before_touching_anyt
                 ("uc_create_at", uc_create_at(&config, ptr::null(), 0, 0, 9, &mut out_session)),
                 ("uc_sun", uc_sun(&sky, 9, &mut sun)),
                 ("uc_local_sun", uc_local_sun(&sky, sky.star.as_ptr(), 9, &mut local)),
+                ("uc_planet_open", uc_planet_open(&planet_config, &mut out_planet)),
+                ("uc_planet_status", uc_planet_status(planet, &mut planet_status)),
+                ("uc_planet_cancel", uc_planet_cancel(planet)),
+                ("uc_planet_close", uc_planet_close(planet)),
+                ("uc_planet_body", uc_planet_body(planet, 0, &mut body_info)),
+                ("uc_planet_tile", uc_planet_tile(planet, 0, 0, 0, 0, 0, &mut tile, &mut post)),
+                ("uc_planet_bound", uc_planet_bound(planet, 0, 0, 0, 0, 0, bound.as_mut_ptr())),
+                ("uc_planet_height", uc_planet_height(planet, 0, direction.as_ptr(), &mut height)),
+                ("uc_planet_map", uc_planet_map(planet, 0, 0, 0, ptr::null_mut(), 0, &mut map_required)),
                 ("uc_stop", uc_stop(s)),
                 ("uc_registrar_destroy", uc_registrar_destroy(token)),
                 ("uc_destroy", uc_destroy(s)),
@@ -128,9 +155,36 @@ fn every_entry_point_but_the_bootstrap_refuses_another_mode_before_touching_anyt
             assert_eq!((receipt.tick, out_token, grant_admission.code, view.tick), (77, 77, 77, 77), "no output written");
             assert_eq!((handle, commands, grants, count, item.index, id_required), (77, 77, 77, 77, 77, 77), "no output written");
             assert_eq!((id_bytes, sun.reserved, local.reserved), ([77; 8], 77, 77), "no output written");
+            assert_eq!(
+                (
+                    out_planet,
+                    planet_status.phase,
+                    body_info.id,
+                    tile.skirt_mm,
+                    post.height_mm,
+                    post.record[0],
+                    post.rock_tint,
+                    bound,
+                    height,
+                    map_required
+                ),
+                (
+                    ptr::dangling_mut::<UcPlanet>(),
+                    77,
+                    77,
+                    77,
+                    77,
+                    77,
+                    77,
+                    [77; 2],
+                    77,
+                    77
+                ),
+                "no planet output written"
+            );
             calls
         };
-        assert_eq!(refused.len(), 30, "every export of ucsim.h but uc_get_api");
+        assert_eq!(refused.len(), 39, "every export of ucsim.h but uc_get_api");
 
         for (what, code) in &refused {
             assert_eq!(*code, UC_BAD_FP_MODE, "{what}");

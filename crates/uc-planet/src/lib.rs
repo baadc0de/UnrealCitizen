@@ -1,6 +1,7 @@
 //! Deterministic ground of a seeded round body.
 #![forbid(unsafe_code)]
 
+pub mod cache;
 pub mod climate;
 pub mod cut;
 mod erode;
@@ -10,14 +11,17 @@ pub mod lattice;
 mod noise;
 mod pieces;
 mod planet;
+pub mod progress;
 pub mod sky;
 
 pub use lattice::{Node, PatchFrame, PostAddr, owner, step};
 pub use pieces::Pieces;
 pub use planet::paint;
 pub use planet::{
-    Body, Chunk, ClimateSample, Planet, Post, SurfaceFields, TILE_SIDE, Tile, witness,
+    Body, Chunk, ClimateSample, CORPUS_SEED, GENERATOR_VERSION, Planet, Post, SurfaceFields,
+    TILE_SIDE, Tile, witness,
 };
+pub use progress::{BakeError, BakeProgress, Progress};
 
 #[cfg(test)]
 mod tests {

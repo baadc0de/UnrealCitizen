@@ -8,6 +8,7 @@ mod corpus;
 /// cbindgen:ignore
 pub mod fpmode;
 mod host;
+mod planet;
 mod records;
 pub mod registrar;
 mod session;
@@ -15,6 +16,16 @@ mod sky;
 pub mod toy;
 pub use corpus::{CORPUS_SEED, Witness, replay_log, replay_log_model, replay_log_on};
 pub use host::create_words;
+pub use planet::UcPlanet;
+/// UC_CAP_PLANET: the nine slots' own entry points (tests and the header name them directly).
+pub use planet::{
+    uc_planet_body, uc_planet_bound, uc_planet_cancel, uc_planet_close, uc_planet_height, uc_planet_map,
+    uc_planet_open, uc_planet_status, uc_planet_tile,
+};
+/// Rust-only cache counters and test hooks for planet integration tests; not part of the C ABI.
+///
+/// cbindgen:ignore
+pub use planet::{PlanetSaveHold, planet_cache_report, planet_hold_save};
 pub use records::*;
 pub use session::UcSession;
 
@@ -164,7 +175,11 @@ v30!(
     UcContentItem = UC_CONTENT_ITEM_SIZE_V3_0,
     UcSkyBody = UC_SKY_BODY_SIZE_V3_0,
     UcSun = UC_SUN_SIZE_V3_0,
-    UcLocalSun = UC_LOCAL_SUN_SIZE_V3_0
+    UcLocalSun = UC_LOCAL_SUN_SIZE_V3_0,
+    UcPlanetConfig = UC_PLANET_CONFIG_SIZE_V3_0,
+    UcPlanetStatus = UC_PLANET_STATUS_SIZE_V3_0,
+    UcPlanetBodyInfo = UC_PLANET_BODY_INFO_SIZE_V3_0,
+    UcPlanetTile = UC_PLANET_TILE_SIZE_V3_0
 );
 impl Sizes for UcStatus {
     const SIZES: &'static [u32] = &[UC_STATUS_SIZE_V3_0, UC_STATUS_SIZE_V3_4];
@@ -402,6 +417,48 @@ pub struct UcApi {
     pub sun: unsafe extern "C" fn(body: *const UcSkyBody, tick: u64, out: *mut UcSun) -> u32,
     pub local_sun:
         unsafe extern "C" fn(body: *const UcSkyBody, up: *const i32, tick: u64, out: *mut UcLocalSun) -> u32,
+    // UC_CAP_PLANET (WP-W9 §5.2): nine slots after local_sun.
+    pub planet_open:
+        unsafe extern "C" fn(config: *const UcPlanetConfig, out: *mut *mut UcPlanet) -> u32,
+    pub planet_status: unsafe extern "C" fn(planet: *mut UcPlanet, out: *mut UcPlanetStatus) -> u32,
+    pub planet_cancel: unsafe extern "C" fn(planet: *mut UcPlanet) -> u32,
+    pub planet_close: unsafe extern "C" fn(planet: *mut UcPlanet) -> u32,
+    pub planet_body:
+        unsafe extern "C" fn(planet: *mut UcPlanet, body: u32, out: *mut UcPlanetBodyInfo) -> u32,
+    pub planet_tile: unsafe extern "C" fn(
+        planet: *mut UcPlanet,
+        body: u32,
+        face: u32,
+        level: u32,
+        i: u32,
+        j: u32,
+        tile: *mut UcPlanetTile,
+        posts: *mut UcPlanetPost,
+    ) -> u32,
+    pub planet_bound: unsafe extern "C" fn(
+        planet: *mut UcPlanet,
+        body: u32,
+        face: u32,
+        level: u32,
+        i: u32,
+        j: u32,
+        out: *mut i32,
+    ) -> u32,
+    pub planet_height: unsafe extern "C" fn(
+        planet: *mut UcPlanet,
+        body: u32,
+        direction: *const f64,
+        out: *mut i32,
+    ) -> u32,
+    pub planet_map: unsafe extern "C" fn(
+        planet: *mut UcPlanet,
+        body: u32,
+        face: u32,
+        level: u32,
+        texels: *mut UcPlanetTexel,
+        capacity: u32,
+        required: *mut u32,
+    ) -> u32,
 }
 
 /// Negotiate UC_ABI_VERSION. Supply space for at least 16 bytes of metadata. Only complete slots are copied.
@@ -452,7 +509,8 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
                 | UC_CAP_WALK
                 | UC_CAP_INCARNATION
                 | UC_CAP_CONTENT
-                | UC_CAP_SKY,
+                | UC_CAP_SKY
+                | UC_CAP_PLANET,
             toy_config: UcConfig::toy(),
             create: uc_create,
             connect: uc_connect,
@@ -484,6 +542,15 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
             create_at: uc_create_at,
             sun: uc_sun,
             local_sun: uc_local_sun,
+            planet_open: planet::uc_planet_open,
+            planet_status: planet::uc_planet_status,
+            planet_cancel: planet::uc_planet_cancel,
+            planet_close: planet::uc_planet_close,
+            planet_body: planet::uc_planet_body,
+            planet_tile: planet::uc_planet_tile,
+            planet_bound: planet::uc_planet_bound,
+            planet_height: planet::uc_planet_height,
+            planet_map: planet::uc_planet_map,
         };
         unsafe {
             ptr::copy_nonoverlapping((&raw const api).cast::<u8>(), out.cast::<u8>(), size);
@@ -1391,7 +1458,32 @@ const _: () = {
     assert!(offset_of!(UcApi, create_at) == 360);
     assert!(offset_of!(UcApi, sun) == 368);
     assert!(offset_of!(UcApi, local_sun) == 376);
-    assert!(size_of::<UcApi>() == 384);
+    // WP-W9 §5.2: nine slots after local_sun (no other package has added a slot since).
+    assert!(offset_of!(UcApi, planet_open) == 384);
+    assert!(offset_of!(UcApi, planet_status) == 392);
+    assert!(offset_of!(UcApi, planet_cancel) == 400);
+    assert!(offset_of!(UcApi, planet_close) == 408);
+    assert!(offset_of!(UcApi, planet_body) == 416);
+    assert!(offset_of!(UcApi, planet_tile) == 424);
+    assert!(offset_of!(UcApi, planet_bound) == 432);
+    assert!(offset_of!(UcApi, planet_height) == 440);
+    assert!(offset_of!(UcApi, planet_map) == 448);
+    assert!(size_of::<UcApi>() == 456);
+    assert!(size_of::<UcPlanetConfig>() == UC_PLANET_CONFIG_SIZE_V3_0 as usize && align_of::<UcPlanetConfig>() == 8);
+    assert!(offset_of!(UcPlanetConfig, bodies) == 16 && offset_of!(UcPlanetConfig, pieces) == 40);
+    assert!(offset_of!(UcPlanetConfig, cache) == 56);
+    assert!(size_of::<UcPlanetBody>() == UC_PLANET_BODY_SIZE_V3_0 as usize && align_of::<UcPlanetBody>() == 8);
+    assert!(size_of::<UcPlanetStatus>() == UC_PLANET_STATUS_SIZE_V3_0 as usize && align_of::<UcPlanetStatus>() == 8);
+    assert!(offset_of!(UcPlanetStatus, pieces_digest) == 32 && offset_of!(UcPlanetStatus, map_digests) == 64);
+    assert!(UC_PLANET_BODIES_MAX == 8 && size_of::<UcPlanetStatus>() == 64 + 32 * 8);
+    assert!(size_of::<UcPlanetBodyInfo>() == UC_PLANET_BODY_INFO_SIZE_V3_0 as usize && align_of::<UcPlanetBodyInfo>() == 8);
+    assert!(size_of::<UcPlanetTile>() == UC_PLANET_TILE_SIZE_V3_0 as usize);
+    assert!(offset_of!(UcPlanetTile, center_mm) == 32 && offset_of!(UcPlanetTile, axes) == 56);
+    assert!(offset_of!(UcPlanetTile, height_range_mm) == 128 && offset_of!(UcPlanetTile, skirt_mm) == 136);
+    assert!(size_of::<UcPlanetPost>() == 32 && align_of::<UcPlanetPost>() == 8);
+    assert!(size_of::<UcPlanetTexel>() == 24 && align_of::<UcPlanetTexel>() == 8);
+    assert!(UC_PLANET_TILE_SIDE == uc_planet::TILE_SIDE as u32);
+    assert!(UC_PLANET_TILE_POSTS == UC_PLANET_TILE_SIDE * UC_PLANET_TILE_SIDE);
     assert!(offset_of!(UcSkyBody, period_ms) == 8 && offset_of!(UcSkyBody, orientation) == 16 && offset_of!(UcSkyBody, star) == 32);
     assert!(offset_of!(UcSun, direction) == 8);
     assert!(offset_of!(UcLocalSun, day) == 8 && offset_of!(UcLocalSun, hour_ms) == 12 && offset_of!(UcLocalSun, sin_height) == 16);

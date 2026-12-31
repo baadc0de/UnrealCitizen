@@ -13,6 +13,7 @@ class APlayerController;
 class FJsonObject;
 class IConsoleVariable;
 class UMaterialInterface;
+class UTransformProviderData;
 
 struct FUCValleyWarningLog : FOutputDevice
 {
@@ -28,6 +29,7 @@ namespace UCValleyLoad
 {
 void RegisterRpc();
 void UnregisterRpc();
+double LegDuration(const FString& Leg);
 }
 
 UCLASS(Transient)
@@ -47,7 +49,7 @@ public:
     AUCValleyLoad();
     static AUCValleyLoad* Find(UWorld* World);
     bool Load(const FString& Dir, int32 Plants, bool bMillionPlants, FString& Error);
-    bool Run(const FString& Leg, const FString& Variant, double Seconds, const FString& Out, bool bWarmup, FString& Error);
+    bool Run(const FString& Leg, const FString& Variant, double Seconds, const FString& Out, bool bWarmup, bool bPictures, FString& Error);
     bool Finish(const TCHAR* Reason);
     bool IsRunning() const { return bRunning; }
     TSharedRef<FJsonObject> Status() const;
@@ -84,12 +86,17 @@ private:
     int32 PlantEnd = 0;
     struct FPlant
     {
-        TWeakObjectPtr<UInstancedStaticMeshComponent> Component;
+        TWeakObjectPtr<UMeshComponent> Component;
         int32 WindLimit = MAX_int32;
+        TWeakObjectPtr<UTransformProviderData> Provider;
     };
     TArray<FPlant> Plants;
 
     FString Leg, Variant, OutDir, End, Frames;
+    FString ReposeFrames;
+    FTransform ReposeOrigin;
+    int32 ReposeStep = 0, ReposeOffset = INDEX_NONE;
+    bool bReposePictures = false;
     double Duration = 0, StartWall = 0, LastWall = 0, EndWall = 0, NextWarningSample = 0;
     double SettleUntil = 0;
     int32 SettleFrames = 0;

@@ -92,14 +92,19 @@ Other published sizes on `main`, each the record's only size (`_V3_0`): `UcAdmis
 `UcShipResource` 24 and `UcContentItem` 120, both 8-byte aligned (WP-F9 PR 1, #193, Merged; size, offsets and alignment asserted in `lib.rs` and `ucsim.h`; `UcShipResource` declares its alignment, `#[repr(C, align(8))]` and `UCSIM_ALIGNED(8)`, since its `u32` fields alone align it to 4).
 `UcSkyBody` 48, `UcSun` 24 and `UcLocalSun` 40 (#229, Merged; sizes and offsets asserted in `lib.rs` and `ucsim.h`).
 Planned: `UcLogEntry` (WP-F9 Part B, size with its PR).
+`UC_CAP_PLANET`'s records (WP-W9 PR F; sizes, offsets and alignment asserted in `lib.rs` and `ucsim.h`): `UcPlanetConfig` 72,
+`UcPlanetBody` 24, `UcPlanetStatus` 320, `UcPlanetBodyInfo` 40 and `UcPlanetTile` 144 (records under the extension rule), and the
+plain array elements `UcPlanetPost` 32 and `UcPlanetTexel` 24, both 8-byte aligned. The planet generator's version, 1, is
+`crates/uc-planet/src/planet.rs` `GENERATOR_VERSION` (the stored maps' key, WP-W9 §5.1).
 
 Return codes (`records.rs`): `UC_OK` 0, `UC_INVALID` 1, `UC_UNSUPPORTED` 2, `UC_BUSY` 3, `UC_TOO_SMALL` 4, `UC_RESYNC` 5,
-`UC_NO_DATA` 6, `UC_STOPPED` 7, `UC_PANIC` 8, `UC_POISONED` 9, `UC_INCOMPATIBLE` 10, `UC_BAD_FP_MODE` 11 (#105). 12 is
+`UC_NO_DATA` 6, `UC_STOPPED` 7, `UC_PANIC` 8, `UC_POISONED` 9, `UC_INCOMPATIBLE` 10, `UC_BAD_FP_MODE` 11 (#105), `UC_PLANET_CANCELLED`
+12 (WP-W9 PR F: the cancelled bake's answer in `UcPlanetStatus.result`; the receipt code `UC_CANCELLED`'s 12 is another space). 13 is
 free.
 
 ## 3. Capability bits (`UcApi.capabilities`)
 
-Defined in `crates/ucsim/src/records.rs` (`UC_CAP_*`), with a compile-time assertion that the twenty-three bits defined on `main` (bits 18 and 23 among them, Reserved) are
+Defined in `crates/ucsim/src/records.rs` (`UC_CAP_*`), with a compile-time assertion that the twenty-four bits defined on `main` (bits 18 and 23 among them, Reserved) are
 powers of two and pairwise disjoint. Library capabilities: `uc_get_api` advertises them; a session negotiates none.
 
 | Bit | Value | Name | Owner | PR | Status |
@@ -129,7 +134,8 @@ powers of two and pairwise disjoint. Library capabilities: `uc_get_api` advertis
 | 22 | 4,194,304 | `UC_CAP_CONTENT` | WP-F9 PR 1 | #193 | Merged |
 | 23 | 8,388,608 | `UC_CAP_LOG` (WP-F9 Part B's; #193 defines it, never advertises it) | WP-F9 Part B | #193 | Reserved |
 | 24 | 16,777,216 | `UC_CAP_SKY` | WP-Y2 | #229 | Merged |
-| 25–63 | — | — | — | — | Free |
+| 25 | 33,554,432 | `UC_CAP_PLANET` (the planet handle, WP-W9 §5.2) | WP-W9 PR F | #252 | Merged |
+| 26–63 | — | — | — | — | Free |
 
 ## 4. Command kinds (`UcCommandHeader.kind`) and refusal tags
 
@@ -243,8 +249,8 @@ Content-query kinds (`UcContentItem.kind`, a separate space; WP-F9 PR 1, #193, M
 ## 8. `UcApi` function slots
 
 Defined in `crates/ucsim/src/lib.rs` (`struct UcApi`, declaration order). The table starts with 16 bytes (`size`,
-`version`, `capabilities`) and `toy_config` (128 bytes); slots are 8 bytes each from offset 144. `sizeof(UcApi)` = 384
-(304 before #193, 360 before #229), `offsetof(UcApi, create)` = 144 and the offsets of slots 20–30 are asserted in the header
+`version`, `capabilities`) and `toy_config` (128 bytes); slots are 8 bytes each from offset 144. `sizeof(UcApi)` = 456
+(384 before WP-W9 PR F, 304 before #193, 360 before #229), `offsetof(UcApi, create)` = 144 and the offsets of slots 20–39 are asserted in the header
 (`crates/ucsim/cbindgen.toml`); the other offsets of slots 2–19 follow from the declaration order and the asserted
 total, and are not asserted one by one.
 
@@ -260,9 +266,10 @@ total, and are not asserted one by one.
 | 19 | 288 | `registrar_seats` | WP-N5b | #84 | Merged |
 | 20 | 296 | `lane_receipt` | WP-F1 | #92 | Merged |
 | 21–27 | 304–352 | `create_strict_with_pack`, `registrar_register`, `registrar_retire`, `admitted_counts`, `content_count`, `content_item`, `content_id` (each offset asserted in `cbindgen.toml`) | WP-F9 PR 1 | #193 | Merged |
-| 28–30 | 360–376 | `create_at`, `sun`, `local_sun` (`UcApi` 384 bytes) | WP-Y2 | #229 | Merged |
-| next two | — | `log_control`, `log_read` | WP-F9 Part B | — | Planned |
-| next | — | a walking-sample read call | WP-F8 PR 3 | — | Planned (named in WP-F9 "Numbering" only) |
+| 28–30 | 360–376 | `create_at`, `sun`, `local_sun` | WP-Y2 | #229 | Merged |
+| 31–39 | 384–448 | `planet_open`, `planet_status`, `planet_cancel`, `planet_close`, `planet_body`, `planet_tile`, `planet_bound`, `planet_height`, `planet_map` (`UC_CAP_PLANET`, WP-W9 §5.2; each offset asserted in `cbindgen.toml`) | WP-W9 PR F | #252 | Merged |
+| next two | — | `log_control`, `log_read` | WP-F9 Part B | — | Planned; renumber past F's nine if it merges second (rule 3) |
+| next | — | a walking-sample read call | WP-F8 PR 3 | — | Planned (named in WP-F9 "Numbering" only); likewise |
 
 ## 9. Registry encoding, checkpoint, rules version, tags and keys
 
@@ -284,8 +291,8 @@ total, and are not asserted one by one.
 | Item | Value | Defined in | Owner, PR | Status |
 |---|---|---|---|---|
 | `FUCPrepared::RecordFormat` | 36 | `game/Source/UnrealCitizen/Public/UCScenario.h` | WP-F10 PR 1, #98; 36: WP-K4 | Merged |
-| `FUCPrepared::StampFormat` | 83 | `UCScenario.h` | the level stamp (its history is the constant's comment); 83: second blend layer and hue shift | Merged |
-| `CACHE_FORMAT_VERSION` | 83 | `crates/scviewer-core/src/cache.rs` | viewer; 83: hue lookup in packages | Merged |
+| `FUCPrepared::StampFormat` | 84 | `UCScenario.h` | the level stamp (its history is the constant's comment); 84: WP-W6 valley wind | Allocated |
+| `CACHE_FORMAT_VERSION` | 84 | `crates/scviewer-core/src/cache.rs` | viewer; 84: WP-W6 valley wind | Allocated |
 | `CATALOGUE_VERSION` | 2 | `crates/scviewer-core/src/catalogue.rs` | viewer | Merged |
 | Contact gate script | `contact-gate-v1` | `crates/uc-conformance/src/gate.rs` | WP-N6b, #85 | Merged |
 
