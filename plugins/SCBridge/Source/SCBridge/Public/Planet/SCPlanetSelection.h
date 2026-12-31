@@ -78,8 +78,8 @@ struct SCBRIDGE_API FSCPlanetSelection
      *  edge-sharing neighbours differ by at most one level (single-point neighbours are not balanced, because skirts act along edges). */
     TArray<FSCPlanetNode> Wanted;
     /** Build requests, ordered coarse first, then along the camera's path: every missing wanted leaf, plus every missing
-     *  inner node of the wanted tree except those with a built descendant and no built ancestor (whose area is already
-     *  drawn by finer tiles). Empty at rest once wanted leaves are built and their ancestors retired. */
+     *  inner node of the wanted tree except those whose whole area is covered by built tiles below them and that have
+     *  no built ancestor. Empty at rest once wanted leaves are built and their ancestors retired. */
     TArray<FSCPlanetNode> Requests;
     /** Number of ISCPlanetBounds::Bound queries made during this call. */
     int32 BoundQuestions = 0;

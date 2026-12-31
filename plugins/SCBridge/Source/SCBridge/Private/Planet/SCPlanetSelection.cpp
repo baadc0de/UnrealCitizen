@@ -22,6 +22,7 @@ struct FWorkNode
     double V1 = 0.0;
     FSCPlanetHeightBound SafeBound;
     bool bHasBuiltAncestor = false;
+    bool bCoveredByBuilt = false;
     int32 Children[4] = {-1, -1, -1, -1};
 };
 
@@ -365,6 +366,39 @@ FSCPlanetSelection Select(const FSCPlanetSelectionInput& Input)
         }
     }
 
+    // Bottom-up coverage: a node is covered iff it is built or all four of its children are covered.
+    // Below an unbuilt wanted leaf, descend into Built only where BuiltAncestors says built descendants exist.
+    if (Input.Built && !Input.Built->IsEmpty())
+    {
+        auto IsCoveredBelow = [&](auto&& Self, const FSCPlanetNode& Node) -> bool {
+            if (Input.Built->Contains(Node)) return true;
+            if (!BuiltAncestors.Contains(Node.Key())) return false;
+            for (int32 Q = 0; Q < 4; ++Q)
+            {
+                if (!Self(Self, Node.Child(Q))) return false;
+            }
+            return true;
+        };
+
+        for (int32 Idx = Arena.Num() - 1; Idx >= 0; --Idx)
+        {
+            FWorkNode& W = Arena[Idx];
+            if (Input.Built->Contains(W.Node))
+            {
+                W.bCoveredByBuilt = true;
+            }
+            else if (W.Children[0] >= 0)
+            {
+                W.bCoveredByBuilt = Arena[W.Children[0]].bCoveredByBuilt && Arena[W.Children[1]].bCoveredByBuilt &&
+                                    Arena[W.Children[2]].bCoveredByBuilt && Arena[W.Children[3]].bCoveredByBuilt;
+            }
+            else if (BuiltAncestors.Contains(W.Node.Key()))
+            {
+                W.bCoveredByBuilt = IsCoveredBelow(IsCoveredBelow, W.Node);
+            }
+        }
+    }
+
     // Collect wanted leaves and build requests (missing leaves + missing inner nodes needed for swaps; coarse first,
     // then along the camera's path).
     const double ForwardBias = SpeedMps > 1e-3 ? 0.5 * FMath::Min(1.0, SpeedMps) : 0.0;
@@ -381,8 +415,8 @@ FSCPlanetSelection Select(const FSCPlanetSelectionInput& Input)
         if (Input.Built && Input.Built->Contains(W.Node)) continue;
         if (!bIsLeaf)
         {
-            // Skip unbuilt inner nodes already covered by finer built tiles with no built ancestor to step down.
-            if (BuiltAncestors.Contains(W.Node.Key()) && !W.bHasBuiltAncestor) continue;
+            // Skip unbuilt inner nodes whose whole area is covered by built tiles below with no built ancestor.
+            if (W.bCoveredByBuilt && !W.bHasBuiltAncestor) continue;
         }
         const double RMid = FMath::Max(0.0, Body.RadiusM + 0.5 * (W.SafeBound.MinM + W.SafeBound.MaxM));
         const FVector CenterM = SCPlanetLattice::NodeCenterDirection(W.Node) * RMid;
