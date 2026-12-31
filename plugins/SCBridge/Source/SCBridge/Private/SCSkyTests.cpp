@@ -38,6 +38,13 @@ struct FTestWorld
     }
     /** Suns, sky lights, airs. */
     FIntVector Skies() const { return {Count<ADirectionalLight>(), Count<ASkyLight>(), Count<ASkyAtmosphere>()}; }
+    int32 Clouds() const
+    {
+        int32 N = 0;
+        for (TActorIterator<AActor> It(World); It; ++It)
+            if (IsValid(*It)) N += It->K2_GetComponentsByClass(UVolumetricCloudComponent::StaticClass()).Num();
+        return N;
+    }
 };
 bool ReachesRooms(const ADirectionalLight& Sun)
 {
@@ -94,7 +101,7 @@ bool FSCSkyInstallTest::RunTest(const FString&)
         TestEqual(TEXT("the level's sun keeps its strength"), Sun->GetLightComponent()->Intensity, 5000.f);
         TestTrue(TEXT("and shines into rooms"), ReachesRooms(*Sun));
         Sky.Apply(FSCSkyState());
-        TestEqual(TEXT("a prepared sky gains no cloud layer"), Level.Count<AVolumetricCloud>(), 0);
+        TestEqual(TEXT("a prepared sky gains no cloud layer"), Level.Clouds(), 0);
         TestFalse(TEXT("it turns"), Sun->GetActorRotation().Equals(Before, 1));
         Sky.Remove();
         TestEqual(TEXT("a level keeps its own"), Level.Skies(), One);
@@ -126,15 +133,15 @@ bool FSCSkyCloudTest::RunTest(const FString&)
     if (!Sky.GetSun()) return false;
     auto* Light = CastChecked<UDirectionalLightComponent>(Sky.GetSun()->GetLightComponent());
     const bool bOldCloudShadows = Light->bCastCloudShadows;
-    auto Count = [&] { return Level.Count<AVolumetricCloud>(); };
+    auto Count = [&] { return Level.Clouds(); };
     TestEqual(TEXT("clear installs no renderable cloud"), Count(), 0);
     State.Clouds.Weather = ESCSkyWeather::Broken;
     State.Clouds.WindKm = FVector2D(1, 2);
     Sky.Apply(State);
     TestEqual(TEXT("cloudy weather installs one layer"), Count(), 1);
     TestTrue(TEXT("clouds shadow the sun"), Light->bCastCloudShadows);
-    if (!Sky.GetCloud()) return false;
-    auto* Cloud = Sky.GetCloud()->FindComponentByClass<UVolumetricCloudComponent>();
+    auto* Cloud = Sky.GetCloud();
+    if (!TestTrue(TEXT("the configured layer is registered"), Cloud && Cloud->IsRegistered())) return false;
     auto* Material = Cloud ? Cast<UMaterialInstanceDynamic>(Cloud->GetMaterial()) : nullptr;
     if (!TestNotNull(TEXT("layer has a weather material"), Material)) return false;
     UTexture* Coverage = Material->K2_GetTextureParameterValue(TEXT("Coverage"));

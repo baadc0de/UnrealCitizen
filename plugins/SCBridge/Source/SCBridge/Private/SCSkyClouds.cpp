@@ -188,7 +188,8 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
 
     UVolumetricCloudComponent* Layer = nullptr;
     UMaterialInstanceDynamic* Material = nullptr;
-    if (!Cloud.IsValid())
+    const bool bNew = !Cloud.IsValid();
+    if (bNew)
     {
         RemoveClouds();
         auto* Master = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_Cloud.M_SC_Cloud"));
@@ -197,13 +198,15 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
         FActorSpawnParameters Params;
         Params.ObjectFlags |= RF_Transient;
         Params.OverrideLevel = World->PersistentLevel;
-        Cloud = World->SpawnActor<AVolumetricCloud>(Params);
+        Cloud = World->SpawnActor<AActor>(Params);
         if (!Cloud.IsValid()) return;
-        Layer = Cloud->FindComponentByClass<UVolumetricCloudComponent>();
+        Layer = NewObject<UVolumetricCloudComponent>(Cloud.Get(), TEXT("CloudLayer"), RF_Transient);
+        Cloud->SetRootComponent(Layer);
+        Cloud->AddInstanceComponent(Layer);
+        Layer->SetMobility(EComponentMobility::Movable);
         Material = UMaterialInstanceDynamic::Create(Master, Layer);
         Material->SetTextureParameterValue(TEXT("DetailNoise"), Noise);
         Material->SetScalarParameterValue(TEXT("TileKm"), WeatherTileKm);
-        Layer->SetMaterial(Material);
         Layer->SetLayerBottomAltitude(LayerBaseKm);
         Layer->SetLayerHeight(LayerHeightKm);
         Layer->SetbUsePerSampleAtmosphericLightTransmittance(true);
@@ -231,7 +234,7 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
     }
     else
     {
-        Layer = Cloud->FindComponentByClass<UVolumetricCloudComponent>();
+        Layer = GetCloud();
         Material = CastChecked<UMaterialInstanceDynamic>(Layer->GetMaterial());
     }
 
@@ -251,7 +254,18 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
     Material->SetVectorParameterValue(TEXT("East"), FLinearColor(X.X, X.Y, X.Z, 0));
     Material->SetVectorParameterValue(TEXT("North"), FLinearColor(Y.X, Y.Y, Y.Z, 0));
     Material->SetVectorParameterValue(TEXT("WindKm"), FLinearColor(Next.WindKm.X, Next.WindKm.Y, Next.bDrift ? 1 : 0, 0));
+    if (bNew)
+    {
+        Layer->SetMaterial(Material);
+        Layer->RegisterComponent();
+    }
     ShownClouds = Next;
+}
+
+UVolumetricCloudComponent* FSCSky::GetCloud() const
+{
+    const AActor* Actor = Cloud.Get();
+    return Actor ? Actor->FindComponentByClass<UVolumetricCloudComponent>() : nullptr;
 }
 
 void FSCSky::RemoveClouds()

@@ -8,7 +8,7 @@ class AActor;
 class ADirectionalLight;
 class ASkyAtmosphere;
 class ASkyLight;
-class AVolumetricCloud;
+class UVolumetricCloudComponent;
 class UWorld;
 
 enum class ESCSkyWeather : uint8 { Clear, Broken, Deck, Storm };
@@ -58,14 +58,14 @@ public:
     ADirectionalLight* GetSun() const { return Sun.Get(); }
     ASkyLight* GetSkyLight() const { return SkyLight.Get(); }
     ASkyAtmosphere* GetAir() const { return Air.Get(); }
-    AVolumetricCloud* GetCloud() const { return Cloud.Get(); }
+    UVolumetricCloudComponent* GetCloud() const;
     /** The direction to the sun that is drawn after Shown when Wanted is asked for: Shown until the two are a step apart. */
     static FVector Step(const FVector& Shown, const FVector& Wanted);
 
 private:
     void ApplyClouds(const FSCSkyState& State);
     void RemoveClouds();
-    TWeakObjectPtr<AVolumetricCloud> Cloud;
+    TWeakObjectPtr<AActor> Cloud;
     FSCSkyCloudState ShownClouds;
     TFunction<void()> RestoreCloudSun;
     TSharedPtr<class FSCCloudSampling> CloudSampling;
