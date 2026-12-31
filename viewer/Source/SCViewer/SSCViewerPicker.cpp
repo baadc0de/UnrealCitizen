@@ -479,6 +479,27 @@ TArray<FSCCatalogEntry> SSCViewerPicker::OwnPlaces(bool bOutdoors)
     return Places;
 }
 
+TSharedRef<SWidget> SSCViewerPicker::MakeWeatherRow(TFunction<void(ESCSkyWeather)> Select)
+{
+    auto Row = SNew(SHorizontalBox);
+    const FText Labels[] = {LOCTEXT("Clear", "Clear"), LOCTEXT("Broken", "Broken cloud"),
+        LOCTEXT("Deck", "Closed deck"), LOCTEXT("Storm", "Storm")};
+    for (uint8 I = 0; I < UE_ARRAY_COUNT(Labels); ++I)
+    {
+        const auto Weather = ESCSkyWeather(I);
+        Row->AddSlot().FillWidth(1).Padding(2, 0)
+        [
+            SNew(SButton).ButtonStyle(&FlatButton()).HAlign(HAlign_Center)
+            .OnClicked_Lambda([Select, Weather] { Select(Weather); return FReply::Handled(); })
+            [Txt(Labels[I], Label(), TAttribute<FSlateColor>::CreateLambda([Weather] {
+                return USCViewerSettings::Get()->OutdoorsWeather.Equals(FSCOutdoors::WeatherId(Weather))
+                    ? FSlateColor(Accent()) : FSlateColor(Ink());
+            }))]
+        ];
+    }
+    return Row;
+}
+
 TSharedRef<SWidget> SSCViewerPicker::MakeSunPanel()
 {
     // One line: a name, a slider and its value. A drag moves the sun, its end saves.
@@ -510,7 +531,24 @@ TSharedRef<SWidget> SSCViewerPicker::MakeSunPanel()
               FSCOutdoors::NoonHeight, 0.f, &USCViewerSettings::SunHeight, Degrees)]
         + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
         [Line(LOCTEXT("SunHeading", "Heading"), LOCTEXT("SunHeadingTip", "Where the sun stands, clockwise from the ship's nose"),
-              0.f, 359.9f, &USCViewerSettings::SunHeading, Degrees)]);
+              0.f, 359.9f, &USCViewerSettings::SunHeading, Degrees)]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
+        [MakeWeatherRow([Weak = Subsystem](ESCSkyWeather Weather) {
+            if (auto* Viewer = Weak.Get()) Viewer->SetWeather(Weather, USCViewerSettings::Get()->bLowCloudQuality, true);
+        })]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+        [
+            SNew(SButton).ButtonStyle(&FlatButton()).OnClicked_Lambda([Weak = Subsystem] {
+                const auto* S = USCViewerSettings::Get();
+                if (auto* Viewer = Weak.Get())
+                    Viewer->SetWeather(FSCOutdoors::ParseWeather(S->OutdoorsWeather).Get(ESCSkyWeather::Clear), !S->bLowCloudQuality, true);
+                return FReply::Handled();
+            })
+            [Txt(TAttribute<FText>::CreateLambda([] {
+                return USCViewerSettings::Get()->bLowCloudQuality
+                    ? LOCTEXT("LowClouds", "Cloud quality: Low") : LOCTEXT("DefaultClouds", "Cloud quality: Default");
+            }), Label(), Ink())]
+        ]);
 }
 
 void SSCViewerPicker::PickEnvironment(const FString& Id, int32 RowSession)

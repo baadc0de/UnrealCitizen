@@ -171,10 +171,14 @@ void FSCSky::Apply(const FSCSkyState& State)
         const FVector Centre = State.Up.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector) * -RadiusCm;
         if (!A->GetActorLocation().Equals(Centre, 0.01)) A->SetActorLocation(Centre);
     }
+    ApplyClouds(State);
+    ApplyRays(State);
 }
 
 void FSCSky::Remove()
 {
+    RemoveRays(true);
+    RemoveClouds();
     const UWorld* World = Installed.Get();
     // A world that is going takes its actors along.
     if (World && !World->bIsTearingDown)

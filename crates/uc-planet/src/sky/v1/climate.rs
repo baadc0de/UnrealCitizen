@@ -1,6 +1,10 @@
 //! Climate from latitude alone, until the body maps carry it: three cells of wind, a wet equator, dry belts, wet middle
 //! latitudes, dry poles. Every reader takes the climate of a place, so a map can stand in for the table.
-use crate::sky::fixed::{ONE, UNIT, Vec3, mul, smooth, sqrt};
+use super::sample::aloft;
+use crate::{
+    climate,
+    sky::fixed::{mul, sqrt},
+};
 
 /// The fixed part of a node's weather.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -13,26 +17,25 @@ pub struct Climate {
     pub ground_m: i16,
 }
 
-/// Rows at |sine of latitude| = 0/16 to 16/16: rain in 1/256 mm a day; the wind to the east at 10 m and at 8 km and
-/// the poleward wind at 10 m, in cm/s, all divided by the cosine of the latitude, so that no pole is special.
-const TABLE: [[i64; 4]; 17] = [
-    [2000, -400, -200, 0],
-    [1850, -480, -150, -90],
-    [1400, -565, 0, -170],
-    [900, -630, 260, -220],
-    [480, -640, 620, -230],
-    [220, -550, 1160, -190],
-    [110, -390, 1830, -110],
-    [80, -170, 2450, -20],
-    [110, 70, 3000, 70],
-    [260, 360, 3380, 130],
-    [500, 670, 3460, 170],
-    [740, 970, 3300, 190],
-    [900, 1180, 3030, 180],
-    [880, 1110, 2570, 110],
-    [620, 620, 2060, 0],
-    [330, -250, 1700, -80],
-    [180, -300, 1500, -80],
+/// Mean rain at |sine of latitude| = 0/16 to 16/16, 1/256 mm a day.
+const RAIN: [[i64; 1]; 17] = [
+    [2000],
+    [1850],
+    [1400],
+    [900],
+    [480],
+    [220],
+    [110],
+    [80],
+    [110],
+    [260],
+    [500],
+    [740],
+    [900],
+    [880],
+    [620],
+    [330],
+    [180],
 ];
 
 /// The climate at a place and the prevailing wind over it.
@@ -47,38 +50,24 @@ pub(super) struct Belt {
     pub east: [i64; 2],
     /// Wind to the north over the cosine of the latitude at 10 m, cm/s.
     pub north: i64,
+    /// The same to the east and to the north at the height of the low clouds, 1,500 m.
+    pub cloud: [i64; 2],
 }
 
 impl Belt {
-    /// `z`: the sine of the latitude at 2^30. A uniform cubic B-spline over the rows: smooth, and never beyond them.
+    /// `z`: the sine of the latitude at 2^30.
     pub(super) fn at(z: i64) -> Self {
-        let x = z.abs().min(UNIT);
-        let row = (x >> 26).min(15);
-        let f = (x - (row << 26)) >> 10;
-        let (f2, f3) = (mul(f, f), mul(mul(f, f), f));
-        let weights = [
-            ONE - 3 * f + 3 * f2 - f3,
-            4 * ONE - 6 * f2 + 3 * f3,
-            ONE + 3 * f + 3 * f2 - 3 * f3,
-            f3,
-        ];
-        let mut sums = [0; 4];
-        for (k, w) in weights.into_iter().enumerate() {
-            // Mirrored at the equator, held at the pole.
-            let r = (row + k as i64 - 1).abs().min(16) as usize;
-            for (sum, value) in sums.iter_mut().zip(TABLE[r]) {
-                *sum += w * value;
-            }
-        }
-        let [rain, low, high, poleward] = sums.map(|s| s / (6 * ONE));
-        // Poleward changes its side at the equator, over 4 degrees, where the table is small.
-        let side = 2 * smooth(z, -UNIT >> 4, UNIT >> 4) - ONE;
+        let [rain] = climate::between(&RAIN, z);
+        let [low, high, north] = climate::speeds(z);
+        let share = aloft(1_500 << 16);
         Self {
             rain,
             moist: sqrt((rain << 32) / 2048),
-            temperature: 2800 - mul(mul(z >> 14, z >> 14), 5300),
+            temperature: climate::temperature(z >> 14, 0).into(),
             east: [low, high],
-            north: mul(poleward, side),
+            north,
+            // (at 8 km none blows to the north)
+            cloud: [low + mul(high - low, share), north - mul(north, share)],
         }
     }
 
@@ -89,24 +78,13 @@ impl Belt {
             ground_m: 0,
         }
     }
-
-    /// The prevailing wind at 10 m and at 8 km at a place `u` (2^30), body axes, cm/s.
-    pub(super) fn winds(&self, u: Vec3) -> [Vec3; 2] {
-        let [x, y, z] = u;
-        let east = |speed: i64| [(-y * speed) >> 30, (x * speed) >> 30, 0];
-        let mut low = east(self.east[0]);
-        let north = [-((x * z) >> 30), -((y * z) >> 30), UNIT - ((z * z) >> 30)];
-        for axis in 0..3 {
-            low[axis] += (north[axis] * self.north) >> 30;
-        }
-        [low, east(self.east[1])]
-    }
 }
 
 #[cfg(test)]
 mod tests {
     //! The belts that the pictures and the storms count on.
     use super::*;
+    use crate::climate::UNIT;
 
     #[test]
     fn belts() {

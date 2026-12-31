@@ -20,10 +20,13 @@ use uc_planet::{
 };
 
 const USAGE: &str = "usage: sky node <face> <i> <j> | storms | storm <id> | belts | cost | picture <png> | film <mp4>
+  | nodes <folder> (one file a keyframe for a renderer; --count 1 --step 1, in keyframes; --level 0)
   --seed 1 --radius 1000 (km) --rate 1 (storms) --keyframe 0 --level 0 (film and picture: 1) --threads 8
   film, belts: --hours 21 (three days of the body); belts: --step 60 (keyframes)";
 /// Hours of the body's day, for the clock in the corner.
 const DAY_H: f64 = 7.0;
+const BT709: &str = "scale=out_color_matrix=bt709:out_range=tv,\
+                     setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709";
 const WIDTH: usize = 1920;
 const HEIGHT: usize = 1080;
 type Vec3 = [f64; 3];
@@ -114,7 +117,19 @@ fn main() -> Result<()> {
         }
         ["film", file] => {
             let screen = Screen::new(&weather, body, args.option("level", 1)?, rate, threads);
-            film(&screen, &weather, keyframe, hours * 60, Path::new(file))?;
+            film(Path::new(file), hours * 60, |n| {
+                screen.frame(&weather, keyframe, keyframe + n)
+            })?;
+        }
+        ["nodes", folder] => {
+            fs::create_dir_all(folder)?;
+            let (count, step) = (args.option("count", 1u32)?, args.option("step", 1u32)?);
+            for keyframe in (0..count).map(|n| keyframe + n * step) {
+                // Face after face, row by row, both edges of a face included; a node as its 24 bytes.
+                let faces = whole(&weather, body, args.option("level", 0)?, keyframe, threads);
+                let bytes: Vec<u8> = faces.iter().flatten().flat_map(Node::to_bytes).collect();
+                fs::write(Path::new(folder).join(format!("{keyframe}.nodes")), bytes)?;
+            }
         }
         _ => return Err(USAGE.into()),
     }
@@ -378,6 +393,22 @@ fn climate_at(weather: &Weather, body: Body, latitude: f64) -> Climate {
     ))
 }
 
+/// The colour of the ground by whole degrees of latitude from the south pole: ochre where the climate is dry.
+fn ground(weather: &Weather, body: Body) -> Vec<[f32; 3]> {
+    (0..=180)
+        .map(|d| {
+            let rain = f32::from(climate_at(weather, body, f64::from(d) - 90.0).rain) / 16.0;
+            let dry = ((3.4 - rain) / 3.4).clamp(0.0, 1.0)
+                * if (40..=140).contains(&d) { 1.0 } else { 0.0 };
+            mix(
+                [36.0, 74.0, 124.0],
+                [186.0, 142.0, 84.0],
+                dry * dry * (3.0 - 2.0 * dry),
+            )
+        })
+        .collect()
+}
+
 /// All nodes of a level: six faces, each with both its edges.
 fn whole(
     weather: &Weather,
@@ -464,18 +495,7 @@ struct Screen {
 impl Screen {
     fn new(weather: &Weather, body: Body, level: u8, rate: f64, threads: usize) -> Self {
         let side = (weather.nodes_a_side(body.id) >> level) as usize;
-        let ground: Vec<[f32; 3]> = (0..=180)
-            .map(|d| {
-                let rain = f32::from(climate_at(weather, body, f64::from(d) - 90.0).rain) / 16.0;
-                let dry = ((3.4 - rain) / 3.4).clamp(0.0, 1.0)
-                    * if (40..=140).contains(&d) { 1.0 } else { 0.0 };
-                mix(
-                    [36.0, 74.0, 124.0],
-                    [186.0, 142.0, 84.0],
-                    dry * dry * (3.0 - 2.0 * dry),
-                )
-            })
-            .collect();
+        let ground = ground(weather, body);
         let mut pixels = vec![];
         let mut pixel = |x: usize, y: usize, d: Vec3, light: f64| {
             let (face, i, j) = project(d);
@@ -620,8 +640,8 @@ fn mix(p: [f32; 3], q: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|x| p[x] + (q[x] - p[x]) * t)
 }
 
-/// One keyframe a frame, 30 a second, straight into ffmpeg.
-fn film(screen: &Screen, weather: &Weather, start: u32, keyframes: u32, file: &Path) -> Result<()> {
+/// 30 frames a second, straight into ffmpeg.
+fn film(file: &Path, frames: u32, mut frame: impl FnMut(u32) -> Vec<u8>) -> Result<()> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }
@@ -635,13 +655,15 @@ fn film(screen: &Screen, weather: &Weather, start: u32, keyframes: u32, file: &P
             "-c:v", "libx264", "-preset", "slow", "-crf", "20", "-maxrate", "7000k", "-bufsize",
             "14000k",
         ])
-        .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+        // (converted and tagged alike: ffmpeg takes the matrix of BT.601 for RGB when nobody says otherwise)
+        .args(["-vf", BT709, "-pix_fmt", "yuv420p"])
+        .args(["-movflags", "+faststart"])
         .arg(file)
         .stdin(Stdio::piped())
         .spawn()?;
     let mut to = ffmpeg.stdin.take().unwrap();
-    for keyframe in start..start + keyframes {
-        to.write_all(&screen.frame(weather, start, keyframe))?;
+    for n in 0..frames {
+        to.write_all(&frame(n))?;
     }
     drop(to);
     if !ffmpeg.wait()?.success() {
@@ -650,7 +672,7 @@ fn film(screen: &Screen, weather: &Weather, start: u32, keyframes: u32, file: &P
     println!(
         "{} {} frames, {} bytes",
         file.display(),
-        keyframes,
+        frames,
         fs::metadata(file)?.len()
     );
     Ok(())

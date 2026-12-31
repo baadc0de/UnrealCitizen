@@ -2,6 +2,7 @@
 // settling, and the records of the state log (its file: SCRpcStateLog.h). Everything runs on the game thread (the HTTP server ticks on
 // the core ticker); only the log capture device is called from any thread.
 #include "SCRpcSubsystem.h"
+#include "SCOutdoors.h"
 
 #if SC_WITH_RPC
 #include "SCRpcJson.h"
@@ -756,17 +757,40 @@ private:
             V->SetEnvironment(Str(B, TEXT("folder")));
             Respond(Done, Ok());
         });
-        // The sun of the place Outdoors, by the names of the settings; "save": false turns it without writing them.
+        // Outdoors sun and weather. cloud_time holds the wind at an authored time for captures.
         Bind(TEXT("/sky"), [this](auto& B, auto& Done) {
             USCViewerSubsystem* V = Viewer();
             if (!V) return Respond(Done, Error(TEXT("no viewer")));
             const USCViewerSettings* S = USCViewerSettings::Get();
+            ESCSkyWeather Weather = FSCOutdoors::ParseWeather(S->OutdoorsWeather).Get(ESCSkyWeather::Clear);
+            bool bLow = S->bLowCloudQuality;
+            TOptional<double> CloudTime;
+            const bool bSave = Flag(B, TEXT("save"), true);
+            if (B->HasField(TEXT("weather")))
+            {
+                const auto Choice = FSCOutdoors::ParseWeather(Str(B, TEXT("weather")));
+                if (!Choice) return Respond(Done, Error(TEXT("weather: clear, broken, deck or storm")));
+                Weather = *Choice;
+            }
+            if (B->HasField(TEXT("low_cloud_quality")) && !B->TryGetBoolField(TEXT("low_cloud_quality"), bLow))
+                return Respond(Done, Error(TEXT("low_cloud_quality requires a boolean")));
+            if (B->HasField(TEXT("cloud_time")))
+            {
+                double Seconds;
+                if (!B->TryGetNumberField(TEXT("cloud_time"), Seconds) || !FMath::IsFinite(Seconds) || Seconds < 0)
+                    return Respond(Done, Error(TEXT("cloud_time requires nonnegative seconds")));
+                CloudTime = Seconds;
+            }
             if (B->HasField(TEXT("sun_height")) || B->HasField(TEXT("sun_heading")))
-                V->SetSun(float(Num(B, TEXT("sun_height"), S->SunHeight)), float(Num(B, TEXT("sun_heading"), S->SunHeading)), Flag(B, TEXT("save"), true));
+                V->SetSun(float(Num(B, TEXT("sun_height"), S->SunHeight)), float(Num(B, TEXT("sun_heading"), S->SunHeading)), bSave);
+            if (B->HasField(TEXT("weather")) || B->HasField(TEXT("low_cloud_quality")) || CloudTime.IsSet())
+                V->SetWeather(Weather, bLow, bSave, CloudTime);
             FObj O = Ok();
             O->SetBoolField(TEXT("outdoors"), V->IsOutdoors());
             O->SetNumberField(TEXT("sun_height"), S->SunHeight);
             O->SetNumberField(TEXT("sun_heading"), S->SunHeading);
+            O->SetStringField(TEXT("weather"), FSCOutdoors::WeatherId(Weather));
+            O->SetBoolField(TEXT("low_cloud_quality"), bLow);
             Respond(Done, O);
         });
         // The application's routes (SCRpcExtension.h; UnrealCitizen: /cargo, /ship, /garage).

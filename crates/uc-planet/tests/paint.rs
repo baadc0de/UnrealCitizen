@@ -1,9 +1,30 @@
 //! Surface records through mesh levels and on a steep gully.
-use uc_planet::paint::{PaintInput, Painter, record};
+use uc_planet::paint::{PaintInput, PaintTexel, Painter, SurfaceRecord, colour, record};
 use uc_planet::{Node, Planet, SurfaceFields, TILE_SIDE};
 
 fn index(i: usize, j: usize) -> usize {
     (j + 1) * TILE_SIDE + i + 1
+}
+
+#[test]
+fn ground_colours_come_from_the_material_palette() {
+    let palette: std::collections::BTreeMap<String, [f64; 3]> =
+        serde_json::from_str(include_str!("../../../viewer/scripts/planet_palette.json")).unwrap();
+    for (layer, name) in ["soil", "scree", "rock", "sand"].into_iter().enumerate() {
+        let mut layers = [0; 4];
+        layers[layer] = 255;
+        let sample = PaintTexel {
+            record: SurfaceRecord {
+                layers,
+                warmth: 255,
+                ..SurfaceRecord::default()
+            },
+            normal_q15: [0, 0, 32_767],
+            height_mm: 0,
+            rock_tint: 0,
+        };
+        assert_eq!(colour(sample, false), palette[name]);
+    }
 }
 
 #[test]

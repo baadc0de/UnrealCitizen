@@ -53,6 +53,52 @@ bool FSCRuntimeMeshOptionsTest::RunTest(const FString&)
     TestEqual(TEXT("the folder"), Options.OutPath, FString(TEXT("C:/x")));
     TestFalse(TEXT("only rings writes"), Parse({TEXT("tiles"), TEXT("out=C:/x")}, Refused, Refusal));
     TestFalse(TEXT("a bare word refuses"), Parse({TEXT("tiles"), TEXT("planet")}, Refused, Refusal));
+
+    // Plain mode (WP-W9 pull request C): accepted on tiles, rings and tile=planet; nonsense refuses in one line.
+    const auto ExpectRefusal = [&](const TCHAR* What, const TArray<FString>& Args) {
+        FOptions Bad;
+        FString Why;
+        TestFalse(What, Parse(Args, Bad, Why));
+        TestTrue(FString::Printf(TEXT("%s: has a reason"), What), !Why.IsEmpty());
+        TestFalse(FString::Printf(TEXT("%s: in one line"), What), Why.Contains(TEXT("\n")));
+    };
+    FOptions Plain;
+    TestTrue(TEXT("tiles planet plain=1 parses"),
+        Parse({TEXT("tiles"), TEXT("count=500"), TEXT("workers=16"), TEXT("tile=planet"), TEXT("sections=2"), TEXT("plain=1"), TEXT("camera=300")},
+            Plain, Refusal));
+    TestTrue(TEXT("plain mode on"), Plain.bPlain);
+    TestTrue(TEXT("planet tile on"), Plain.bPlanet);
+    TestFalse(TEXT("plain mode clears default collision"), Plain.bCollision);
+    TestEqual(TEXT("sea section kept"), Plain.Sections, 2);
+    TestTrue(TEXT("tiles planet collision=0 plain=1 parses"),
+        Parse({TEXT("tiles"), TEXT("tile=planet"), TEXT("collision=0"), TEXT("plain=1")}, Plain, Refusal));
+    TestTrue(TEXT("plain mode on with collision=0"), Plain.bPlain);
+    TestTrue(TEXT("tiles bare plain=1 parses"), Parse({TEXT("tiles"), TEXT("plain=1")}, Plain, Refusal));
+    TestTrue(TEXT("bare plain"), Plain.bPlain && !Plain.bPlanet);
+    TestTrue(TEXT("tile planet plain=1 parses"), Parse({TEXT("tile"), TEXT("tile=planet"), TEXT("plain=1")}, Plain, Refusal));
+    TestTrue(TEXT("single planet plain"), Plain.bPlain && Plain.bPlanet);
+    TestTrue(TEXT("rings plain=1 parses"), Parse({TEXT("rings"), TEXT("plain=1"), TEXT("out=C:/x")}, Plain, Refusal));
+    TestTrue(TEXT("rings plain"), Plain.bPlain && Plain.Kind == EKind::Rings);
+    TestTrue(TEXT("plain=0 keeps Nanite mode"), Parse({TEXT("tiles"), TEXT("tile=planet"), TEXT("plain=0")}, Plain, Refusal));
+    TestFalse(TEXT("plain=0 off"), Plain.bPlain);
+
+    TArray<FJob> PlainJobs;
+    Parse({TEXT("tiles"), TEXT("count=4"), TEXT("tile=planet"), TEXT("plain=1")}, Plain, Refusal);
+    MakeJobs(Plain, PlainJobs);
+    TestEqual(TEXT("plain planet MakeJobs builds four planet jobs"), PlainJobs.Num(), 4);
+    TestTrue(TEXT("plain planet job is planet"), PlainJobs.Num() == 4 && PlainJobs[0].IsPlanet());
+
+    ExpectRefusal(TEXT("plain=2 refuses"), {TEXT("tiles"), TEXT("plain=2")});
+    ExpectRefusal(TEXT("plain=yes refuses"), {TEXT("tiles"), TEXT("plain=yes")});
+    ExpectRefusal(TEXT("ring plain=1 refuses"), {TEXT("ring"), TEXT("plain=1")});
+    ExpectRefusal(TEXT("sun plain=1 refuses"), {TEXT("sun"), TEXT("plain=1")});
+    ExpectRefusal(TEXT("clear plain=1 refuses"), {TEXT("clear"), TEXT("plain=1")});
+    ExpectRefusal(TEXT("plain=1 cards=1 refuses"), {TEXT("tiles"), TEXT("plain=1"), TEXT("cards=1")});
+    ExpectRefusal(TEXT("cards=1 plain=1 refuses"), {TEXT("tiles"), TEXT("cards=1"), TEXT("plain=1")});
+    ExpectRefusal(TEXT("plain=1 field=63 refuses"), {TEXT("tiles"), TEXT("plain=1"), TEXT("field=63")});
+    ExpectRefusal(TEXT("plain=1 fallback=0.5 refuses"), {TEXT("tiles"), TEXT("plain=1"), TEXT("fallback=0.5")});
+    ExpectRefusal(TEXT("plain=1 collision=1 refuses"), {TEXT("tiles"), TEXT("plain=1"), TEXT("collision=1")});
+    ExpectRefusal(TEXT("collision=1 plain=1 refuses"), {TEXT("tiles"), TEXT("collision=1"), TEXT("plain=1")});
     return !HasAnyErrors();
 }
 
@@ -256,6 +302,94 @@ bool FSCRuntimeMeshClipmapTest::RunTest(const FString&)
         TestEqual(TEXT("25 for the run"), Var->GetInt(), SCRuntimeMeshTest::FScopedClipmapLastLevel::RingsLevel);
     }
     TestEqual(TEXT("put back"), Var->GetInt(), Before);
+    return !HasAnyErrors();
+}
+
+// Pure RayTracingGeometry GPU stat accounting (WP-W9 pull request C review): a noisy baseline is subtracted per
+// counted frame, late GPU results arriving after the last install are counted during the drain window, and frames
+// after the drain window closes are ignored.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRuntimeMeshBlasAccountingTest, "SCBridge.RuntimeMesh.BlasAccounting", TestFlags)
+bool FSCRuntimeMeshBlasAccountingTest::RunTest(const FString&)
+{
+    using namespace SCRuntimeMeshTest;
+    FBlasAccounting Acc;
+    // 12 noisy baseline frames whose exact mean is 0.25 ms/frame.
+    const double Noise[12] = {0.18, 0.32, 0.21, 0.29, 0.20, 0.30, 0.23, 0.27, 0.19, 0.31, 0.24, 0.26};
+    for (double Sample : Noise) Acc.RecordFrame(Sample);
+
+    Acc.BeginDuring();
+    // 10 install frames containing 8 builds of 0.40 ms each on top of noisy baseline (same 0.25 ms mean over the
+    // first 10 + DrainFrames = 26 measured frames, using paired symmetric offsets around 0.25).
+    const double InstallNoise[10] = {0.20, 0.30, 0.22, 0.28, 0.24, 0.26, 0.19, 0.31, 0.21, 0.29};
+    for (int32 I = 0; I < 10; ++I)
+    {
+        const double BuildsMs = I < 8 ? 0.40 : 0.0;
+        Acc.RecordFrame(InstallNoise[I] + BuildsMs);
+    }
+
+    // Last tile installed: 2 late builds (0.80 ms total) arrive 3 EOP frames later inside the drain window.
+    Acc.MarkLastInstall();
+    TestFalse(TEXT("observer stays open while draining late GPU frames"), Acc.IsClosed());
+    for (int32 D = 0; D < FBlasAccounting::DrainFrames; ++D)
+    {
+        const double PairedNoise = 0.25 + ((D % 2 == 0) ? -0.03 : 0.03);
+        const double LateBuildsMs = (D == 2) ? 0.80 : 0.0;
+        Acc.RecordFrame(PairedNoise + LateBuildsMs);
+    }
+    TestTrue(TEXT("observer closes once DrainFrames arrive"), Acc.IsClosed());
+
+    // Subsequent scene/view frames after close must not pollute the result.
+    Acc.RecordFrame(50.0);
+    Acc.RecordFrame(25.0);
+
+    const FBlasAccounting::FResult Result = Acc.Summarize(10);
+    TestEqual(TEXT("baseline frames"), Result.BaselineFrames, 12);
+    TestEqual(TEXT("measured frames include drain window"), Result.MeasuredFrames, 10 + FBlasAccounting::DrainFrames);
+    TestTrue(TEXT("has baseline"), Result.bHasBaseline);
+    TestFalse(TEXT("no build limit"), Result.bBuildLimitSet);
+    TestTrue(TEXT("has per-tile estimate"), Result.bHasPerTile);
+    TestNearlyEqual(TEXT("baseline ms per frame"), float(Result.BaselineMsPerFrame), 0.25f, 1e-4f);
+    TestNearlyEqual(TEXT("net ms above baseline includes late builds"), float(Result.AboveBaselineMs), 4.00f, 1e-3f);
+    TestNearlyEqual(TEXT("per-tile ms"), float(Result.PerTileMs), 0.40f, 1e-4f);
+    TestEqual(TEXT("normal formatted line"), FBlasAccounting::Format(Result),
+        FString(TEXT("rt_geometry_gpu: frames=26 baseline_ms_per_frame=0.250(12) raw_sum_ms=10.500 above_baseline_ms=4.000 per_tile_ms=0.400")));
+
+    // Below-baseline jitter clamps cleanly at zero.
+    FBlasAccounting Quiet;
+    Quiet.RecordFrame(0.50);
+    Quiet.BeginDuring();
+    Quiet.RecordFrame(0.40);
+    Quiet.Close();
+    const FBlasAccounting::FResult QuietResult = Quiet.Summarize(4);
+    TestNearlyEqual(TEXT("above-baseline clamps at zero"), float(QuietResult.AboveBaselineMs), 0.0f, 1e-6f);
+    TestNearlyEqual(TEXT("per-tile clamps at zero"), float(QuietResult.PerTileMs), 0.0f, 1e-6f);
+
+    // No baseline: prints baseline=none and per_tile_ms=n/a instead of subtracting zero.
+    FBlasAccounting NoBaseline;
+    NoBaseline.BeginDuring();
+    NoBaseline.RecordFrame(1.25);
+    NoBaseline.RecordFrame(0.75);
+    NoBaseline.Close();
+    const FBlasAccounting::FResult NoBaselineResult = NoBaseline.Summarize(4);
+    TestFalse(TEXT("no baseline flag"), NoBaselineResult.bHasBaseline);
+    TestFalse(TEXT("no per-tile without baseline"), NoBaselineResult.bHasPerTile);
+    TestNearlyEqual(TEXT("no fake subtraction without baseline"), float(NoBaselineResult.AboveBaselineMs), 0.0f, 1e-6f);
+    TestEqual(TEXT("no-baseline formatted line"), FBlasAccounting::Format(NoBaselineResult),
+        FString(TEXT("rt_geometry_gpu: frames=2 baseline=none raw_sum_ms=2.000 per_tile_ms=n/a")));
+
+    // Per-frame primitive build limit set (> 0): prints per_tile_ms=n/a (build limit set) without extending the drain.
+    const FBlasAccounting::FResult LimitedResult = Acc.Summarize(10, /*MaxBuiltPrimitivesPerFrame*/ 50000);
+    TestTrue(TEXT("build limit flag set"), LimitedResult.bBuildLimitSet);
+    TestFalse(TEXT("no per-tile when build limit is set"), LimitedResult.bHasPerTile);
+    TestNearlyEqual(TEXT("per-tile zero when build limit is set"), float(LimitedResult.PerTileMs), 0.0f, 1e-6f);
+    TestEqual(TEXT("build-limit formatted line"), FBlasAccounting::Format(LimitedResult),
+        FString(TEXT("rt_geometry_gpu: frames=26 baseline_ms_per_frame=0.250(12) raw_sum_ms=10.500 above_baseline_ms=4.000 per_tile_ms=n/a (build limit set)")));
+    TestTrue(TEXT("zero build limit counts as unlimited"), Acc.Summarize(10, 0).bHasPerTile);
+
+    // No measured frames: prints unavailable.
+    FBlasAccounting Empty;
+    TestEqual(TEXT("empty formatted line"), FBlasAccounting::Format(Empty.Summarize(10)),
+        FString(TEXT("rt_geometry_gpu: unavailable")));
     return !HasAnyErrors();
 }
 #endif

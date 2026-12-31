@@ -6,9 +6,24 @@
 
 class AActor;
 class ADirectionalLight;
+class AExponentialHeightFog;
 class ASkyAtmosphere;
 class ASkyLight;
+class UExponentialHeightFogComponent;
+class USCCloudCoverageData;
+class UVolumetricCloudComponent;
 class UWorld;
+
+enum class ESCSkyWeather : uint8 { Clear, Broken, Deck, Storm };
+
+struct FSCSkyCloudState
+{
+    ESCSkyWeather Weather = ESCSkyWeather::Clear;
+    FVector2D WindKm = FVector2D::ZeroVector;
+    int32 Seed = 0;
+    bool bDrift = false;
+    bool bLow = false;
+};
 
 struct SCBRIDGE_API FSCSkyState
 {
@@ -20,6 +35,7 @@ struct SCBRIDGE_API FSCSkyState
     FVector Up = FVector::UpVector;
     /** The world's origin above the ground of the body, metres. */
     double AltitudeM = 0;
+    FSCSkyCloudState Clouds;
 };
 
 /** One sun, one sky light and one air: those that the world has (a prepared level's), or new ones. */
@@ -45,10 +61,34 @@ public:
     ADirectionalLight* GetSun() const { return Sun.Get(); }
     ASkyLight* GetSkyLight() const { return SkyLight.Get(); }
     ASkyAtmosphere* GetAir() const { return Air.Get(); }
+    UVolumetricCloudComponent* GetCloud() const;
+    UExponentialHeightFogComponent* GetFog() const;
+    float CoverAbove(const FVector& Position) const;
     /** The direction to the sun that is drawn after Shown when Wanted is asked for: Shown until the two are a step apart. */
     static FVector Step(const FVector& Shown, const FVector& Wanted);
 
 private:
+    void ApplyClouds(const FSCSkyState& State);
+    void RemoveClouds();
+    void ApplyRays(const FSCSkyState& State);
+    void RemoveRays(bool bLeaving = false);
+    TWeakObjectPtr<AActor> Cloud;
+    FSCSkyCloudState ShownClouds;
+    TWeakObjectPtr<USCCloudCoverageData> WeatherCoverage;
+    FVector CloudUp = FVector::UpVector;
+    TFunction<void()> RestoreCloudSun;
+    TSharedPtr<class FSCCloudSampling> CloudSampling;
+    TWeakObjectPtr<AExponentialHeightFog> Fog;
+    TOptional<FSCSkyState> RayState;
+    FDelegateHandle RayToggleHandle;
+    TFunction<void()> RestoreRayLight;
+    TFunction<void()> RestoreRayAir;
+    float BaseMieScatteringScale = 0.f;
+    float BaseMieAnisotropy = 0.f;
+    float BaseSunVolumetricScattering = 1.f;
+    bool bRayAirSaved = false;
+    TSharedPtr<class FSCAirRayCVars> AirRayCVars;
+    TSharedPtr<class FSCFogRayCVars> FogRayCVars;
     TWeakObjectPtr<UWorld> Installed;
     TWeakObjectPtr<ADirectionalLight> Sun;
     TWeakObjectPtr<ASkyLight> SkyLight;
