@@ -1,11 +1,14 @@
 // SCBridge.RuntimeMesh.Plain (WP-W9 pull request C): worker-thread plain mesh build and game-thread install in every target.
 #include "CoreMinimal.h"
+#include "Async/TaskGraphInterfaces.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "HAL/Event.h"
+#include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTLS.h"
+#include "HAL/PlatformTime.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "MeshBatch.h"
@@ -266,34 +269,61 @@ bool FSCPlainMeshWorkerAndDrawTest::RunTest(const FString&)
         TestTrue(TEXT("component is registered"), Component->IsRegistered());
         if (FApp::CanEverRender()) TestTrue(TEXT("component render state created"), Component->IsRenderStateCreated());
 
+        // In a staged game (!GIsEditor), r.PSOPrecache.ProxyCreationStrategy=1 withholds the scene proxy while the
+        // material's pipelines still compile. Wait up to 60 s for precaching to finish, pumping end-of-frame updates
+        // and game-thread completion tasks, before asking for the proxy.
+        bool bPipelinesTimedOut = false;
+        if (FApp::CanEverRender() && !GUsingNullRHI)
+        {
+            constexpr double WaitLimitS = 60.0;
+            const double Deadline = FPlatformTime::Seconds() + WaitLimitS;
+            TestWorld.World->SendAllEndOfFrameUpdates();
+            while (Component->IsPSOPrecaching())
+            {
+                FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+                if (!Component->IsPSOPrecaching()) break;
+                Component->CheckPSOPrecachingAndBoostPriority();
+                if (FPlatformTime::Seconds() >= Deadline) break;
+                FPlatformProcess::Sleep(0.01f);
+            }
+            FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+            TestWorld.World->SendAllEndOfFrameUpdates();
+            bPipelinesTimedOut = Component->IsPSOPrecaching();
+            if (bPipelinesTimedOut)
+                AddError(FString::Printf(TEXT("plain mesh material pipelines did not finish compiling within %.0f s"), WaitLimitS));
+        }
+
         // Verify a scene proxy is constructed for the plain mesh (under -nullrhi, FNullScene skips RegisterComponent
         // proxy creation and material shader maps are absent, so construct the proxy directly and run DrawStaticElements
         // only when a real RHI is active).
-        FPrimitiveSceneProxy* ExistingProxy = Component->GetSceneProxy();
-        FPrimitiveSceneProxy* Proxy = ExistingProxy ? ExistingProxy : Component->CreateSceneProxy();
-        if (TestNotNull(TEXT("component creates a scene proxy for the plain mesh"), Proxy))
+        if (!bPipelinesTimedOut)
         {
-            TestFalse(TEXT("scene proxy is plain, not Nanite"), Proxy->IsNaniteMesh());
-            TestTrue(TEXT("scene proxy is ray tracing relevant"), Proxy->IsRayTracingRelevant());
-            TestTrue(TEXT("component bounds match mesh bounds"),
-                Component->Bounds.BoxExtent.Equals(PlanetMesh->GetBounds().BoxExtent, 1.0));
-            const bool bCanDraw = FApp::CanEverRender() && !GUsingNullRHI;
-            FCountingStaticPDI PDI;
-            const bool bOwnsProxy = ExistingProxy == nullptr;
-            ENQUEUE_RENDER_COMMAND(SCPlainMeshDrawCheck)([Proxy, bOwnsProxy, bCanDraw, &PDI](FRHICommandListImmediate& RHICmdList) {
-                if (bOwnsProxy) Proxy->CreateRenderThreadResources(RHICmdList);
-                if (bCanDraw) Proxy->DrawStaticElements(&PDI);
-                if (bOwnsProxy)
-                {
-                    Proxy->DestroyRenderThreadResources();
-                    delete Proxy;
-                }
-            });
-            FlushRenderingCommands();
-            if (bCanDraw)
+            FPrimitiveSceneProxy* ExistingProxy = Component->GetSceneProxy();
+            FPrimitiveSceneProxy* Proxy = ExistingProxy ? ExistingProxy : Component->CreateSceneProxy();
+            if (TestNotNull(TEXT("component creates a scene proxy for the plain mesh"), Proxy))
             {
-                TestEqual(TEXT("proxy draws both sections"), PDI.Batches, 2);
-                TestEqual(TEXT("proxy draws all planet + sea triangles"), PDI.Triangles, uint32(8704 + 8192));
+                TestFalse(TEXT("scene proxy is plain, not Nanite"), Proxy->IsNaniteMesh());
+                TestTrue(TEXT("scene proxy is ray tracing relevant"), Proxy->IsRayTracingRelevant());
+                TestTrue(TEXT("component bounds match mesh bounds"),
+                    Component->Bounds.BoxExtent.Equals(PlanetMesh->GetBounds().BoxExtent, 1.0));
+                const bool bCanDraw = FApp::CanEverRender() && !GUsingNullRHI;
+                FCountingStaticPDI PDI;
+                const bool bOwnsProxy = ExistingProxy == nullptr;
+                ENQUEUE_RENDER_COMMAND(SCPlainMeshDrawCheck)([Proxy, bOwnsProxy, bCanDraw, &PDI](FRHICommandListImmediate& RHICmdList) {
+                    if (bOwnsProxy) Proxy->CreateRenderThreadResources(RHICmdList);
+                    if (bCanDraw) Proxy->DrawStaticElements(&PDI);
+                    if (bOwnsProxy)
+                    {
+                        Proxy->DestroyRenderThreadResources();
+                        delete Proxy;
+                    }
+                });
+                FlushRenderingCommands();
+                if (bCanDraw)
+                {
+                    TestEqual(TEXT("proxy draws both sections"), PDI.Batches, 2);
+                    TestEqual(TEXT("proxy draws all planet + sea triangles"), PDI.Triangles, uint32(8704 + 8192));
+                }
             }
         }
     }

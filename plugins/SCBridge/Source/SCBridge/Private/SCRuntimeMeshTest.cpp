@@ -278,17 +278,36 @@ void FBlasAccounting::RecordFrame(double BusyMs)
     }
 }
 
-FBlasAccounting::FResult FBlasAccounting::Summarize(int32 TileCount) const
+FBlasAccounting::FResult FBlasAccounting::Summarize(int32 TileCount, int32 MaxBuiltPrimitivesPerFrame) const
 {
     FScopeLock Guard(&Lock);
     FResult Out;
     Out.BaselineFrames = BeforeFrames;
     Out.MeasuredFrames = DuringFrames;
-    Out.BaselineMsPerFrame = BeforeFrames > 0 ? BeforeSumMs / BeforeFrames : 0.0;
     Out.RawSumMs = DuringSumMs;
-    Out.AboveBaselineMs = FMath::Max(0.0, DuringSumMs - Out.BaselineMsPerFrame * DuringFrames);
-    Out.PerTileMs = TileCount > 0 ? Out.AboveBaselineMs / TileCount : 0.0;
+    Out.bHasBaseline = BeforeFrames > 0;
+    Out.bBuildLimitSet = MaxBuiltPrimitivesPerFrame > 0;
+    if (Out.bHasBaseline)
+    {
+        Out.BaselineMsPerFrame = BeforeSumMs / BeforeFrames;
+        Out.AboveBaselineMs = FMath::Max(0.0, DuringSumMs - Out.BaselineMsPerFrame * DuringFrames);
+    }
+    Out.bHasPerTile = DuringFrames > 0 && TileCount > 0 && Out.bHasBaseline && !Out.bBuildLimitSet;
+    Out.PerTileMs = Out.bHasPerTile ? Out.AboveBaselineMs / TileCount : 0.0;
     return Out;
+}
+
+FString FBlasAccounting::Format(const FResult& Result)
+{
+    if (Result.MeasuredFrames <= 0) return TEXT("rt_geometry_gpu: unavailable");
+    const FString BaselineAndSum = Result.bHasBaseline
+        ? FString::Printf(TEXT("baseline_ms_per_frame=%.3f(%d) raw_sum_ms=%.3f above_baseline_ms=%.3f"),
+              Result.BaselineMsPerFrame, Result.BaselineFrames, Result.RawSumMs, Result.AboveBaselineMs)
+        : FString::Printf(TEXT("baseline=none raw_sum_ms=%.3f"), Result.RawSumMs);
+    const FString PerTile = Result.bBuildLimitSet ? TEXT("n/a (build limit set)")
+        : Result.bHasPerTile                      ? FString::Printf(TEXT("%.3f"), Result.PerTileMs)
+                                                  : TEXT("n/a");
+    return FString::Printf(TEXT("rt_geometry_gpu: frames=%d %ls per_tile_ms=%ls"), Result.MeasuredFrames, *BaselineAndSum, *PerTile);
 }
 
 // Watches the renderer's RayTracingGeometry GPU stat (BLAS builds in DeferredShadingRenderer) across a test's
@@ -329,7 +348,10 @@ public:
 
     bool IsClosed() const { return !State || State->IsClosed(); }
     bool HasSamples() const { return State && State->HasSamples(); }
-    FBlasAccounting::FResult Summarize(int32 TileCount) const { return State ? State->Summarize(TileCount) : FBlasAccounting::FResult{}; }
+    FBlasAccounting::FResult Summarize(int32 TileCount, int32 MaxBuiltPrimitivesPerFrame = -1) const
+    {
+        return State ? State->Summarize(TileCount, MaxBuiltPrimitivesPerFrame) : FBlasAccounting::FResult{};
+    }
 
 private:
 #if HAS_GPU_STATS
@@ -1266,13 +1288,11 @@ private:
             ? FString::Printf(TEXT(" | plain: describe_ms=%.2f build_ms=%.2f rt_setup_ms=%.2f"),
                 SumDescribeMs / N, SumPlainBuildMs / N, SumRtSetupMs / N)
             : FString();
-        const SCRuntimeMeshTest::FBlasAccounting::FResult BlasResult = Blas.Summarize(Components.Num());
-        const FString BlasPart = BlasResult.MeasuredFrames > 0
-            ? FString::Printf(
-                  TEXT(" | rt_geometry_gpu: frames=%d baseline_ms_per_frame=%.3f(%d) raw_sum_ms=%.3f above_baseline_ms=%.3f per_tile_ms=%.3f"),
-                  BlasResult.MeasuredFrames, BlasResult.BaselineMsPerFrame, BlasResult.BaselineFrames, BlasResult.RawSumMs,
-                  BlasResult.AboveBaselineMs, BlasResult.PerTileMs)
-            : FString(TEXT(" | rt_geometry_gpu: unavailable"));
+        const IConsoleVariable* const RtBuildLimitVar =
+            IConsoleManager::Get().FindConsoleVariable(TEXT("r.RayTracing.Geometry.MaxBuiltPrimitivesPerFrame"));
+        const int32 RtBuildLimit = RtBuildLimitVar ? RtBuildLimitVar->GetInt() : -1;
+        const FString BlasPart = FString::Printf(TEXT(" | %ls"),
+            *SCRuntimeMeshTest::FBlasAccounting::Format(Blas.Summarize(Components.Num(), RtBuildLimit)));
         UE_LOGF(LogSCRuntimeMesh, Display,
             "RUNTIME_MESH_DONE test=%ls meshes=%d failed=%d refused=%d pages_in_use=%u triangles=%d workers=%d worker_wall_s=%.2f all_placed_s=%.2f | "
             "mean per mesh: nanite_ms=%.2f distance_field_ms=%.2f cards_ms=%.2f fallback_ms=%.2f collision_ms=%.2f cards=%.1f pages=%.1f bytes=%lld | "

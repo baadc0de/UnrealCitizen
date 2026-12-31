@@ -345,9 +345,14 @@ bool FSCRuntimeMeshBlasAccountingTest::RunTest(const FString&)
     const FBlasAccounting::FResult Result = Acc.Summarize(10);
     TestEqual(TEXT("baseline frames"), Result.BaselineFrames, 12);
     TestEqual(TEXT("measured frames include drain window"), Result.MeasuredFrames, 10 + FBlasAccounting::DrainFrames);
+    TestTrue(TEXT("has baseline"), Result.bHasBaseline);
+    TestFalse(TEXT("no build limit"), Result.bBuildLimitSet);
+    TestTrue(TEXT("has per-tile estimate"), Result.bHasPerTile);
     TestNearlyEqual(TEXT("baseline ms per frame"), float(Result.BaselineMsPerFrame), 0.25f, 1e-4f);
     TestNearlyEqual(TEXT("net ms above baseline includes late builds"), float(Result.AboveBaselineMs), 4.00f, 1e-3f);
     TestNearlyEqual(TEXT("per-tile ms"), float(Result.PerTileMs), 0.40f, 1e-4f);
+    TestEqual(TEXT("normal formatted line"), FBlasAccounting::Format(Result),
+        FString(TEXT("rt_geometry_gpu: frames=26 baseline_ms_per_frame=0.250(12) raw_sum_ms=10.500 above_baseline_ms=4.000 per_tile_ms=0.400")));
 
     // Below-baseline jitter clamps cleanly at zero.
     FBlasAccounting Quiet;
@@ -358,6 +363,33 @@ bool FSCRuntimeMeshBlasAccountingTest::RunTest(const FString&)
     const FBlasAccounting::FResult QuietResult = Quiet.Summarize(4);
     TestNearlyEqual(TEXT("above-baseline clamps at zero"), float(QuietResult.AboveBaselineMs), 0.0f, 1e-6f);
     TestNearlyEqual(TEXT("per-tile clamps at zero"), float(QuietResult.PerTileMs), 0.0f, 1e-6f);
+
+    // No baseline: prints baseline=none and per_tile_ms=n/a instead of subtracting zero.
+    FBlasAccounting NoBaseline;
+    NoBaseline.BeginDuring();
+    NoBaseline.RecordFrame(1.25);
+    NoBaseline.RecordFrame(0.75);
+    NoBaseline.Close();
+    const FBlasAccounting::FResult NoBaselineResult = NoBaseline.Summarize(4);
+    TestFalse(TEXT("no baseline flag"), NoBaselineResult.bHasBaseline);
+    TestFalse(TEXT("no per-tile without baseline"), NoBaselineResult.bHasPerTile);
+    TestNearlyEqual(TEXT("no fake subtraction without baseline"), float(NoBaselineResult.AboveBaselineMs), 0.0f, 1e-6f);
+    TestEqual(TEXT("no-baseline formatted line"), FBlasAccounting::Format(NoBaselineResult),
+        FString(TEXT("rt_geometry_gpu: frames=2 baseline=none raw_sum_ms=2.000 per_tile_ms=n/a")));
+
+    // Per-frame primitive build limit set (> 0): prints per_tile_ms=n/a (build limit set) without extending the drain.
+    const FBlasAccounting::FResult LimitedResult = Acc.Summarize(10, /*MaxBuiltPrimitivesPerFrame*/ 50000);
+    TestTrue(TEXT("build limit flag set"), LimitedResult.bBuildLimitSet);
+    TestFalse(TEXT("no per-tile when build limit is set"), LimitedResult.bHasPerTile);
+    TestNearlyEqual(TEXT("per-tile zero when build limit is set"), float(LimitedResult.PerTileMs), 0.0f, 1e-6f);
+    TestEqual(TEXT("build-limit formatted line"), FBlasAccounting::Format(LimitedResult),
+        FString(TEXT("rt_geometry_gpu: frames=26 baseline_ms_per_frame=0.250(12) raw_sum_ms=10.500 above_baseline_ms=4.000 per_tile_ms=n/a (build limit set)")));
+    TestTrue(TEXT("zero build limit counts as unlimited"), Acc.Summarize(10, 0).bHasPerTile);
+
+    // No measured frames: prints unavailable.
+    FBlasAccounting Empty;
+    TestEqual(TEXT("empty formatted line"), FBlasAccounting::Format(Empty.Summarize(10)),
+        FString(TEXT("rt_geometry_gpu: unavailable")));
     return !HasAnyErrors();
 }
 #endif

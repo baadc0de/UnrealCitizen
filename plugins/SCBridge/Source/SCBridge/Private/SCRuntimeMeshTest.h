@@ -159,12 +159,15 @@ FBareMesh BuildBareMesh(const FJob& Job);
 
 /** Pure accounting for the scene-wide RayTracingGeometry GPU stat across a run: idle baseline frames before Launch,
  *  install frames during placement, and DrainFrames additional end-of-pipe frames after the last install so late GPU
- *  results from the final tiles arrive before the window closes. Thread-safe between game thread and EOP workers. */
+ *  results from the final tiles arrive before the window closes. The per-tile number is an estimate for a run that
+ *  loads nothing else, with the engine's default of no limit on the primitives built per frame. Thread-safe between
+ *  game thread and EOP workers. */
 class FBlasAccounting
 {
 public:
     /** EOP frames counted after the last install before closing: covers render-thread queueing, multi-frame GPU
-     *  execution lag, EOP profiler readback, and ProcessBuildRequests spillover across frames. */
+     *  execution lag, and EOP profiler readback (when r.RayTracing.Geometry.MaxBuiltPrimitivesPerFrame > 0, builds
+     *  may still wait past this window and per_tile_ms is reported as n/a). */
     static constexpr int32 DrainFrames = 16;
 
     struct FResult
@@ -173,8 +176,11 @@ public:
         int32 MeasuredFrames = 0;
         double BaselineMsPerFrame = 0.0; ///< mean RayTracingGeometry GPU busy ms per idle frame
         double RawSumMs = 0.0;           ///< total RayTracingGeometry GPU busy ms across MeasuredFrames
-        double AboveBaselineMs = 0.0;    ///< max(0, RawSumMs - BaselineMsPerFrame * MeasuredFrames)
-        double PerTileMs = 0.0;          ///< AboveBaselineMs / TileCount (0 when TileCount <= 0)
+        double AboveBaselineMs = 0.0;    ///< max(0, RawSumMs - BaselineMsPerFrame * MeasuredFrames); 0 when !bHasBaseline
+        double PerTileMs = 0.0;          ///< AboveBaselineMs / TileCount when bHasPerTile
+        bool bHasBaseline = false;       ///< true when BaselineFrames > 0
+        bool bBuildLimitSet = false;     ///< true when r.RayTracing.Geometry.MaxBuiltPrimitivesPerFrame > 0
+        bool bHasPerTile = false;        ///< true when MeasuredFrames > 0, TileCount > 0, bHasBaseline, and !bBuildLimitSet
     };
 
     void BeginDuring();
@@ -183,7 +189,8 @@ public:
     bool IsClosed() const;
     bool HasSamples() const;
     void RecordFrame(double BusyMs);
-    FResult Summarize(int32 TileCount) const;
+    FResult Summarize(int32 TileCount, int32 MaxBuiltPrimitivesPerFrame = -1) const;
+    static FString Format(const FResult& Result);
 
 private:
     enum class EPhase : uint8 { Before, During, Draining, Closed };
