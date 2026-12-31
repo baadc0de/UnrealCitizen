@@ -686,6 +686,7 @@ void USCViewerSubsystem::CancelEnvironmentWork()
 void USCViewerSubsystem::RequestEnvironment(const FString& Folder)
 {
     if (RefuseInTornDownWorld(TEXT("RequestEnvironment"))) return;
+    OnEnvironmentRequested.Broadcast();
     if (EnvProgress) EnvProgress->RequestCancel();
     if (EnvExport.IsValid()) EnvExport.Wait();
     if (EnvParse.IsValid()) EnvParse.Wait();
@@ -693,6 +694,7 @@ void USCViewerSubsystem::RequestEnvironment(const FString& Folder)
     EnvParse = {};
     EnvJob.Reset();
     EnvSource.Reset();
+    EnvPlaceInTicks = 0;
     if (Environment.IsValid() && !EnvLevel)
     {
         ForgetGeometry(Environment.Get());
@@ -815,6 +817,7 @@ void USCViewerSubsystem::SetSpace(bool bInSpace)
 {
     UWorld* World = GetViewerWorld();
     if (!World) return;
+    if (!bInSpace) OnEnvironmentRequested.Broadcast();
     bSpace = bInSpace;
     if (bSpace) SetEnvironment(TEXT("none")); // no room around the ship (ShowMapHangar keeps the map's hidden in space)
     ShowMapHangar(!bSpace);
