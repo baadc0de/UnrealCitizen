@@ -77,13 +77,17 @@ shadow = custom(-160, """
         float opticalDepth = dot(weights, Fill);
         float layerKm = RenderVolumetricCloudParameters.TopRadiusKm - RenderVolumetricCloudParameters.BottomRadiusKm;
         float pathScale = abs(dot(normalize(sampleKm - center), light));
-        return float2(localWeight, opticalDepth * pathScale / (1000 * layerKm));
+        // Keep the integrated fill, with a larger mean extinction for the clamped border ray.
+        float height = MaterialExpressionCloudSampleNormAltitudeInLayer(Parameters);
+        float fill = height >= 1 - TopFraction ? opticalDepth * pathScale / (1000 * layerKm * TopFraction) : 0;
+        return float2(localWeight, fill);
     }
     #endif
     return float2(1, 0);
 """, unreal.CustomMaterialOutputType.CMOT_FLOAT2,
     ReachKm=node(unreal.MaterialExpressionScalarParameter, -900, 1170, parameter_name="ShadowReachKm"),
-    Fill=(vector(1300, "ShadowFillOpticalDepth", (0, 0, 0)), "RGBA"))
+    Fill=(vector(1300, "ShadowFillOpticalDepth", (0, 0, 0)), "RGBA"),
+    TopFraction=node(unreal.MaterialExpressionScalarParameter, -900, 1430, parameter_name="FarShadowTopFraction", default_value=0.25))
 shape = custom(0, """
     if (Shadow.x <= 0) return float4(1, 0, 0, 0);
     float3 p = DFDemote(Parameters.AbsoluteWorldPosition) * 0.00001;

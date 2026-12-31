@@ -173,6 +173,17 @@ bool FSCSkyCloudTest::RunTest(const FString&)
     const FMaterialParameterInfo ReachParameter(TEXT("ShadowReachKm"));
     float DefaultReach;
     TestTrue(TEXT("the cloud material exposes its shadow reach"), Material->GetMaterial()->GetScalarParameterValue(ReachParameter, DefaultReach));
+    float FillFraction = 1.f;
+    TestTrue(TEXT("the cloud material exposes the far shadow thickness"),
+        Material->GetMaterial()->GetScalarParameterValue(FMaterialParameterInfo(TEXT("FarShadowTopFraction")), FillFraction));
+    const FVector Noon = FSCOutdoors::ToSun(FSCOutdoors::NoonHeight, 0.f);
+    const double SunAlongGround = Noon.X;
+    const double Radius = Sky.GetAir()->GetComponent()->BottomRadius;
+    const double FillBaseRadius = Radius + Cloud->LayerBottomAltitude + Cloud->LayerHeight * (1.f - FillFraction);
+    // At the clamped border, full optical depth lasts up to the bottom of the fill.
+    const double BorderOffset = 2.0 * Light->CloudShadowExtent - Radius * SunAlongGround;
+    const double FullyShadedReach = (FMath::Sqrt(FMath::Square(FillBaseRadius) - FMath::Square(BorderOffset)) - Radius * Noon.Z) / SunAlongGround;
+    TestTrue(TEXT("the centered noon shadow gives full cover to 40 km toward the sun"), FullyShadedReach >= 40.0);
     const float SafeReach = Light->CloudShadowExtent - Snap->GetFloat();
     TArray<float> Previous;
     Previous.Init(1.f, USCCloudCoverageData::ShadowAngleCount);
