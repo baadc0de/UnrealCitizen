@@ -216,7 +216,7 @@ Key receipt is logged with an effective tick, as an edit is. A player's base is 
 
 The 4090's rows sum to 20 to 20.45 ms before upscaling, 20.4 to 20.85 in rain, with a large ship in view and shared passes counted twice [C on A] (decision 8).
 
-**The first content: 1,000 km, with moons of 300, 200 and 100 km.** At k = 21, the ground keeps about 365 MB including 130 MB for the shared piece library [C from buffer sizes]. The generator peaks at 1.28 GB on eight threads [M, process working set]. Client disk: tile cache ≤ 2 GB, kits 1-3 GB [A]. Bake: 30 s for the big body on 8 threads [M]. Edits: 0.15 GB a day (10,000 players, 20 an hour); folds write up to 2.5 GB a day [C].
+**The first content: 1,000 km, with moons of 300, 200 and 100 km.** At k = 21, the ground keeps about 365 MB including 130 MB for the shared piece library [C from buffer sizes]. The generator peaks at 1.28 GB on eight threads [M, process working set]. Client disk: stored body maps 354.6 MB per 1,000 km body (338.1 MiB: 235.0 MB ground maps + 119.5 MB six 1,024² orbit maps; reloads in 0.26 s in release) [M, 1,000 km sample pieces], tile cache ≤ 2 GB, kits 1-3 GB [A]. Bake: 30 s for the big body on 8 threads [M]. Edits: 0.15 GB a day (10,000 players, 20 an hour); folds write up to 2.5 GB a day [C].
 
 ## 11. Sites, pads, claims, interiors; asteroid fields
 

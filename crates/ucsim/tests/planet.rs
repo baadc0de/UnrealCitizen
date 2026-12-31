@@ -5,10 +5,15 @@
 //! for the life of the process. The corpus body is `Planet::test_body()`'s (10 km, the embedded sample pieces),
 //! opened with the corpus flag.
 use std::{
+    fs,
     mem::MaybeUninit,
-    ptr, thread,
+    path::{Path, PathBuf},
+    ptr,
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
     time::{Duration, Instant},
 };
+use uc_planet::cache;
 use uc_planet::paint::{Painter, rock_tint};
 use uc_planet::{CORPUS_SEED, Node, Planet, PostAddr, TILE_SIDE};
 use ucsim::*;
@@ -46,12 +51,48 @@ fn corpus(bodies: &[[u32; 4]]) -> (Vec<UcPlanetBody>, UcPlanetConfig) {
     (rows, config)
 }
 
-fn open_corpus(bodies: &[[u32; 4]]) -> *mut UcPlanet {
-    let (_rows, config) = corpus(bodies);
+fn open_corpus_with_cache(seed: u64, bodies: &[[u32; 4]], cache_dir: Option<&Path>) -> *mut UcPlanet {
+    let (_rows, mut config) = corpus(bodies);
+    config.seed = seed;
+    let path_str = cache_dir.map(|p| p.to_str().expect("utf-8 temp path").as_bytes().to_vec());
+    if let Some(ref bytes) = path_str {
+        config.cache = bytes.as_ptr();
+        config.cache_len = bytes.len() as u32;
+    }
     let mut handle = ptr::null_mut();
     assert_eq!(unsafe { uc_planet_open(&config, &mut handle) }, UC_OK, "{config:?}");
     assert!(!handle.is_null());
     handle
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ucsim-planet-cache-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn open_corpus(bodies: &[[u32; 4]]) -> *mut UcPlanet {
+    open_corpus_with_cache(CORPUS_SEED, bodies, None)
 }
 
 fn status(planet: *mut UcPlanet) -> UcPlanetStatus {
@@ -118,7 +159,8 @@ fn the_corpus_body_through_the_abi_equals_the_crate() {
 
     let planet = open_corpus(&[[0, 10_000, 0, 65_536]]);
     let out = wait_ready(planet, 60);
-    assert_eq!((out.total, out.done, out.phase, out.result), (1, 1, UC_PLANET_PHASE_READY, UC_OK));
+    assert!(out.total > 1, "status should count body steps, got {out:?}");
+    assert_eq!((out.done, out.phase, out.result), (out.total, UC_PLANET_PHASE_READY, UC_OK));
 
     // The crate's own corpus body: the same seed, body and sample pieces.
     let ground = Planet::test_body();
@@ -299,6 +341,11 @@ fn a_wrong_config_is_refused_without_a_handle() {
         cache_len: 1,
         ..good
     });
+    case("null cache with nonzero len", &UcPlanetConfig {
+        cache: ptr::null(),
+        cache_len: 4,
+        ..good
+    });
     assert_eq!(unsafe { uc_planet_open(ptr::null(), &mut handle) }, UC_INVALID);
     assert!(handle.is_null());
     assert_eq!(unsafe { uc_planet_open(&good, ptr::null_mut()) }, UC_INVALID);
@@ -312,9 +359,12 @@ fn status_moves_from_maps_to_ready_while_tiles_wait() {
     assert_eq!(unsafe { uc_planet_body(planet, 0, &mut info) }, UC_NO_DATA);
     assert_eq!(tile(planet, 0, 0, 0, 0, 0).0, UC_NO_DATA);
     let mut phases: Vec<u32> = Vec::new();
+    let mut prev_done = 0u32;
     let until = Instant::now() + Duration::from_secs(60);
     let out = loop {
         let out = status(planet);
+        assert!(out.done >= prev_done && out.done <= out.total, "non-monotonic progress: prev={prev_done} out={out:?}");
+        prev_done = out.done;
         if phases.last() != Some(&out.phase) {
             phases.push(out.phase);
         }
@@ -322,10 +372,11 @@ fn status_moves_from_maps_to_ready_while_tiles_wait() {
             break out;
         }
         assert!(Instant::now() < until, "phases {phases:?}");
-        thread::sleep(Duration::from_millis(5));
+        thread::sleep(Duration::from_millis(2));
     };
     assert_eq!(out.result, UC_OK);
-    assert_eq!(out.total, 1);
+    assert!(out.total > 1, "total steps {out:?}");
+    assert_eq!(out.done, out.total);
     assert!(
         phases.starts_with(&[UC_PLANET_PHASE_MAPS, UC_PLANET_PHASE_ORBIT])
             && phases.ends_with(&[UC_PLANET_PHASE_READY]),
@@ -338,30 +389,55 @@ fn status_moves_from_maps_to_ready_while_tiles_wait() {
 
 #[test]
 fn a_cancel_and_a_close_during_a_bake_come_back() {
-    // Four corpus bodies: a cancel takes effect between two of them (until pull request G).
+    // Cancel inside a single body while its ground maps are baking.
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        assert!(Instant::now() < until, "never caught a cancel inside body 0's maps");
+        let planet = open_corpus(&[[0, 10_000, 0, 65_536]]);
+        let mut info = UcPlanetBodyInfo::default();
+        assert_eq!(unsafe { uc_planet_cancel(planet) }, UC_OK);
+        // A second cancel is a no-op.
+        assert_eq!(unsafe { uc_planet_cancel(planet) }, UC_OK);
+        let mut out = status(planet);
+        while out.phase != UC_PLANET_PHASE_READY && out.result == UC_OK {
+            assert!(Instant::now() < until, "cancel did not take: {out:?}");
+            thread::yield_now();
+            out = status(planet);
+        }
+        let body_rc = unsafe { uc_planet_body(planet, 0, &mut info) };
+        assert_eq!(unsafe { uc_planet_close(planet) }, UC_OK);
+        if out.result == UC_PLANET_CANCELLED && out.phase == UC_PLANET_PHASE_MAPS && body_rc == UC_NO_DATA {
+            assert!(out.done < out.total);
+            break;
+        }
+    }
+
+    // Four corpus bodies: wait until body 0 is baked (no clock), then cancel inside a later body.
     let bodies: Vec<[u32; 4]> = (0..4u32).map(|id| [id, 10_000, 0, 65_536]).collect();
     let planet = open_corpus(&bodies);
-    thread::sleep(Duration::from_millis(50));
-    assert_eq!(unsafe { uc_planet_cancel(planet) }, UC_OK);
-    // A second cancel is a no-op.
-    assert_eq!(unsafe { uc_planet_cancel(planet) }, UC_OK);
     let until = Instant::now() + Duration::from_secs(60);
+    let mut info = UcPlanetBodyInfo::default();
+    while unsafe { uc_planet_body(planet, 0, &mut info) } != UC_OK {
+        assert!(Instant::now() < until, "body 0 never finished: {:?}", status(planet));
+        thread::yield_now();
+    }
+    assert_eq!(unsafe { uc_planet_cancel(planet) }, UC_OK);
     let out = loop {
         let out = status(planet);
         if out.result == UC_PLANET_CANCELLED {
             break out;
         }
         assert!(Instant::now() < until, "cancel did not take: {out:?}");
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(5));
     };
     assert_ne!(out.phase, UC_PLANET_PHASE_READY, "a cancelled bake is not ready");
+    assert!(out.done < out.total);
     // What was baked stays answerable; the bodies the cancel overtook never are.
-    let mut info = UcPlanetBodyInfo::default();
     assert_eq!(unsafe { uc_planet_body(planet, 0, &mut info) }, UC_OK);
     assert_eq!(unsafe { uc_planet_body(planet, 3, &mut info) }, UC_NO_DATA);
     assert_eq!(unsafe { uc_planet_close(planet) }, UC_OK);
 
-    // A close during a bake cancels, waits for the body being baked, and comes back.
+    // A close during a bake cancels inside the body, joins, and comes back.
     let planet = open_corpus(&[[0, 10_000, 0, 65_536]]);
     let start = Instant::now();
     assert_eq!(unsafe { uc_planet_close(planet) }, UC_OK);
@@ -457,4 +533,128 @@ fn a_cancel_during_the_last_bodys_orbit_maps_is_answered() {
             }
         }
     }
+}
+
+#[test]
+fn second_open_with_same_cache_folder_loads_without_baking() {
+    let dir = TempDir::new("reload");
+    let bodies = [[0, 10_000, 0, 65_536]];
+    let baked_level = 8u32;
+
+    let first = open_corpus_with_cache(CORPUS_SEED, &bodies, Some(dir.path()));
+    let s1 = wait_ready(first, 60);
+    assert_eq!(planet_cache_report(first), Some((1, 0, Vec::new())));
+    let (rc1, head1, posts1) = tile(first, 0, 2, 4, 3, 2);
+    assert_eq!(rc1, UC_OK);
+    let mut bound1 = [0i32; 2];
+    assert_eq!(unsafe { uc_planet_bound(first, 0, 0, 6, 3, 4, bound1.as_mut_ptr()) }, UC_OK);
+    let maps1: Vec<_> = (0..6u32).map(|f| map(first, 0, f, baked_level)).collect();
+    assert!(maps1.iter().all(|(rc, _)| *rc == UC_OK));
+    assert_eq!(unsafe { uc_planet_close(first) }, UC_OK);
+
+    // Second open with the same folder loads from disk and never bakes (verified by count, no clock).
+    let second = open_corpus_with_cache(CORPUS_SEED, &bodies, Some(dir.path()));
+    let s2 = wait_ready(second, 60);
+    assert_eq!(planet_cache_report(second), Some((0, 1, Vec::new())));
+    assert_eq!(s2.done, s2.total);
+    assert_eq!(s2.map_digests[0], s1.map_digests[0]);
+    assert_eq!(s2.pieces_digest, s1.pieces_digest);
+
+    let (rc2, head2, posts2) = tile(second, 0, 2, 4, 3, 2);
+    assert_eq!(rc2, UC_OK);
+    assert_eq!(head2, head1);
+    assert_eq!(posts2, posts1);
+    let mut bound2 = [0i32; 2];
+    assert_eq!(unsafe { uc_planet_bound(second, 0, 0, 6, 3, 4, bound2.as_mut_ptr()) }, UC_OK);
+    assert_eq!(bound2, bound1);
+    for f in 0..6u32 {
+        let (rc, texels) = map(second, 0, f, baked_level);
+        assert_eq!(rc, UC_OK);
+        assert_eq!(texels, maps1[f as usize].1, "orbit face {f}");
+    }
+    assert_eq!(unsafe { uc_planet_close(second) }, UC_OK);
+}
+
+#[test]
+fn damaged_cut_seed_and_version_cache_files_are_refused_and_rebuilt() {
+    let dir = TempDir::new("rebuild");
+    // Smallest test body (1 km, k = 12) so six bake/reload cycles finish well under a second.
+    let bodies = [[0, 1_000, 0, 65_536]];
+    let file = cache::file_path(dir.path(), 0);
+
+    // Initial cold bake writes the cache file.
+    let init = open_corpus_with_cache(CORPUS_SEED, &bodies, Some(dir.path()));
+    let init_status = wait_ready(init, 60);
+    assert_eq!(planet_cache_report(init), Some((1, 0, Vec::new())));
+    assert_eq!(unsafe { uc_planet_close(init) }, UC_OK);
+    let good = fs::read(&file).unwrap();
+
+    let expect_rebuilt = |seed: u64, what: &str, needle: &str| {
+        let handle = open_corpus_with_cache(seed, &bodies, Some(dir.path()));
+        let st = wait_ready(handle, 60);
+        let (baked, loaded, refusals) = planet_cache_report(handle).unwrap();
+        assert_eq!((baked, loaded), (1, 0), "{what}: expected rebuild");
+        assert_eq!(refusals.len(), 1, "{what}: expected one refusal reason, got {refusals:?}");
+        assert!(
+            refusals[0].to_ascii_lowercase().contains(needle),
+            "{what}: reason {:?} did not mention {needle:?}",
+            refusals[0]
+        );
+        assert_eq!(unsafe { uc_planet_close(handle) }, UC_OK);
+        // The repaired file loads cleanly on the immediately following open.
+        let again = open_corpus_with_cache(seed, &bodies, Some(dir.path()));
+        let st2 = wait_ready(again, 60);
+        assert_eq!(planet_cache_report(again), Some((0, 1, Vec::new())), "{what}: reload after rebuild");
+        assert_eq!(st2.map_digests[0], st.map_digests[0]);
+        assert_eq!(unsafe { uc_planet_close(again) }, UC_OK);
+        st
+    };
+
+    // 1. Flipped byte in payload (Texel.h: any i32 is syntactically valid, so only the checksum catches it).
+    let mut flipped = good.clone();
+    flipped[cache::HEADER_SIZE] ^= 0x55;
+    fs::write(&file, &flipped).unwrap();
+    let st = expect_rebuilt(CORPUS_SEED, "flipped byte", "checksum");
+    assert_eq!(st.map_digests[0], init_status.map_digests[0]);
+
+    // 1b. Flipped byte in the last orbit texel (rock_tint: also caught only by checksum).
+    let mut flipped_end = good.clone();
+    *flipped_end.last_mut().unwrap() ^= 0x01;
+    fs::write(&file, &flipped_end).unwrap();
+    let st = expect_rebuilt(CORPUS_SEED, "flipped tail byte", "checksum");
+    assert_eq!(st.map_digests[0], init_status.map_digests[0]);
+
+    // 2. Cut file.
+    fs::write(&file, &good[..good.len() / 3]).unwrap();
+    let st = expect_rebuilt(CORPUS_SEED, "cut file", "truncated");
+    assert_eq!(st.map_digests[0], init_status.map_digests[0]);
+
+    // 3. Another version (generator version patched to 0).
+    let mut old_ver = good.clone();
+    old_ver[12..16].copy_from_slice(&0u32.to_le_bytes());
+    fs::write(&file, &old_ver).unwrap();
+    let st = expect_rebuilt(CORPUS_SEED, "older generator version", "version");
+    assert_eq!(st.map_digests[0], init_status.map_digests[0]);
+
+    // 4. Another seed -> refused, rebuilt with the new seed's ground, then loaded on next open.
+    let other_seed = CORPUS_SEED ^ 0x1020_3040;
+    let other_st = expect_rebuilt(other_seed, "another seed", "seed");
+    assert_ne!(other_st.map_digests[0], init_status.map_digests[0]);
+}
+
+#[test]
+fn empty_cache_writes_nothing() {
+    let dir = TempDir::new("empty");
+    let (_rows, mut cfg_empty_ptr) = corpus(&[[0, 1_000, 0, 65_536]]);
+    // Non-null pointer with zero length must also count as empty.
+    let path_bytes = dir.path().to_str().unwrap().as_bytes();
+    cfg_empty_ptr.cache = path_bytes.as_ptr();
+    cfg_empty_ptr.cache_len = 0;
+
+    let mut handle = ptr::null_mut();
+    assert_eq!(unsafe { uc_planet_open(&cfg_empty_ptr, &mut handle) }, UC_OK);
+    wait_ready(handle, 60);
+    assert_eq!(planet_cache_report(handle), Some((1, 0, Vec::new())));
+    assert_eq!(unsafe { uc_planet_close(handle) }, UC_OK);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
