@@ -182,6 +182,7 @@ private:
     bool bBottomRadiusUpdated = false;
     FString GroundContentRoot;
     FString GroundMaterialKind = TEXT("none");
+    FString OrbitKeyHex;
     bool bOrbitMapsMatched = false;
 
     FSCPlanetBoundCache BoundCache;

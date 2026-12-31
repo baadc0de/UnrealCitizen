@@ -3,20 +3,21 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
-#include "Engine/Texture2DArray.h"
-#include "Engine/TexturePlatformData.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "GameFramework/WorldSettings.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Planet/SCPlanetLattice.h"
 #include "Planet/UCPlanetGround.h"
 #include "Planet/UCPlanetHost.h"
+#include "Planet/UCPlanetOrbitKey.h"
 #include "Planet/UCPlanetRpc.h"
 #include "SCTerrainTile.h"
 
@@ -94,32 +95,37 @@ bool PumpUntil(AUCPlanetHost* Host, TFunctionRef<bool()> Cond, double TimeoutS =
     return Cond();
 }
 
-/** Tiny bit writer for constructing known BC7 test blocks (pixel 0 verification). */
-struct FTestBitWriter
+FString QueryCorpusOrbitKeyHex(uint64 Seed, uint32 RadiusM, double SunLatRad)
 {
-    uint64 Lo = 0;
-    uint64 Hi = 0;
-    int32 Pos = 0;
-    void Write(uint32 Val, int32 Bits)
-    {
-        const uint64 Masked = uint64(Val) & ((1ULL << Bits) - 1ULL);
-        if (Pos < 64)
-        {
-            Lo |= Masked << Pos;
-            if (Pos + Bits > 64) Hi |= Masked >> (64 - Pos);
-        }
-        else
-        {
-            Hi |= Masked << (Pos - 64);
-        }
-        Pos += Bits;
-    }
-    void ToBlock(uint8 (&Out)[16]) const
-    {
-        FMemory::Memcpy(Out, &Lo, 8);
-        FMemory::Memcpy(Out + 8, &Hi, 8);
-    }
-};
+    UcPlanetConfig Cfg = UCSim::Record<UcPlanetConfig>();
+    UcPlanetBody Spec{};
+    Spec.id = 0; Spec.radius_m = RadiusM; Spec.sea_mm = 0; Spec.relief_q16 = 65536;
+    Cfg.seed = Seed;
+    Cfg.bodies = &Spec; Cfg.body_count = 1; Cfg.threads = 4; Cfg.corpus = 1;
+    Cfg.sun_lat_q22 = FMath::RoundToInt32(SunLatRad * double(1u << 22));
+    uint32 Code = 0;
+    TUniquePtr<FUCPlanet> Planet = FUCPlanet::Open(Cfg, Code);
+    if (!Planet) return FString();
+    UcPlanetStatus St = UCSim::Record<UcPlanetStatus>();
+    const double Deadline = FPlatformTime::Seconds() + 60.0;
+    while (Planet->Status(St) == UC_OK && St.phase != UC_PLANET_PHASE_READY && FPlatformTime::Seconds() < Deadline)
+        FPlatformProcess::Sleep(0.002f);
+    UcPlanetBodyInfo Info = UCSim::Record<UcPlanetBodyInfo>();
+    if (Planet->Body(0, Info) != UC_OK || Info.size < UC_PLANET_BODY_INFO_SIZE_V3_1) return FString();
+    FString Hex;
+    Hex.Reserve(64);
+    for (int32 I = 0; I < 32; ++I) Hex.Appendf(TEXT("%02x"), Info.orbit_key[I]);
+    Planet->Close();
+    return Hex;
+}
+
+void AttachOrbitKey(UTexture* Texture, const FString& Hex)
+{
+    Texture->RemoveUserDataOfClass(UUCPlanetOrbitKey::StaticClass());
+    auto* Key = NewObject<UUCPlanetOrbitKey>(Texture);
+    Key->DigestHex = Hex;
+    Texture->AddAssetUserData(Key);
+}
 } // namespace
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetHostLifecycleTest, "UnrealCitizen.Planet.HostLifecycle", HostTestFlags)
@@ -230,111 +236,50 @@ bool FUCPlanetGroundMaterialTest::RunTest(const FString&)
 {
     if (!TestTrue(TEXT("ucsim supports UC_CAP_PLANET"), UCSim::HasPlanet())) return false;
 
-    // 1. Verify BC7 pixel-(0,0) decoder on known Mode 6, Mode 5 (rotated), and reserved 0x00 blocks.
+    // 1. Verify ucsim orbit_key identity matching: same body matches; different seed, radius, or sun latitude does not;
+    //    untagged textures or mismatched BodyNormal/BodyAlbedo keys are refused.
     {
-        uint8 ZeroBlock[16] = {};
-        FColor Out;
-        TestFalse(TEXT("BC7 reserved mode 0x00 rejected"), UCPlanetGround::DecodeBC7Pixel0(ZeroBlock, Out));
+        const uint64 BaseSeed = uint64(0x7C3A91E500000001ULL);
+        const FString BaseKey = QueryCorpusOrbitKeyHex(BaseSeed, 10000, 0.18);
+        const FString SameKey = QueryCorpusOrbitKeyHex(BaseSeed, 10000, 0.18);
+        const FString OtherSeedKey = QueryCorpusOrbitKeyHex(BaseSeed ^ 1ULL, 10000, 0.18);
+        const FString OtherRadiusKey = QueryCorpusOrbitKeyHex(BaseSeed, 11000, 0.18);
+        const FString OtherSunKey = QueryCorpusOrbitKeyHex(BaseSeed, 10000, 0.0);
 
-        // Mode 6: (R,G,B,A) = (200, 100, 50, 254), P0=0, P1=1, anchor index = 0.
-        FTestBitWriter W6;
-        W6.Write(0x40u, 7);          // mode 6 (6 zeros + 1)
-        W6.Write(100u, 7); W6.Write(100u, 7); // R0, R1
-        W6.Write(50u, 7);  W6.Write(50u, 7);  // G0, G1
-        W6.Write(25u, 7);  W6.Write(25u, 7);  // B0, B1
-        W6.Write(127u, 7); W6.Write(127u, 7); // A0, A1
-        W6.Write(0u, 1);   W6.Write(1u, 1);   // P0, P1
-        W6.Write(0u, 3);                      // pixel 0 anchor index (4-1 = 3 bits)
-        uint8 B6[16]; W6.ToBlock(B6);
-        TestTrue(TEXT("BC7 mode 6 decoded"), UCPlanetGround::DecodeBC7Pixel0(B6, Out));
-        TestEqual(TEXT("BC7 mode 6 R"), Out.R, uint8(200));
-        TestEqual(TEXT("BC7 mode 6 G"), Out.G, uint8(100));
-        TestEqual(TEXT("BC7 mode 6 B"), Out.B, uint8(50));
-        TestEqual(TEXT("BC7 mode 6 A"), Out.A, uint8(254));
+        FString Parsed;
+        TestTrue(TEXT("ucsim returns valid 64-hex orbit_key"), UUCPlanetOrbitKey::ParseHex(BaseKey, Parsed));
+        TestEqual(TEXT("same body produces identical orbit_key"), SameKey, BaseKey);
+        TestNotEqual(TEXT("different seed changes orbit_key"), OtherSeedKey, BaseKey);
+        TestNotEqual(TEXT("different radius changes orbit_key"), OtherRadiusKey, BaseKey);
+        TestNotEqual(TEXT("different sun latitude changes orbit_key"), OtherSunKey, BaseKey);
 
-        // Mode 5 with rotation=2 (swaps G and A): unrotated (R=170, G=255, B=85, A=128) -> output (170, 128, 85, 255).
-        FTestBitWriter W5;
-        W5.Write(0x20u, 6);          // mode 5
-        W5.Write(2u, 2);             // rotation 2: swap G and A
-        W5.Write(85u, 7);  W5.Write(85u, 7);  // R -> (85<<1)|(85>>6) = 171
-        W5.Write(127u, 7); W5.Write(127u, 7); // G -> 255
-        W5.Write(42u, 7);  W5.Write(42u, 7);  // B -> 84
-        W5.Write(128u, 8); W5.Write(128u, 8); // A -> 128
-        W5.Write(0u, 1);                      // color anchor index (2-1 = 1 bit)
-        W5.Write(0u, 30);                     // remaining 15 * 2 color index bits
-        W5.Write(0u, 1);                      // alpha anchor index (2-1 = 1 bit)
-        uint8 B5[16]; W5.ToBlock(B5);
-        TestTrue(TEXT("BC7 mode 5 decoded"), UCPlanetGround::DecodeBC7Pixel0(B5, Out));
-        TestEqual(TEXT("BC7 mode 5 R"), Out.R, uint8(171));
-        TestEqual(TEXT("BC7 mode 5 G (swapped with A)"), Out.G, uint8(128));
-        TestEqual(TEXT("BC7 mode 5 B"), Out.B, uint8(84));
-        TestEqual(TEXT("BC7 mode 5 A (swapped with G)"), Out.A, uint8(255));
-    }
+        UMaterialInterface* GroundBase = LoadObject<UMaterialInterface>(
+            nullptr, TEXT("/SCBridge/Materials/MI_SC_Ground_TwoSided.MI_SC_Ground_TwoSided"));
+        if (!TestNotNull(TEXT("MI_SC_Ground_TwoSided loaded"), GroundBase)) return false;
 
-    // 2. Verify OrbitNormalTextureMatchesBody accepts a matching body's orbit maps and rejects another body's.
-    {
-        UcPlanetConfig Cfg = UCSim::Record<UcPlanetConfig>();
-        UcPlanetBody Spec{};
-        Spec.id = 0; Spec.radius_m = 10000; Spec.sea_mm = 0; Spec.relief_q16 = 65536;
-        Cfg.seed = uint64(0x7C3A91E500000001ULL);
-        Cfg.bodies = &Spec; Cfg.body_count = 1; Cfg.threads = 4; Cfg.corpus = 1;
-        uint32 Code = 0;
-        TUniquePtr<FUCPlanet> Planet = FUCPlanet::Open(Cfg, Code);
-        if (!TestNotNull(TEXT("corpus planet opened"), Planet.Get())) return false;
-        UcPlanetStatus St = UCSim::Record<UcPlanetStatus>();
-        const double Deadline = FPlatformTime::Seconds() + 60.0;
-        while (Planet->Status(St) == UC_OK && St.phase != UC_PLANET_PHASE_READY && FPlatformTime::Seconds() < Deadline)
-            FPlatformProcess::Sleep(0.002f);
-        UcPlanetBodyInfo Info = UCSim::Record<UcPlanetBodyInfo>();
-        if (!TestEqual(TEXT("corpus body info"), Planet->Body(0, Info), uint32(UC_OK))) return false;
-
-        const uint32 Level = FMath::Min<uint32>(10u, Info.k - 6u);
-        const int32 Side = 1 << Level;
-        UTexture2DArray* MatchTex = UTexture2DArray::CreateTransient(Side, Side, 6, PF_B8G8R8A8);
-        UTexture2DArray* WrongTex = UTexture2DArray::CreateTransient(Side, Side, 6, PF_B8G8R8A8);
-        if (!TestNotNull(TEXT("transient textures created"), MatchTex) || !TestNotNull(TEXT("wrong tex"), WrongTex)) return false;
-
-        auto FillNormals = [&](UTexture2DArray* Tex, bool bInvertTangents) {
-            FTexture2DMipMap& Mip = Tex->GetPlatformData()->Mips[0];
-            uint8* Dst = static_cast<uint8*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
-            TArray<UcPlanetTexel> Texels;
-            for (uint32 Face = 0; Face < 6; ++Face)
-            {
-                Planet->Map(0, Face, Level, Texels);
-                uint8* Slice = Dst + int64(Face) * Side * Side * 4;
-                for (int32 Y = 0; Y < Side; ++Y)
-                {
-                    for (int32 X = 0; X < Side; ++X)
-                    {
-                        const UcPlanetTexel& T = Texels[Y * Side + X];
-                        int32 Nx = T.normal_q15[0], Ny = T.normal_q15[1], Nz = T.normal_q15[2];
-                        if (bInvertTangents)
-                        {
-                            // Rotate face normals by swapping X/Y/Z components across faces -> simulates a foreign body.
-                            const int32 Tmp = Nx; Nx = -Ny; Ny = Nz; Nz = Tmp;
-                        }
-                        const uint8 R = uint8(FMath::Clamp(FMath::RoundToInt32((double(Nx) / 32767.0 + 1.0) * 127.5), 0, 255));
-                        const uint8 G = uint8(FMath::Clamp(FMath::RoundToInt32((double(Ny) / 32767.0 + 1.0) * 127.5), 0, 255));
-                        const uint8 B = uint8(FMath::Clamp(FMath::RoundToInt32((double(Nz) / 32767.0 + 1.0) * 127.5), 0, 255));
-                        uint8* Px = Slice + (int64(Y) * Side + X) * 4;
-                        Px[0] = B; Px[1] = G; Px[2] = R; Px[3] = 255; // PF_B8G8R8A8
-                    }
-                }
-            }
-            Mip.BulkData.Unlock();
-        };
-        FillNormals(MatchTex, false);
-        FillNormals(WrongTex, true);
+        UMaterialInstanceDynamic* SynthBody = UMaterialInstanceDynamic::Create(GroundBase, GetTransientPackage());
+        UTexture2D* TexAlbedo = UTexture2D::CreateTransient(4, 4, PF_B8G8R8A8);
+        UTexture2D* TexNormal = UTexture2D::CreateTransient(4, 4, PF_B8G8R8A8);
+        SynthBody->SetTextureParameterValue(TEXT("BodyAlbedo"), TexAlbedo);
+        SynthBody->SetTextureParameterValue(TEXT("BodyNormal"), TexNormal);
 
         FString Detail;
-        TestTrue(TEXT("matching orbit normals accepted: ") + Detail,
-                 UCPlanetGround::OrbitNormalTextureMatchesBody(*MatchTex, *Planet, 0, Info.k, Detail));
-        TestFalse(TEXT("foreign-body orbit normals rejected: ") + Detail,
-                  UCPlanetGround::OrbitNormalTextureMatchesBody(*WrongTex, *Planet, 0, Info.k, Detail));
-        Planet->Close();
+        TestFalse(TEXT("untagged orbit textures rejected"), UCPlanetGround::OrbitMapsMatchKey(SynthBody, BaseKey, Detail));
+
+        AttachOrbitKey(TexAlbedo, BaseKey);
+        AttachOrbitKey(TexNormal, BaseKey);
+        TestTrue(TEXT("matching orbit key accepted: ") + Detail,
+                 UCPlanetGround::OrbitMapsMatchKey(SynthBody, BaseKey, Detail));
+        TestFalse(TEXT("different seed rejected"), UCPlanetGround::OrbitMapsMatchKey(SynthBody, OtherSeedKey, Detail));
+        TestFalse(TEXT("different radius rejected"), UCPlanetGround::OrbitMapsMatchKey(SynthBody, OtherRadiusKey, Detail));
+        TestFalse(TEXT("different sun latitude rejected"), UCPlanetGround::OrbitMapsMatchKey(SynthBody, OtherSunKey, Detail));
+
+        AttachOrbitKey(TexNormal, OtherSeedKey);
+        TestFalse(TEXT("disagreeing BodyAlbedo and BodyNormal keys rejected"),
+                  UCPlanetGround::OrbitMapsMatchKey(SynthBody, BaseKey, Detail));
     }
 
-    // 3. Host material selection: corpus body refuses foreign orbit maps and selects MI_SC_PlanetGround when
+    // 2. Host material selection: corpus body refuses foreign orbit maps and selects MI_SC_PlanetGround when
     //    /Game/SC/Planet is prepared, and falls back to plain rock when the prepared folder is missing.
     FPlanetTestWorld TestWorld;
     UWorld* World = TestWorld.World;
@@ -378,7 +323,7 @@ bool FUCPlanetGroundMaterialTest::RunTest(const FString&)
         UCPlanetRpc::Dispatch(World, TEXT("/planet/unload"), MakeShared<FJsonObject>());
     }
 
-    // 4. Missing prepared folder falls back cleanly to plain rock ("fallback").
+    // 3. Missing prepared folder falls back cleanly to plain rock ("fallback").
     {
         const TSharedRef<FJsonObject> Res = UCPlanetRpc::Dispatch(World, TEXT("/planet/load"), MakeCorpusLoadJson());
         if (!TestTrue(TEXT("load corpus for fallback check"), Res->GetBoolField(TEXT("ok")))) return false;

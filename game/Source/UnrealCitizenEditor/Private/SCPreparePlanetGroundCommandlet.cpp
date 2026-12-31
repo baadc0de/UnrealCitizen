@@ -8,6 +8,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Planet/UCPlanetOrbitKey.h"
 #include "RenderCooker/TextureBuildData.h"
 #include "SCMaterialBuilder.h"
 #include "SCPackageSource.h"
@@ -107,7 +108,18 @@ UTexture2D* PersistLayer(FSCDecodedTexture&& Decoded, const FString& Folder, FSt
     return Save(*Texture, Error) ? Texture : nullptr;
 }
 
-void ConfigureOrbitArray(UTexture2DArray& Texture, const TArray64<uint8>& Pixels, int32 Edge, bool bColour)
+bool ReadOrbitKey(const FString& Orbit, FString& OutKeyHex, FString& Error)
+{
+    FString Raw;
+    if (!FFileHelper::LoadFileToString(Raw, *(Orbit / TEXT("key.txt"))) || !UUCPlanetOrbitKey::ParseHex(Raw, OutKeyHex))
+    {
+        Error = TEXT("the orbit export needs a 64-hex-digit key.txt from ground_maps");
+        return false;
+    }
+    return true;
+}
+
+void ConfigureOrbitArray(UTexture2DArray& Texture, const TArray64<uint8>& Pixels, int32 Edge, bool bColour, const FString& KeyHex)
 {
     Texture.bSourceGeneratedFromSourceTexturesArray = false;
     auto& Build = Texture.GetPartial<FTextureBuildData>();
@@ -117,12 +129,16 @@ void ConfigureOrbitArray(UTexture2DArray& Texture, const TArray64<uint8>& Pixels
     Texture.CompressionSettings = TC_BC7;
     Texture.NeverStream = true; // Mesh UVs cannot predict residency for the projected face lookup.
     Texture.AddressX = Texture.AddressY = Texture.AddressZ = TA_Clamp;
+    Texture.RemoveUserDataOfClass(UUCPlanetOrbitKey::StaticClass());
+    auto* KeyData = NewObject<UUCPlanetOrbitKey>(&Texture);
+    KeyData->DigestHex = KeyHex;
+    Texture.AddAssetUserData(KeyData);
 }
 
-UTexture2DArray* OrbitArray(const FString& Name, const TArray64<uint8>& Pixels, int32 Edge, bool bColour, FString& Error)
+UTexture2DArray* OrbitArray(const FString& Name, const TArray64<uint8>& Pixels, int32 Edge, bool bColour, const FString& KeyHex, FString& Error)
 {
     auto* Texture = Asset<UTexture2DArray>(Name);
-    ConfigureOrbitArray(*Texture, Pixels, Edge, bColour);
+    ConfigureOrbitArray(*Texture, Pixels, Edge, bColour, KeyHex);
     Texture->PostEditChange();
     return Save(*Texture, Error) ? Texture : nullptr;
 }
@@ -139,6 +155,8 @@ bool Prepare(const FString& Folder, const FString& Orbit, FString& Error)
         Error = TEXT("the orbit export needs a power-of-two edge.txt between 2 and 2048");
         return false;
     }
+    FString KeyHex;
+    if (!ReadOrbitKey(Orbit, KeyHex, Error)) return false;
     TArray64<uint8> Albedo, Normal;
     const int64 Size = int64(Edge) * Edge * 6 * 4;
     if (!FFileHelper::LoadFileToArray(Albedo, *(Orbit / TEXT("albedo.bgra"))) || Albedo.Num() != Size ||
@@ -180,8 +198,8 @@ bool Prepare(const FString& Folder, const FString& Orbit, FString& Error)
             return false;
         }
 
-    auto* BodyColour = OrbitArray(TEXT("T_PlanetOrbitColour"), Albedo, Edge, true, Error);
-    auto* BodyNormal = BodyColour ? OrbitArray(TEXT("T_PlanetOrbitNormal"), Normal, Edge, false, Error) : nullptr;
+    auto* BodyColour = OrbitArray(TEXT("T_PlanetOrbitColour"), Albedo, Edge, true, KeyHex, Error);
+    auto* BodyNormal = BodyColour ? OrbitArray(TEXT("T_PlanetOrbitNormal"), Normal, Edge, false, KeyHex, Error) : nullptr;
     if (!BodyNormal) return false;
 
     auto* Material = Asset<UMaterialInstanceConstant>(TEXT("MI_SC_PlanetGround"));
@@ -238,12 +256,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCOrbitArrayCompressionTest, "UnrealCitizen.Pr
 bool FSCOrbitArrayCompressionTest::RunTest(const FString&)
 {
     constexpr int32 Edge = 4;
+    const FString SampleKey = TEXT("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
     TArray64<uint8> Pixels;
     Pixels.Init(128, Edge * Edge * 6 * 4);
     auto* Colour = NewObject<UTexture2DArray>();
     auto* Normal = NewObject<UTexture2DArray>();
-    ConfigureOrbitArray(*Colour, Pixels, Edge, true);
-    ConfigureOrbitArray(*Normal, Pixels, Edge, false);
+    ConfigureOrbitArray(*Colour, Pixels, Edge, true, SampleKey);
+    ConfigureOrbitArray(*Normal, Pixels, Edge, false, SampleKey);
     TestEqual(TEXT("orbit colour compression"), Colour->CompressionSettings.GetValue(), TC_BC7);
     TestEqual(TEXT("orbit normal compression"), Normal->CompressionSettings.GetValue(), TC_BC7);
     TestEqual(TEXT("orbit colour mip filter"), Colour->GetPartial<FTextureBuildData>().MipGenSettings.GetValue(), TMGS_SimpleAverage);
@@ -252,6 +271,47 @@ bool FSCOrbitArrayCompressionTest::RunTest(const FString&)
     TestTrue(TEXT("orbit normal mip chain stays resident"), Normal->NeverStream);
     TestTrue(TEXT("orbit colour is sRGB"), Colour->SRGB);
     TestFalse(TEXT("orbit normals are linear"), Normal->SRGB);
+    const auto* ColourKey = Cast<UUCPlanetOrbitKey>(Colour->GetAssetUserDataOfClass(UUCPlanetOrbitKey::StaticClass()));
+    const auto* NormalKey = Cast<UUCPlanetOrbitKey>(Normal->GetAssetUserDataOfClass(UUCPlanetOrbitKey::StaticClass()));
+    TestTrue(TEXT("orbit colour carries key user data"), ColourKey && ColourKey->DigestHex == SampleKey);
+    TestTrue(TEXT("orbit normal carries key user data"), NormalKey && NormalKey->DigestHex == SampleKey);
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPreparePlanetGroundKeyTest, "UnrealCitizen.Planet.PrepareGroundKey",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCPreparePlanetGroundKeyTest::RunTest(const FString&)
+{
+    const FString TempDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectIntermediateDir() / TEXT("PlanetPrepKeyTest"));
+    IFileManager::Get().DeleteDirectory(*TempDir, false, true);
+    IFileManager::Get().MakeDirectory(*TempDir, true);
+    struct FDirGuard { FString Path; ~FDirGuard() { IFileManager::Get().DeleteDirectory(*Path, false, true); } } Cleanup{TempDir};
+
+    // Missing key.txt must be refused in one line.
+    FString KeyHex, Error;
+    TestFalse(TEXT("missing key.txt refused"), ReadOrbitKey(TempDir, KeyHex, Error));
+    TestTrue(TEXT("missing key error is one line"), !Error.IsEmpty() && !Error.Contains(TEXT("\n")));
+
+    // Malformed key.txt must be refused in one line.
+    FFileHelper::SaveStringToFile(TEXT("not-a-64-hex-digest\n"), *(TempDir / TEXT("key.txt")));
+    Error.Empty();
+    TestFalse(TEXT("malformed key.txt refused"), ReadOrbitKey(TempDir, KeyHex, Error));
+    TestTrue(TEXT("malformed key error is one line"), !Error.IsEmpty() && !Error.Contains(TEXT("\n")));
+
+    // Valid uppercase 64-hex key.txt is accepted, canonicalized to lowercase, and persisted via ConfigureOrbitArray.
+    const FString UpperKey = TEXT("ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789");
+    FFileHelper::SaveStringToFile(UpperKey + TEXT("\r\n"), *(TempDir / TEXT("key.txt")));
+    Error.Empty();
+    TestTrue(TEXT("valid key.txt accepted"), ReadOrbitKey(TempDir, KeyHex, Error));
+    TestEqual(TEXT("key canonicalized to lowercase"), KeyHex, UpperKey.ToLower());
+
+    TArray64<uint8> Pixels;
+    Pixels.Init(128, 4 * 4 * 6 * 4);
+    auto* Tex = NewObject<UTexture2DArray>();
+    ConfigureOrbitArray(*Tex, Pixels, 4, false, KeyHex);
+    const auto* Stored = Cast<UUCPlanetOrbitKey>(Tex->GetAssetUserDataOfClass(UUCPlanetOrbitKey::StaticClass()));
+    TestTrue(TEXT("stored user data matches parsed key"), Stored && Stored->DigestHex == KeyHex);
+    return !HasAnyErrors();
 }
 #endif

@@ -278,6 +278,7 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     SetActorLocationAndRotation(FVector::ZeroVector, FQuat::Identity, false, nullptr, ETeleportType::TeleportPhysics);
     GroundMaterial = nullptr;
     GroundMaterialKind = TEXT("pending");
+    OrbitKeyHex.Empty();
     bOrbitMapsMatched = false;
     InstallSceneAndSky();
 
@@ -876,10 +877,10 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
         SelectionBody.LeafLevel = uint8(BodyInfo.levels - 1);
         SelectionBody.CoarsestLevel = 0;
         SelectionBody.PlainRateTilesPerSec = 30.0;
+        OrbitKeyHex = (BodyInfo.size >= UC_PLANET_BODY_INFO_SIZE_V3_1) ? DigestHex(BodyInfo.orbit_key) : FString();
         FString GroundDetail;
         GroundMaterial = UCPlanetGround::ResolveMaterial(
-            this, GroundContentRoot, *Workers->Planet, 0, BodyInfo.k, LoadParams.SeaMm,
-            GroundMaterialKind, bOrbitMapsMatched, GroundDetail);
+            this, GroundContentRoot, OrbitKeyHex, GroundMaterialKind, bOrbitMapsMatched, GroundDetail);
         bBakeReady = true;
         ApplyPoseNow();
         UE_LOGF(LogUCPlanetHost, Display, "PLANET_READY radius_m=%u k=%u levels=%u ground=%ls (%ls)",
@@ -1204,6 +1205,7 @@ TSharedRef<FJsonObject> AUCPlanetHost::StatusJson() const
     TSharedRef<FJsonObject> Digests = MakeShared<FJsonObject>();
     Digests->SetStringField(TEXT("pieces"), DigestHex(LastBakeStatus.pieces_digest));
     Digests->SetStringField(TEXT("map"), DigestHex(LastBakeStatus.map_digests[0]));
+    if (!OrbitKeyHex.IsEmpty()) Digests->SetStringField(TEXT("orbit_key"), OrbitKeyHex);
     Digests->SetNumberField(TEXT("generator_version"), double(LastBakeStatus.generator_version));
     O->SetObjectField(TEXT("digests"), Digests);
 
@@ -1282,6 +1284,7 @@ void AUCPlanetHost::Unload()
     PoseGeneration = 0;
     GroundMaterial = nullptr;
     GroundMaterialKind = TEXT("none");
+    OrbitKeyHex.Empty();
     bOrbitMapsMatched = false;
 
     UWorld* World = GetWorld();
