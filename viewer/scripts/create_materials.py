@@ -1813,8 +1813,12 @@ def planet_face_function():
     f4 = unreal.CustomMaterialOutputType.CMOT_FLOAT4
     frame = custom(FACE_FRAME, f4, -400, 0, Direction=direction)
     lookup = custom(FACE, f3, 0, 0, Frame=frame)
-    # Keep the look-up usable on its own, including where pixel derivatives do not exist.
-    gradients = custom(FACE_GRADIENTS, f4, 0, 220, Direction=direction, Frame=frame)
+    # Material derivatives carry the analytic gradients into Nanite compute shaders.
+    dx = create(unreal.MaterialExpressionDDX, -400, 200)
+    dy = create(unreal.MaterialExpressionDDY, -400, 360)
+    connect(direction, dx)
+    connect(direction, dy)
+    gradients = custom(FACE_GRADIENTS, f4, 0, 220, DX=dx, DY=dy, Frame=frame)
     zero = create(unreal.MaterialExpressionConstant, 320, 570)
     for name, row, channels in (("UVFace", 0, ""), ("UVdx", 220, "rg"), ("UVdy", 420, "ba")):
         source = lookup
@@ -2024,7 +2028,8 @@ def ground_master():
 
     body_albedo = orbit_map("BodyAlbedo", ground_array("T_SC_GroundBodyDefault", g.white), ST.SAMPLERTYPE_COLOR)
     body_normal = orbit_map("BodyNormal", ground_array("T_SC_GroundBodyNormalDefault", g.grey_linear), ST.SAMPLERTYPE_LINEAR_COLOR)
-    body_normal = g.transform(g.sub(g.mul(body_normal, g.const(2.0)), g.const(1.0)), "WORLD", "TANGENT")
+    body_normal = g.normalize(g.sub(g.mul(body_normal, g.const(2.0)), g.const(1.0)))
+    body_normal = g.transform(body_normal, "WORLD", "TANGENT")
     fade = g.custom("return smoothstep(Start, End, D * 0.01);", f1, D=distance,
                     Start=g.scalar("BodyFadeStartM", 150000.0, "Planet"), End=g.scalar("BodyFadeEndM", 300000.0, "Planet"))
     albedo = ground_choice("PlanetBody", g.lerp(albedo, body_albedo, fade), albedo)

@@ -1,5 +1,6 @@
 """Numerical checks of the material's shared wrap and palette inputs."""
 
+import ast
 import math
 from pathlib import Path
 import sys
@@ -75,7 +76,7 @@ class GroundMaterialTests(unittest.TestCase):
             ((1 + epsilon, 1 - epsilon, 0.125), (1 - epsilon, 1 + epsilon, 0.125)),
             ((1 + epsilon, -1, 1 - epsilon), (1 - epsilon, -1, 1 + epsilon)),
         )
-        for a, b in pairs:
+        for a, b in pairs + tuple((tuple(-x for x in a), tuple(-x for x in b)) for a, b in pairs):
             p, q = map(unit, (a, b))
             self.assertNotEqual(face(p), face(q))
             self.assertGreater(math.dist(project(p, face(p)), project(q, face(q))), 20 * interior)
@@ -87,6 +88,27 @@ class GroundMaterialTests(unittest.TestCase):
                 self.assertLess(math.dist(analytic, finite), interior * 0.005)
                 self.assertGreater(math.hypot(*analytic), interior / 2.5)
                 self.assertLess(math.hypot(*analytic), interior * 2.5)
+
+    def test_face_gradients_receive_material_derivatives(self):
+        script = Path(planet_ground.__file__).with_name("create_materials.py")
+        graph = next(node for node in ast.parse(script.read_text(encoding="utf-8")).body
+                     if isinstance(node, ast.FunctionDef) and node.name == "planet_face_function")
+
+        def calls(name):
+            return (node for node in ast.walk(graph) if isinstance(node, ast.Call) and
+                    isinstance(node.func, ast.Name) and node.func.id == name)
+
+        self.assertNotRegex(planet_ground.FACE_GRADIENTS, r"\bdd[xy]\w*\s*\(")
+        projection = next(call for call in calls("custom") if ast.unparse(call.args[0]) == "FACE_GRADIENTS")
+        inputs = {pin.arg: ast.unparse(pin.value) for pin in projection.keywords}
+        connections = [tuple(map(ast.unparse, call.args)) for call in calls("connect")]
+        for pin in ("DX", "DY"):
+            source = inputs[pin]
+            expression = next(node.value for node in graph.body if isinstance(node, ast.Assign) and
+                              any(ast.unparse(target) == source for target in node.targets))
+            self.assertEqual(ast.unparse(expression.func), "create")
+            self.assertEqual(ast.unparse(expression.args[0]), f"unreal.MaterialExpressionD{pin}")
+            self.assertIn(("direction", source), connections)
 
 
 if __name__ == "__main__":

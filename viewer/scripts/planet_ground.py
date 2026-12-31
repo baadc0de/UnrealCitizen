@@ -37,9 +37,8 @@ uint face = (uint)Frame.w;
 uint axis = face / 2;
 float s = (face & 1u) ? -1 : 1;
 uint u = (axis + 1) % 3, v = (axis + 2) % 3;
-float3 dx = ddx(Direction), dy = ddy(Direction);
-return float4(projection.gradient(Frame.xy, float2(dx[u], s * dx[v]), Frame.z, s * dx[axis]),
-              projection.gradient(Frame.xy, float2(dy[u], s * dy[v]), Frame.z, s * dy[axis]));"""
+return float4(projection.gradient(Frame.xy, float2(DX[u], s * DX[v]), Frame.z, s * DX[axis]),
+              projection.gradient(Frame.xy, float2(DY[u], s * DY[v]), Frame.z, s * DY[axis]));"""
 
 NEAR_COLOUR = """float3 base = Soil * Weights.r + Scree * Weights.g + Rock * Weights.b + Sand * Weights.a;
 base += (lerp(DryCover, WetCover, Climate.x) - Soil) * Cover.x + (Litter - Soil) * Cover.y;

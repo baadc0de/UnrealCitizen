@@ -110,7 +110,9 @@ UTexture2D* PersistLayer(FSCDecodedTexture&& Decoded, const FString& Folder, FSt
 void ConfigureOrbitArray(UTexture2DArray& Texture, const TArray64<uint8>& Pixels, int32 Edge, bool bColour)
 {
     Texture.bSourceGeneratedFromSourceTexturesArray = false;
-    Texture.GetPartial<FTextureBuildData>().Source.Init(Edge, Edge, 6, 1, TSF_BGRA8, Pixels.GetData());
+    auto& Build = Texture.GetPartial<FTextureBuildData>();
+    Build.Source.Init(Edge, Edge, 6, 1, TSF_BGRA8, Pixels.GetData());
+    Build.MipGenSettings = TMGS_SimpleAverage;
     Texture.SRGB = bColour;
     Texture.CompressionSettings = TC_BC7;
     Texture.AddressX = Texture.AddressY = Texture.AddressZ = TA_Clamp;
@@ -243,6 +245,8 @@ bool FSCOrbitArrayCompressionTest::RunTest(const FString&)
     ConfigureOrbitArray(*Normal, Pixels, Edge, false);
     TestEqual(TEXT("orbit colour compression"), Colour->CompressionSettings.GetValue(), TC_BC7);
     TestEqual(TEXT("orbit normal compression"), Normal->CompressionSettings.GetValue(), TC_BC7);
+    TestEqual(TEXT("orbit colour mip filter"), Colour->GetPartial<FTextureBuildData>().MipGenSettings.GetValue(), TMGS_SimpleAverage);
+    TestEqual(TEXT("orbit normal mip filter"), Normal->GetPartial<FTextureBuildData>().MipGenSettings.GetValue(), TMGS_SimpleAverage);
     TestTrue(TEXT("orbit colour is sRGB"), Colour->SRGB);
     TestFalse(TEXT("orbit normals are linear"), Normal->SRGB);
     return true;
