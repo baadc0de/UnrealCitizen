@@ -79,7 +79,7 @@ Uncommitted console trial (`sc.Weather.Trial`, reverted before commit) on `DRAK_
 
 **Budgets (`docs/07` §10, 1080p) and degradation order:** **0.40 ms** on RTX 4090 (60 fps; trial measured `+0.26–0.31 ms` steady-state + `~0.01–0.03 ms` amortized capture) and **1.00 ms** on RTX 3080 (30 fps; ~2.2–2.5× estimate, unmeasured). **Falls away first:** (1) raise puddle roughness floor / clamp Lumen reflection tracing on wet ground (`−0.15–0.20 ms` on 4090, falling back to screen-space/sky reflections); (2) drop splash sprites and far shafts, halve streak count (`4,000 -> 1,500`); (3) shrink shelter map `512² -> 256²` / widen snap step, then fall back to `FSCRoomVolume` + `DirtExterior`; (4) disable ripples, steep-side runs and snow glitter; (5) disable precipitation particles (Low quality).
 
-**Questions for the owner:**
+**Decided by the owner on 2026-12-31: yes to all three recommendations.** The questions were:
 1. **Weather menu:** Expand Outdoors from 4 to **6 weathers** (`clear`, `broken`, `deck`, `storm`, `snow`, `blizzard`) rather than adding separate rain/snow toggles? *Recommendation: yes — keeps the Sun panel compact and `/sky` backwards compatible.*
 2. **Snow depth:** Ship PR 4 as a **thin colour + normal + glitter layer** (visual ~4–5 cm max, no footprints/gear prints) and defer WPO/Nanite drift geometry to a later planet brief? *Recommendation: yes — avoids animated-door clipping and keeps the 0.4 / 1.0 ms budget.*
 3. **First degradation lever:** Clamp Lumen reflection tracing on wet puddles first on RTX 3080 / tight frames (saving ~65 % of steady-state wet+rain cost) before thinning rain? *Recommendation: yes — screen-space/sky reflections still read wet while preserving driving rain.*

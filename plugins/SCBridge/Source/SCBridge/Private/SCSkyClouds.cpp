@@ -2,6 +2,7 @@
 #include "SCCloudCoverageData.h"
 #include "Async/ParallelFor.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/SkyAtmosphereComponent.h"
 #include "Components/VolumetricCloudComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/Texture2D.h"
@@ -47,8 +48,20 @@ FVector2D CloudOffset(const FSCSkyCloudState& State)
 constexpr float ShadowExtentKm = 12.f;
 constexpr float ShadowSnapKm = 3.f;
 constexpr TCHAR ShadowSnapSetting[] = TEXT("r.VolumetricCloud.ShadowMap.SnapLength");
+constexpr TCHAR ShadowDistanceSetting[] = TEXT("r.VolumetricCloud.ShadowMap.LightDistanceOverride");
 constexpr struct { float Sun, Sky, Bounce; } CloudLighting[] = {
     {}, {1.12f, 0.9f, 590.f}, {1.48f, 0.62f, 210.f}, {0.26f, 0.16f, 45.f}};
+
+float ShadowRayStartKm(double RadiusKm, float SunUp, float SnapKm)
+{
+    const double Up = FMath::Clamp(double(SunUp), 0.0, 1.0);
+    const double MapHalfDiagonalKm = 2.0 * ShadowExtentKm * UE_SQRT_2;
+    const double RiseKm = LayerBaseKm + LayerHeightKm + SnapKm + MapHalfDiagonalKm * FMath::Sqrt(1.0 - Up * Up);
+    // Keep the entire near plane above the shell, including its sunward edge at low elevation.
+    const double AlongSun = RadiusKm * Up;
+    const double RadiusDifference = RiseKm * (2.0 * RadiusKm + RiseKm);
+    return FMath::Max(2.f * ShadowExtentKm, float(RadiusDifference / (FMath::Sqrt(AlongSun * AlongSun + RadiusDifference) + AlongSun)));
+}
 
 #if WITH_EDITOR
 uint8 Pack(float Value)
@@ -162,6 +175,66 @@ void FillNoise(FColor* Voxels)
     });
 }
 
+FLinearColor SampleNoise(TConstArrayView<FColor> Voxels, FVector3f UV)
+{
+    const FVector3f P = UV * NoiseSide - FVector3f(0.5f);
+    const FIntVector Cell(FMath::FloorToInt(P.X), FMath::FloorToInt(P.Y), FMath::FloorToInt(P.Z));
+    const FVector3f F = P - FVector3f(Cell);
+    const auto Sample = [&](int32 X, int32 Y, int32 Z) {
+        constexpr int32 Mask = NoiseSide - 1;
+        const int32 I = (((Cell.Z + Z) & Mask) * NoiseSide + ((Cell.Y + Y) & Mask)) * NoiseSide + ((Cell.X + X) & Mask);
+        return Voxels[I].ReinterpretAsLinear();
+    };
+    const auto Row = [&](int32 Y, int32 Z) { return FMath::Lerp(Sample(0, Y, Z), Sample(1, Y, Z), F.X); };
+    return FMath::Lerp(FMath::Lerp(Row(0, 0), Row(1, 0), F.Y), FMath::Lerp(Row(0, 1), Row(1, 1), F.Y), F.Z);
+}
+
+void BakeShadowMean(USCCloudCoverageData& Data, TConstArrayView<FColor> Voxels)
+{
+    constexpr int32 Grid = 48, Steps = 24, Angles = USCCloudCoverageData::ShadowAngleCount;
+    const FVector2f Directions[] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+    Data.ShadowTransmittance.SetNumUninitialized(Angles);
+    ParallelFor(Angles, [&](int32 Angle) {
+        const float SunUp = float(Angle + 1) / Angles;
+        const float Slope = FMath::Sqrt(1.f - SunUp * SunUp) / SunUp;
+        const float StepDepth = 0.022f * LayerHeightKm * 1000.f / (Steps * SunUp);
+        FLinearColor Sum(0, 0, 0, 0);
+        // March a tile of slanted rays through the quantized cover, base and top. Use the shadow pass's coarse erosion.
+        for (const FVector2f Direction : Directions)
+            for (int32 Y = 0; Y < Grid; ++Y)
+                for (int32 X = 0; X < Grid; ++X)
+                {
+                    float Depth = 0.f;
+                    const FVector2f Ground = (FVector2f(X + 0.5f, Y + 0.5f) / Grid - FVector2f(0.5f)) * WeatherTileKm;
+                    for (int32 I = 0; I < Steps; ++I)
+                    {
+                        const float Height = (I + 0.5f) / Steps;
+                        const float Altitude = LayerBaseKm + Height * LayerHeightKm;
+                        const FVector2f XY = Ground + Direction * (Altitude * Slope);
+                        const FVector2f Pixel = (XY / WeatherTileKm + FVector2f(0.5f)) * WeatherSide;
+                        const FLinearColor Weather = Data.Cells[(FMath::FloorToInt(Pixel.Y) & (WeatherSide - 1)) * WeatherSide +
+                            (FMath::FloorToInt(Pixel.X) & (WeatherSide - 1))].ReinterpretAsLinear();
+                        const float AboveBase = Height - Weather.G;
+                        const float H = FMath::Clamp(AboveBase / FMath::Max(0.04f, Weather.B - Weather.G), 0.f, 1.f);
+                        const float Cover = Weather.R * FMath::SmoothStep(0.08f, 0.22f, Weather.R) * FMath::SmoothStep(0.f, 0.04f, AboveBase) *
+                            FMath::Lerp(0.64f, 1.f, FMath::SmoothStep(0.f, 0.32f, H)) * (1.f - FMath::SmoothStep(0.34f, 1.f, H));
+                        if (Cover <= 0.f) continue;
+                        const FVector3f P(XY.X, XY.Y, Altitude);
+                        const float Broad = SampleNoise(Voxels, P / 18.8f).R;
+                        const float Body = FMath::Clamp((Broad + Cover - 1.f) / FMath::Max(Cover, 0.01f), 0.f, 1.f);
+                        if (Body <= 0.1f) continue;
+                        const float Medium = SampleNoise(Voxels, P / 5.2f + FVector3f(0.39f, 0.13f, 0.53f)).G;
+                        const float Fine = SampleNoise(Voxels, FVector3f(P.Z, P.X, P.Y) / 1.32f + FVector3f(0.23f, 0.71f, 0.39f)).G;
+                        const float Erosion = 0.28f * (1.f - Medium) + FMath::Lerp(0.16f, 0.43f, FMath::SmoothStep(0.06f, 0.72f, H)) * (1.f - Fine);
+                        Depth += StepDepth * FMath::Clamp((Body - Erosion) / (1.f - Erosion), 0.f, 1.f) * FMath::SmoothStep(0.10f, 0.32f, Body);
+                    }
+                    Sum += FLinearColor(FMath::Exp(-Depth), FMath::Exp(-Depth * 0.5625f), FMath::Exp(-Depth * 0.25f), FMath::Exp(-Depth * 0.0625f));
+                }
+        // Keep completely opaque grazing rays in the domain of the logarithm.
+        Data.ShadowTransmittance[Angle] = (Sum / float(Grid * Grid * UE_ARRAY_COUNT(Directions))).GetClamped(UE_SMALL_NUMBER, 1.f);
+    });
+}
+
 template <typename T> T* CloudTextureForBake(const TCHAR* Name)
 {
     const FString Path = CloudAssetPath(Name);
@@ -206,6 +279,9 @@ void BakeCloudTextures()
         Map->RemoveUserDataOfClass(USCCloudCoverageData::StaticClass());
         auto* Data = NewObject<USCCloudCoverageData>(Map);
         FillCoverage(ESCSkyWeather(Index), Data->Cells);
+        BakeShadowMean(*Data, Voxels);
+        UE_LOGF(LogSCClouds, Display, "Baked %ls mean shadow transmittance at zenith: %.4f",
+            CoverageAssets[Index], Data->ShadowTransmittance.Last().R);
         Map->AddAssetUserData(Data);
         if (!SaveCloudTexture(*Map, WeatherSide, 1, Data->Cells.GetData())) return;
     }
@@ -238,7 +314,33 @@ public:
         Visit([](IConsoleVariable& C, float) { C.Unset(ECVF_SetByTemp, TEXT("SCClouds")); });
     }
 
+    void SetShadowDistance(const FSCSky* Sky, float Distance)
+    {
+        float& Previous = ShadowDistances.FindOrAdd(Sky);
+        if (Previous == Distance) return;
+        Previous = Distance;
+        UpdateShadowDistance();
+    }
+
+    void RemoveShadowDistance(const FSCSky* Sky)
+    {
+        if (ShadowDistances.Remove(Sky)) UpdateShadowDistance();
+    }
+
 private:
+    void UpdateShadowDistance()
+    {
+        float Required = 0.f;
+        for (const auto& Entry : ShadowDistances) Required = FMath::Max(Required, Entry.Value);
+        if (Required == ShadowDistance) return;
+        ShadowDistance = Required;
+        if (auto* C = IConsoleManager::Get().FindConsoleVariable(ShadowDistanceSetting))
+        {
+            if (Required > 0) C->Set(Required, ECVF_SetByTemp, TEXT("SCClouds"));
+            else C->Unset(ECVF_SetByTemp, TEXT("SCClouds"));
+        }
+    }
+
     template <typename F> static void Visit(F Apply)
     {
         const struct { const TCHAR* Name; float Value; } Settings[] = {
@@ -249,6 +351,9 @@ private:
         for (const auto& Setting : Settings)
             if (auto* C = IConsoleManager::Get().FindConsoleVariable(Setting.Name)) Apply(*C, Setting.Value);
     }
+
+    TMap<const FSCSky*, float> ShadowDistances;
+    float ShadowDistance = 0.f;
 };
 
 void FSCSky::ApplyClouds(const FSCSkyState& State)
@@ -354,6 +459,11 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
     const float SnapKm = Snap ? FMath::Max(ShadowSnapKm, Snap->GetFloat()) : ShadowSnapKm;
     // Reserve a full snap for the projected shift and texel alignment.
     Material->SetScalarParameterValue(TEXT("ShadowReachKm"), FMath::Max(0.f, ShadowExtentKm - SnapKm));
+    const float ShadowSunUp = ToSun.Get(State.ToSun.GetSafeNormal()) | CloudUp;
+    const ASkyAtmosphere* Atmosphere = Air.Get();
+    const float RadiusKm = Atmosphere ? Atmosphere->GetComponent()->BottomRadius : Layer->PlanetRadius;
+    CloudSampling->SetShadowDistance(this, ShadowRayStartKm(RadiusKm, ShadowSunUp, SnapKm));
+    Material->SetVectorParameterValue(TEXT("ShadowFillOpticalDepth"), WeatherCoverage->ShadowFill(ShadowSunUp));
     const float SunUp = State.ToSun.GetSafeNormal() | Basis.GetUnitAxis(EAxis::Z);
     const float Daylight = FMath::GetMappedRangeValueClamped(FVector2f(0, 0.55f), FVector2f(0, 1), SunUp);
     Material->SetScalarParameterValue(TEXT("DiffuseBounce"), Daylight * Lighting.Bounce);
@@ -404,6 +514,7 @@ void FSCSky::RemoveClouds()
     RestoreCloudSun = nullptr;
     Cloud.Reset();
     WeatherCoverage.Reset();
+    if (CloudSampling) CloudSampling->RemoveShadowDistance(this);
     CloudSampling.Reset();
     ShownClouds = {};
 }
