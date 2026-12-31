@@ -2,6 +2,7 @@
 // who installs it says where the sun stands.
 #pragma once
 #include "CoreMinimal.h"
+#include "SCSkyShelter.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
 class AActor;
@@ -36,6 +37,8 @@ struct SCBRIDGE_API FSCSkyState
     /** The world's origin above the ground of the body, metres. */
     double AltitudeM = 0;
     FSCSkyCloudState Clouds;
+    /** Weather parameters requested from the sky (shelter capture, wetness, rain, snow); dry weathers leave defaults zeroed. */
+    FSCSkyWeatherState Weather;
 };
 
 struct FSCSkyBody
@@ -76,6 +79,8 @@ public:
     void InstallBody(UWorld& World, const FSCSkyBody& Body, const FVector& CameraCm);
     void SetBody(const FSCSkyBody& Body);
     void ApplyBody(const FVector& CameraCm, const FVector& WantedSun, float Lux);
+    /** Updates view-centred sky state (shelter height capture around the camera). */
+    void UpdateView(const FVector& Position);
     /** Destroys what Install made and puts back what it changed. */
     void Remove();
 
@@ -84,6 +89,8 @@ public:
     ASkyAtmosphere* GetAir() const { return Air.Get(); }
     UVolumetricCloudComponent* GetCloud() const;
     UExponentialHeightFogComponent* GetFog() const;
+    FSCSkyShelter& GetShelter() { return Shelter; }
+    const FSCSkyShelter& GetShelter() const { return Shelter; }
     float CoverAbove(const FVector& Position) const;
     /** The direction to the sun that is drawn after Shown when Wanted is asked for: Shown until the two are a step apart. */
     static FVector Step(const FVector& Shown, const FVector& Wanted);
@@ -122,4 +129,5 @@ private:
     TArray<TFunction<void()>> PutBack;
     TOptional<FVector> ToSun;
     TSharedPtr<class FSCStoredLight> StoredLight;
+    FSCSkyShelter Shelter;
 };

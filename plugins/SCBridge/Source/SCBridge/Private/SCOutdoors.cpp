@@ -116,6 +116,10 @@ void FSCOutdoors::SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double>
     SkyState.Clouds.bLow = bLow;
     SkyState.Clouds.bDrift = !CloudTime.IsSet();
     SkyState.Clouds.WindKm = CloudTime.Get(0) * FVector2D(0.014, 0.005);
+    // Ask the sky for a shelter height picture only in wet/precipitating weathers; dry presets keep capture and MPC_SCWeather off.
+    SkyState.Weather = {};
+    SkyState.Weather.bNeedsShelter = (Weather == ESCSkyWeather::Storm);
+    SkyState.Weather.bLow = bLow;
     Sky.Apply(SkyState);
     if (AActor* Actor = Ground.Get())
         if (auto* Exposure = Actor->FindComponentByClass<UPostProcessComponent>())
@@ -124,6 +128,7 @@ void FSCOutdoors::SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double>
 
 void FSCOutdoors::UpdateView(const FVector& Position)
 {
+    Sky.UpdateView(Position);
     const float Bias = WeatherExposureBias[uint8(SkyState.Clouds.Weather)];
     if (Bias == 0) return;
     if (AActor* Actor = Ground.Get())
