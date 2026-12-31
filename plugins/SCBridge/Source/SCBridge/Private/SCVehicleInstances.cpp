@@ -722,6 +722,7 @@ void FSCVehicleInstances::StepStreaming(FInstance& I)
     ASCVehicle* Actor = I.Streamed.Get();
     // Runtime-only state the prepared level does not keep (as for the loaded vehicle's): shadows, dirt.
     Actor->RefreshLightShadowPolicy();
+    FSCDirt::MarkExterior(Actor);
     FSCDirt::Push(Actor->GetWorld());
     // The level was saved resting on the floor (gear deployed, RestOnFloor at prep): one that does not rest (in space) takes
     // its authored pose, as an imported one has.

@@ -74,6 +74,8 @@ public:
     /** Takes over what the world has and makes what it lacks; again for the same world: nothing. */
     void Install(UWorld& World);
     void Apply(const FSCSkyState& State);
+    /** Updates live weather amounts (wetness, rain, snow, clock) without rebuilding clouds/rays. */
+    void UpdateWeather(const FSCSkyWeatherState& Weather);
     /** A body gets its own sky, with the capture positioned before it starts. */
     void InstallBody(UWorld& World, const FSCSkyBody& Body, const FVector& CameraCm);
     void SetBody(const FSCSkyBody& Body);
