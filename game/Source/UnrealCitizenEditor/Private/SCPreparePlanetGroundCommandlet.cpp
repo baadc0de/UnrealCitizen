@@ -1,0 +1,220 @@
+#include "SCPreparePlanetGroundCommandlet.h"
+
+#include "Engine/Texture2DArray.h"
+#include "HAL/FileManager.h"
+#include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialInstanceBuildData.h"
+#include "Materials/MaterialInstanceConstantBuildData.h"
+#include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
+#include "Misc/Paths.h"
+#include "RenderCooker/TextureBuildData.h"
+#include "SCMaterialBuilder.h"
+#include "SCPackageSource.h"
+#include "SCPrepareDeep.h"
+#include "SCRpcJson.h"
+#include "SCTerrainTile.h"
+#include "SCTextureImporter.h"
+#include "SCTextureSource.h"
+#include "UObject/SavePackage.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogSCPlanetPrep, Log, All);
+
+namespace
+{
+const FString Root = TEXT("/Game/SC/Planet");
+
+bool Save(UObject& Asset, FString& Error)
+{
+    UPackage* Package = Asset.GetPackage();
+    const FString File = FPackageName::LongPackageNameToFilename(Package->GetName(), FPackageName::GetAssetPackageExtension());
+    FSavePackageArgs Args;
+    Args.TopLevelFlags = RF_Public | RF_Standalone;
+    if (IFileManager::Get().MakeDirectory(*FPaths::GetPath(File), true) && UPackage::SavePackage(Package, &Asset, *File, Args))
+        return true;
+    Error = TEXT("cannot save ") + Package->GetName();
+    return false;
+}
+
+template<typename T>
+T* Asset(const FString& Name)
+{
+    const FString Path = Root / Name;
+    UPackage* Package = CreatePackage(*Path);
+    Package->FullyLoad();
+    if (auto* Existing = FindObject<T>(Package, *Name)) return Existing;
+    return NewObject<T>(Package, *Name, RF_Public | RF_Standalone);
+}
+
+bool ReadLayers(const FString& Folder, FSCMaterialDesc& Out, FString& Error)
+{
+    FString Text;
+    const auto Kit = FFileHelper::LoadFileToString(Text, *(Folder / TEXT("kit.json"))) ? SCRpcJson::Parse(Text) : nullptr;
+    const TArray<TSharedPtr<FJsonValue>>* Layers = nullptr;
+    if (!Kit || !Kit->TryGetArrayField(TEXT("ground"), Layers))
+    {
+        Error = TEXT("kit.json has no ground layers");
+        return false;
+    }
+    // Soil, scree and bedrock follow the kit's roles. Sand is selected by the surface record.
+    const TCHAR* Roles[] = {TEXT("soil"), TEXT("scree"), TEXT("bedrock"), TEXT("sand")};
+    int32 Picks[] = {INDEX_NONE, INDEX_NONE, INDEX_NONE, INDEX_NONE};
+    for (int32 I = 0; I < Layers->Num(); ++I)
+    {
+        const auto Layer = (*Layers)[I]->AsObject();
+        if (SCRpcArgs::Str(Layer, TEXT("color")).IsEmpty()) continue;
+        const FString Use = SCRpcArgs::Str(Layer, TEXT("use"));
+        const FString Surface = SCRpcArgs::Str(Layer, TEXT("surface"));
+        for (int32 Slot = 0; Slot < UE_ARRAY_COUNT(Roles); ++Slot)
+        {
+            const bool bMatch = Slot == 3 ? (Surface == TEXT("sand") || Surface.StartsWith(TEXT("sand_"))) : Use == Roles[Slot];
+            if (Picks[Slot] == INDEX_NONE && bMatch) Picks[Slot] = I;
+        }
+    }
+    for (int32 Slot = 0; Slot < UE_ARRAY_COUNT(Roles); ++Slot)
+        if (Picks[Slot] == INDEX_NONE)
+        {
+            Error = FString::Printf(TEXT("kit.json has no %s surface with a ground picture"), Roles[Slot]);
+            return false;
+        }
+    const FString Selection = FString::Printf(TEXT("{\"ground\":[%d,%d,%d,%d]}"), Picks[0], Picks[1], Picks[2], Picks[3]);
+    if (!FSCMaterialBuilder::DescribeGround(Text, Selection, Out, Error)) return false;
+    if (!Out.Warnings.IsEmpty())
+    {
+        Error = FString::Join(Out.Warnings, TEXT(", "));
+        return false;
+    }
+    return true;
+}
+
+UTexture2D* PersistLayer(FSCDecodedTexture&& Decoded, const FString& Folder, FString& Error)
+{
+    FString Digest;
+    if (!SCPrepareDeep::FileDigest(Folder / Decoded.Key.Path, Digest, Error)) return nullptr;
+    const FString Name = FString::Printf(TEXT("T_Layer_%s_%d"), *Digest.Left(16), int32(Decoded.Key.Role));
+    const FString PackageName = Root / TEXT("Layers") / Name;
+    if (FPackageName::DoesPackageExist(PackageName))
+        return LoadObject<UTexture2D>(nullptr, *(PackageName + TEXT(".") + Name));
+    auto* Texture = FSCTextureImporter::Create(MoveTemp(Decoded), GetTransientPackage());
+    if (!Texture || !SCTextureSource::Add(Texture, Error)) return nullptr;
+    Texture->Rename(*Name, CreatePackage(*PackageName), REN_DontCreateRedirectors | REN_NonTransactional);
+    Texture->ClearFlags(RF_Transient);
+    Texture->SetFlags(RF_Public | RF_Standalone);
+    return Save(*Texture, Error) ? Texture : nullptr;
+}
+
+UTexture2DArray* OrbitArray(const FString& Name, const TArray64<uint8>& Pixels, int32 Edge, bool bColour, FString& Error)
+{
+    auto* Texture = Asset<UTexture2DArray>(Name);
+    Texture->bSourceGeneratedFromSourceTexturesArray = false;
+    Texture->GetPartial<FTextureBuildData>().Source.Init(Edge, Edge, 6, 1, TSF_BGRA8, Pixels.GetData());
+    Texture->SRGB = bColour;
+    Texture->CompressionSettings = bColour ? TC_Default : TC_Masks;
+    Texture->AddressX = Texture->AddressY = Texture->AddressZ = TA_Clamp;
+    Texture->PostEditChange();
+    return Save(*Texture, Error) ? Texture : nullptr;
+}
+
+bool Prepare(const FString& Folder, const FString& Orbit, FString& Error)
+{
+    FSCMaterialDesc Desc;
+    if (!ReadLayers(Folder, Desc, Error)) return false;
+    FString EdgeText;
+    int32 Edge = 0;
+    if (!FFileHelper::LoadFileToString(EdgeText, *(Orbit / TEXT("edge.txt"))) ||
+        !LexTryParseString(Edge, *EdgeText.TrimStartAndEnd()) || Edge < 2 || Edge > 2048 || !FMath::IsPowerOfTwo(Edge))
+    {
+        Error = TEXT("the orbit export needs a power-of-two edge.txt between 2 and 2048");
+        return false;
+    }
+    TArray64<uint8> Albedo, Normal;
+    const int64 Size = int64(Edge) * Edge * 6 * 4;
+    if (!FFileHelper::LoadFileToArray(Albedo, *(Orbit / TEXT("albedo.bgra"))) || Albedo.Num() != Size ||
+        !FFileHelper::LoadFileToArray(Normal, *(Orbit / TEXT("normal.bgra"))) || Normal.Num() != Size)
+    {
+        Error = TEXT("both orbit maps need six complete BGRA faces");
+        return false;
+    }
+    auto* Parent = FSCMaterialBuilder::LoadMaster(*FSCMaterialBuilder::ParentPath(ESCMaster::Ground, ESCBlend::Opaque, true));
+    if (!Parent || !Parent->IsTwoSided())
+    {
+        Error = TEXT("regenerate M_SC_Ground and its two-sided instance");
+        return false;
+    }
+    TArray<FSCTextureKey> Keys;
+    Desc.Textures.GenerateValueArray(Keys);
+    TMap<FSCTextureKey, UTexture2D*> Textures;
+    const FSCFolderPackageSource Source(Folder);
+    for (FSCDecodedTexture& Decoded : FSCTextureImporter::DecodeAll(Source, Keys))
+    {
+        const FSCTextureKey Key = Decoded.Key;
+        if (!Decoded.Error.IsEmpty())
+        {
+            Error = Key.Path + TEXT(": ") + Decoded.Error;
+            return false;
+        }
+        auto* Texture = PersistLayer(MoveTemp(Decoded), Folder, Error);
+        if (!Texture)
+        {
+            if (Error.IsEmpty()) Error = TEXT("cannot create ") + Key.Path;
+            return false;
+        }
+        Textures.Add(Key, Texture);
+    }
+    for (const auto& Pair : Desc.Textures)
+        if (!Textures.Contains(Pair.Value))
+        {
+            Error = TEXT("missing ground texture ") + Pair.Value.Path;
+            return false;
+        }
+
+    auto* BodyColour = OrbitArray(TEXT("T_PlanetOrbitColour"), Albedo, Edge, true, Error);
+    auto* BodyNormal = BodyColour ? OrbitArray(TEXT("T_PlanetOrbitNormal"), Normal, Edge, false, Error) : nullptr;
+    if (!BodyNormal) return false;
+
+    auto* Material = Asset<UMaterialInstanceConstant>(TEXT("MI_SC_PlanetGround"));
+    auto& Edit = Material->GetPartial<FMaterialInstanceConstantBuildData>();
+    Edit.SetParentEditorOnly(Parent);
+    Material->GetPartial<FMaterialInstanceBuildData>().SetStaticSwitchParameterValueEditorOnly(FMaterialParameterInfo(TEXT("PlanetGround")), true);
+    const auto Scalar = [&Edit](FName Name, float Value) { Edit.SetScalarParameterValueEditorOnly(FMaterialParameterInfo(Name), Value); };
+    const auto Bind = [&Edit](FName Name, UTexture* Texture) { Edit.SetTextureParameterValueEditorOnly(FMaterialParameterInfo(Name), Texture); };
+    for (const auto& Pair : Desc.Scalars) Scalar(Pair.Key, Pair.Value);
+    for (const auto& Pair : Desc.Textures) Bind(Pair.Key, Textures[Pair.Value]);
+    Scalar(TEXT("GroundWrapM"), float(SCTerrainTile::PeriodMm) / 1000.f);
+    Scalar(TEXT("GroundMacroM"), 208.f);
+    Scalar(TEXT("CoreHalfM"), 0.f);
+    Material->PostEditChange();
+    if (!Save(*Material, Error)) return false;
+
+    auto* Body = Asset<UMaterialInstanceConstant>(TEXT("MI_SC_PlanetGroundBody"));
+    auto& BodyEdit = Body->GetPartial<FMaterialInstanceConstantBuildData>();
+    BodyEdit.SetParentEditorOnly(Material);
+    Body->GetPartial<FMaterialInstanceBuildData>().SetStaticSwitchParameterValueEditorOnly(FMaterialParameterInfo(TEXT("PlanetBody")), true);
+    BodyEdit.SetScalarParameterValueEditorOnly(FMaterialParameterInfo(TEXT("BodyFadeStartM")), 150000.f * 1024.f / Edge);
+    BodyEdit.SetScalarParameterValueEditorOnly(FMaterialParameterInfo(TEXT("BodyFadeEndM")), 300000.f * 1024.f / Edge);
+    BodyEdit.SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("BodyAlbedo")), BodyColour);
+    BodyEdit.SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("BodyNormal")), BodyNormal);
+    Body->PostEditChange();
+    return Save(*Body, Error);
+}
+}
+
+USCPreparePlanetGroundCommandlet::USCPreparePlanetGroundCommandlet()
+{
+    IsClient = IsServer = false;
+    IsEditor = LogToConsole = true;
+}
+
+int32 USCPreparePlanetGroundCommandlet::Main(const FString& Params)
+{
+    FString Kit, Orbit, Error;
+    if (!FParse::Value(*Params, TEXT("Kit="), Kit) || !FParse::Value(*Params, TEXT("Orbit="), Orbit))
+        Error = TEXT("use -run=SCPreparePlanetGround -Kit=<kit directory> -Orbit=<ground_maps directory>");
+    else if (Prepare(FPaths::ConvertRelativePathToFull(Kit), FPaths::ConvertRelativePathToFull(Orbit), Error))
+    {
+        UE_LOGF(LogSCPlanetPrep, Display, "SC_PLANET_GROUND_OK %ls", *Root);
+        return 0;
+    }
+    UE_LOGF(LogSCPlanetPrep, Error, "%ls", *Error);
+    return 1;
+}

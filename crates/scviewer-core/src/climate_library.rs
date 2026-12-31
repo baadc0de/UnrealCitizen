@@ -70,6 +70,50 @@ pub(crate) struct Ground {
     texture_set: String,
 }
 
+impl Kit {
+    /// Add a resolved sand layer for planet prep, outside the valley's climate selection.
+    pub(crate) fn add_sand(&mut self, body: &Value) -> Result<()> {
+        let sand = |surface: &str| {
+            let surface = surface.to_ascii_lowercase();
+            surface == "sand" || surface.starts_with("sand_")
+        };
+        if self.ground.iter().any(|layer| sand(&layer.surface)) {
+            return Ok(());
+        }
+        let layers = body
+            .pointer("/textureLayers/groundLayers")
+            .and_then(Value::as_array)
+            .context("the body has no resolved ground layers")?;
+        let (layer, surface, texture, tile_mm) = layers
+            .iter()
+            .enumerate()
+            .find_map(|(i, layer)| {
+                let surface = layer["surfaceTypeName"].as_str().filter(|s| sand(s))?;
+                let texture = layer["textureName"].as_str().filter(|s| !s.is_empty())?;
+                Some((
+                    i,
+                    surface,
+                    texture,
+                    layer["tileSize"].as_f64().map(|v| scaled(v, MM)),
+                ))
+            })
+            .context("the body's resolved ground layers name no sand surface")?;
+        self.ground.push(Ground {
+            layer,
+            usage: "sand",
+            surface: surface.to_owned(),
+            texture: texture.to_owned(),
+            texture_set: String::new(),
+            color: None,
+            normal: None,
+            smoothness: None,
+            height: None,
+            tile_mm,
+        });
+        Ok(())
+    }
+}
+
 #[derive(Serialize)]
 pub(crate) struct Missing {
     pub source: String,
