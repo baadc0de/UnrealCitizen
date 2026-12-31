@@ -203,18 +203,18 @@ Outdoors marches up to 26 km with 192 samples at Default and about 62 at Low. Th
 
 Default fits the 2 ms limit at 1080p. Low fits 1 ms in every preset. The ray march drops from 1.24–1.34 ms to 0.46–0.50 ms. Reconstruction and compositing together cost about 0.03 ms on both levels. The RTX 3080 remains to be measured.
 
-**God rays in Outdoors [M].** RTX 4090, one Gladius, 1080p native TSR (`-dpcvars=r.NGX.DLSS.Enable=0`), ray tracing, camera looking past the ship toward a low sun so all active ray passes run at full strength (5 s CSV legs in `out/shots/cost-csv`, `sc.Sky.Rays` 0 against 1). Target is +0.5 ms (cap +0.8 ms) at Default and +0.2 ms at Low.
+**God rays in Outdoors [M].** RTX 4090, the machine reserved, one Gladius, 1080p native TSR (`-dpcvars=r.NGX.DLSS.Enable=0`), ray tracing, the camera looking past the ship toward a low sun so that all ray passes run at full strength. `sc.Sky.Rays` 0 against 1, legs of 5 s, medians of the GPU frame. The target is +0.5 ms (at most +0.8 ms) at Default and +0.2 ms at Low; both hold.
 
 | Preset and quality | Rays off (ms) | Rays on (ms) | Delta (ms) | Main pass deltas (ms) |
 |---|---:|---:|---:|---|
-| Broken 12°, Default | 7.82 | 8.32 | +0.50 | VolumetricFog +0.18, SkyAtmosphere +0.11, MegaLights +0.05, Bloom +0.05, HeightFog +0.03, HQAP +0.03, Compose +0.02 |
-| Broken 12°, Low | 6.64 | 6.74 | +0.10 | LightShaftBloom +0.06 |
-| Deck 14°, Default (steady) | 7.72 | 8.14 | +0.42 | VolumetricFog +0.18, SkyAtmosphere +0.10, MegaLights +0.05, Bloom +0.04, HeightFog +0.03, Compose +0.02, HQAP +0.01 |
-| Storm 12°, Default (steady) | 7.83 | 8.07 | +0.24 | VolumetricFog +0.18, MegaLights +0.05, HeightFog +0.03, Compose +0.02 |
-| Clear 12°, Default (steady) | 5.84 | 6.01 | +0.17 | VolumetricFog +0.18, MegaLights +0.04, Bloom +0.04, HeightFog +0.03, SkyAtmosphere −0.10 |
-| Clear 55° noon, Default (steady) | 5.78 | 5.79 | +0.01 | none |
+| Broken 12°, Default | 7.71 | 8.12 | +0.41 | VolumetricFog +0.18, SkyAtmosphere +0.11, MegaLights +0.05, Fog +0.03, VolumetricCloud +0.02 |
+| Broken 12°, Low | 6.53 | 6.60 | +0.06 | in no named pass |
+| Deck 14°, Default | 7.46 | 7.93 | +0.47 | VolumetricFog +0.18, SkyAtmosphere +0.11, MegaLights +0.05, Fog +0.03, VolumetricCloud +0.03 |
+| Storm 12°, Default | 7.64 | 7.90 | +0.26 | VolumetricFog +0.18, MegaLights +0.05, Fog +0.03 |
+| Clear 12°, Default | 5.80 | 6.01 | +0.21 | VolumetricFog +0.18, MegaLights +0.05, Fog +0.03 |
+| Clear 55°, Default | 5.78 | 5.78 | 0.00 | none |
 
-Broken 12° Default (+0.50 ms, 572/574 and 560/562 steady frames) and Low (+0.10 ms, 688/693 and 651/665 steady frames) are uncontended raw medians. Deck 14°, Storm 12° and Clear 12° saw intermittent host GPU preemption bursts on parts of a leg, so their rows give the unpreempted steady-frame medians (within 1 ms of p10), whose pass deltas match Broken to 0.01 ms. Both Default and Low fit their budgets.
+The RTX 3080 and 2160p remain to be measured.
 
 One 2160p ray-traced Broken Cloud warm-up hit `DXGI_ERROR_DEVICE_HUNG` with Substrate classification and stochastic lighting active. The log shows 7.9 GB used against a 23.4 GB VRAM budget. Three identical launches and captures completed. A Run 9 ray-traced 1080p launch also hung in the same stages before the first timed preset. The retry completed.
 
