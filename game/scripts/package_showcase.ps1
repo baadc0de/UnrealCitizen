@@ -14,16 +14,39 @@
 # Only this scenario's bundle is staged as a loose pack. -ListOnly prints the bundle and the stamp results (no FX check, no -Check, no
 # packaging); -SimPackCli <exe> is forwarded to the SCPrepare -Check run (a record prepared with an explicit writer) and, for a
 # record with a terrain level, must be the writer provenance.writer names (its BLAKE3; checked also with -ListOnly).
+# The stage-only mode (WP-W9 PR K, docs/work-packages/WP-W9-planet-in-unreal.md row K): the Development game staged for
+# measuring, what the nightly gate `runtime-mesh` stages for the viewer (scripts/lib/nightly.ps1), but the game and no
+# prepared scenario. A map given by -Map (default /Game/Maps/Presets/Viewer_Space, the smallest map of the game's
+# project that starts) is cooked and staged as loose files (-NoDefaultMaps, AllowLooseCookedPackageWriter), nothing
+# archived, nothing zipped, into a folder of its own under out/ (out\stage\<map>, or -Out). The planet's content
+# folder (-PlanetContent, WP-W9 5.5: the prep step writes it under game/Content/SC/Planet) is cooked with the map
+# (-COOKDIR); the piece library (-PieceLibrary, uc-planet's cut::write format, made by `cargo run -p uc-planet
+# --example pieces`) is copied as loose files beside the game's other loose packs, under Content\SCPacks\PlanetPieces,
+# where the game's planet routes will read it (WP-W9 PR J). Either folder, given and missing, refuses in one line.
+# ucsim.dll must lie in the stage (UcSimLib.Build.cs stages it beside the game module): without it the script refuses in
+# one line naming game/scripts/build_ucsim.ps1. Last, unless -NoStart, the staged game starts by itself (the map as its
+# URL, -SCRpc=<-Port>), answers /health (Start-SCProcess waits for it) and ends (/quit); -StartOnly starts the game of a
+# stage an earlier run made, without building anything. Hold the caller's lock: a cook and a stage under `ue`, a start
+# under `run`.
 # Usage: game/scripts/package_showcase.ps1 -Scenario golem_showcase
 #        [-Config Development|Shipping] [-Out <dir>] [-Engine <UE 6 source fork>] [-ListOnly] [-SimPackCli <exe>]
+#        game/scripts/package_showcase.ps1 -StageOnly [-Map /Game/Maps/Presets/Viewer_Space] [-PlanetContent <folder>]
+#        [-PieceLibrary <folder>] [-Config Development] [-Out <dir>] [-Port 8770] [-NoStart | -StartOnly]
 param(
     [ValidateSet('Win64')][string]$Platform = 'Win64',
-    [Parameter(Mandatory = $true)][string]$Scenario,
+    [string]$Scenario = '',
     [string]$Out = '',
     [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-6-src' }),
     [string]$Config = 'Development',
     [switch]$ListOnly,
-    [string]$SimPackCli = ''
+    [string]$SimPackCli = '',
+    [switch]$StageOnly,
+    [string]$Map = '/Game/Maps/Presets/Viewer_Space',
+    [string]$PlanetContent = '',
+    [string]$PieceLibrary = '',
+    [int]$Port = 8770,
+    [switch]$NoStart,
+    [switch]$StartOnly
 )
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -32,18 +55,80 @@ $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 . (Join-Path $Root 'scripts\lib\editor.ps1')
 . (Join-Path $PSScriptRoot 'lib\scenario_bundle.ps1')
 $Project = Join-Path $Root 'game\UnrealCitizen.uproject'
-if (-not $Out) { $Out = Join-Path $Root "out\win64\$Scenario" }
-# Absolute here: UAT resolves a relative -archivedirectory against the engine root, not this directory.
-$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
-# The archive directory is UAT's (DeploymentContext): -Out itself when a part of its path starts with the platform's name
+# The deploy directory is UAT's (DeploymentContext): -Out itself when a part of its path starts with the platform's name
 # (Windows / Win64), else -Out\Windows.
-$ArchiveDir = if ($Out.Split('\', [StringSplitOptions]::RemoveEmptyEntries) | Where-Object { $_ -like 'Windows*' -or $_ -like 'Win64*' }) { $Out } else { Join-Path $Out 'Windows' }
+function Get-DeployDir([string]$Out) {
+    if ($Out.Split('\', [StringSplitOptions]::RemoveEmptyEntries) | Where-Object { $_ -like 'Windows*' -or $_ -like 'Win64*' }) { $Out } else { Join-Path $Out 'Windows' }
+}
 if (-not (Test-Path (Join-Path $Engine 'Engine\Build\BatchFiles\RunUAT.bat'))) {
     throw "No UE 6 source fork at $Engine (pass -Engine or set UE_ENGINE_ROOT)."
 }
 if (-not (Test-Path (Join-Path $Root 'plugins\NVIDIA\DLSS'))) {
     Write-Warning 'NVIDIA DLSS is not installed (scripts/install_dlss.ps1): the build anti-aliases with TSR instead of DLAA.'
 }
+
+if ($StageOnly) {
+    if ($Scenario) { throw 'the stage-only mode stages no scenario: pass no -Scenario' }
+    if ($ListOnly) { throw '-ListOnly lists the showcase mode''s bundle: not with -StageOnly' }
+    if ($SimPackCli) { throw '-SimPackCli checks the showcase mode''s pack writer: not with -StageOnly' }
+    if ($NoStart -and $StartOnly) { throw 'choose one: -NoStart (do not start) or -StartOnly (start without staging)' }
+    if ($Map -notmatch '^/Game/[\w/]+$') { throw "a map goes as its package path (like /Game/Maps/Viewer), not: $Map" }
+    $MapFile = Join-Path $Root ('game\Content' + $Map.Substring(5).Replace('/', '\') + '.umap')
+    if (-not (Test-Path -LiteralPath $MapFile -PathType Leaf)) { throw "no map $Map ($MapFile)" }
+    if (-not $Out) { $Out = Join-Path $Root ('out\stage\' + ($Map -split '/' | Select-Object -Last 1)) }
+    # Absolute here: UAT resolves a relative -stagingdirectory against the engine root, not this directory.
+    $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+    $StageDir = Get-DeployDir $Out
+    $GameExe = Join-Path $StageDir 'UnrealCitizen\Binaries\Win64\UnrealCitizen.exe'
+    if ($StartOnly) {
+        if ($PlanetContent -or $PieceLibrary) { throw '-StartOnly starts the stage as it stands: -PlanetContent and -PieceLibrary go with staging' }
+        if (-not (Test-Path -LiteralPath $GameExe -PathType Leaf)) { throw "no staged game at $GameExe (stage one first: -StageOnly, without -StartOnly)" }
+    } else {
+        if (Test-Path -LiteralPath $Out) { throw "the stage $Out is there already: remove it, or pass another -Out" }
+        if ($PlanetContent) {
+            $PlanetContent = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PlanetContent)
+            if (-not (Test-Path -LiteralPath $PlanetContent -PathType Container)) { throw "the planet's content folder $PlanetContent is missing" }
+            if ($PlanetContent -match '\s') { throw "the planet's content folder must have no spaces in its path (the cooker takes it as one word): $PlanetContent" }
+        }
+        if ($PieceLibrary) {
+            $PieceLibrary = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PieceLibrary)
+            if (-not (Test-Path -LiteralPath $PieceLibrary -PathType Container)) { throw "the piece library $PieceLibrary is missing" }
+        }
+        # Loose files, as the nightly runtime-mesh gate stages the viewer: -NoDefaultMaps cooks the one named map only.
+        $Cooker = "-NoDefaultMaps -Cook.AllowLooseCookedPackageWriter=true$(if ($PlanetContent) { " -COOKDIR=$PlanetContent" })"
+        $Begin = Get-Date
+        & (Join-Path $Engine 'Engine\Build\BatchFiles\RunUAT.bat') BuildCookRun "-project=$Project" "-platform=$Platform" "-clientconfig=$Config" `
+            -build -cook -stage -skipzenstore -nocompileeditor -nodebuginfo -unattended -utf8output `
+            "-stagingdirectory=$Out" "-map=$Map" "-AdditionalCookerOptions=$Cooker"
+        if ($LASTEXITCODE -ne 0) { throw "BuildCookRun failed ($LASTEXITCODE)" }
+        # The piece library lies as loose files beside the game's other loose packs, for the game's planet routes.
+        if ($PieceLibrary) {
+            $Pieces = Join-Path $StageDir 'UnrealCitizen\Content\SCPacks\PlanetPieces'
+            New-Item -ItemType Directory -Force $Pieces | Out-Null
+            Get-ChildItem -LiteralPath $PieceLibrary -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $Pieces -Recurse -Force }
+        }
+        # The game links the sim library in every target (UcSimLib.Build.cs): a stage without it is not the game.
+        $UcSim = Join-Path $StageDir 'UnrealCitizen\Binaries\Win64\ucsim.dll'
+        if (-not (Test-Path -LiteralPath $UcSim -PathType Leaf)) { throw "No ucsim.dll in the stage ($UcSim): run game/scripts/build_ucsim.ps1 and stage again" }
+        $Bytes = (Get-ChildItem -LiteralPath $StageDir -Recurse -File -Force | Measure-Object Length -Sum).Sum
+        Write-Output ("STAGED {0} map={1} config={2} seconds={3} bytes={4}" -f $StageDir, $Map, $Config, [int]((Get-Date) - $Begin).TotalSeconds, $Bytes)
+    }
+    if (-not $NoStart) {
+        # Start-SCProcess waits for /health on the port and ends one that does not come up (viewer/scripts/rpc/SCRpc.psm1).
+        Import-Module (Join-Path $Root 'viewer\scripts\rpc\SCRpc.psm1') -Force
+        $Argv = @($Map, '-windowed', '-resx=1920', '-resy=1080', '-nosplash', '-RenderOffScreen', '-unattended', '-nopause', "-SCRpc=$Port")
+        $Game = Start-SCProcess -FilePath $GameExe -ArgumentList $Argv -Port $Port -WindowStyle Minimized -WorkingDirectory $StageDir -StartTimeoutSec 600
+        Write-Output "STARTED map=$Map port=$Port (answered /health)"
+        Stop-SCViewer $Game
+    }
+    return
+}
+if (-not $Scenario) { throw 'say what to do: -Scenario <name> (the showcase package) or -StageOnly (the game staged with no scenario)' }
+if ($NoStart -or $StartOnly -or $PlanetContent -or $PieceLibrary) { throw '-PlanetContent, -PieceLibrary, -NoStart and -StartOnly belong to the stage-only mode (-StageOnly)' }
+if (-not $Out) { $Out = Join-Path $Root "out\win64\$Scenario" }
+# Absolute here: UAT resolves a relative -archivedirectory against the engine root, not this directory.
+$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+$ArchiveDir = Get-DeployDir $Out
 
 # The scenario's record (FUCPrepared, Content/SCPrepared/<name>.json) names its prepared levels. The record carries its
 # format (FUCPrepared::RecordFormat), each level its stamp format (FUCPrepared::StampFormat, in <level>.cookformat beside
