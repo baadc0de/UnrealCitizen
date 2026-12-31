@@ -200,7 +200,7 @@ return lerp(outCol, float3(1.0, 0.92, 0.25), border * 0.85);
 )");
 
 constexpr const TCHAR* WeatherSurfaceHlsl = TEXT(R"(
-[branch] if ((Wetness <= 0.001 && SnowAmount <= 0.001) || (Exterior <= 0.001 && Ship <= 0.001) || (Ship > 0.5 && ShelterActive <= 0.5))
+[branch] if ((Wetness <= 0.001 && SnowAmount <= 0.001) || Exterior <= 0.001 || (Ship > 0.5 && ShelterActive <= 0.5))
 {
     OutRoughness = Roughness;
     OutWorldNormal = WorldNormal;
@@ -410,8 +410,8 @@ const TCHAR* WeatherSurfaceHlslPart2b = TEXT(R"(
     }
 }
 
-// Inside the shelter map, the map alone decides for ship parts; outside the map, Exterior decides.
-float surfaceGate = (Ship > 0.5) ? (bInShelterMap ? 1.0 : Exterior) : Exterior;
+// A ship's part gets wet only when it counts as outside of every room and, inside the map, lies under the open sky.
+float surfaceGate = Exterior;
 if (surfaceGate <= 0.001)
 {
     OutRoughness = Roughness;
@@ -1075,9 +1075,7 @@ float FSCSkyShelter::EvaluateRunoffNoise(const FVector3f& TilePos, const FVector
 float FSCSkyShelter::EvaluateSurfaceOpenness(float Exterior, float Ship, bool bShelterActive, bool bInMap,
                                              float HeightBelowRoofCm, float UpDot, float BiasCm)
 {
-    if ((Exterior <= 0.001f && Ship <= 0.001f) || (Ship > 0.5f && !bShelterActive)) return 0.f;
-    const float Gate = (Ship > 0.5f) ? (bInMap ? 1.f : Exterior) : Exterior;
-    if (Gate <= 0.001f) return 0.f;
+    if (Exterior <= 0.001f || (Ship > 0.5f && !bShelterActive)) return 0.f;
     if (!bShelterActive || !bInMap) return 1.f;
     if (Ship > 0.5f && UpDot < -0.15f) return 0.f;
     const float SlopeTan = UpDot > 0.05f ? FMath::Clamp(FMath::Sqrt(FMath::Max(0.f, 1.f - UpDot * UpDot)) / FMath::Max(UpDot, 0.25f), 0.f, 1.6f) : 0.f;

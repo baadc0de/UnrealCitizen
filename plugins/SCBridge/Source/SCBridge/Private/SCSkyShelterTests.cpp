@@ -799,17 +799,17 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
         }
     }
 
-    // 8. Boundary-spanning ship component gating (inside map: map alone decides; outside map: DirtExterior decides;
+    // 8. Boundary-spanning ship component gating (a part inside a room by majority is always dry; an outside part follows the map;
     //    no map / Low quality: ships stay dry, only ground gets wet; non-ship actors stay dry/unchanged; thin roofs stay dry).
     {
         for (float ExtFlag : {0.f, 1.f})
         {
             const FString Tag = ExtFlag > 0.5f ? TEXT("flag=1") : TEXT("flag=0");
-            // Inside shelter map: point outside under open sky is wet regardless of majority DirtExterior flag.
-            TestNearlyEqual(FString::Printf(TEXT("boundary ship %ls inside map, open sky -> wet"), *Tag),
+            // Inside shelter map, under the open sky: wet when the part counts as outside.
+            TestNearlyEqual(FString::Printf(TEXT("boundary ship %ls inside map, open sky -> follows flag"), *Tag),
                             FSCSkyShelter::EvaluateSurfaceOpenness(ExtFlag, 1.f, /*bShelterActive=*/true, /*bInMap=*/true,
                                                                    /*HeightBelowRoofCm=*/0.f, /*UpDot=*/1.f),
-                            1.f, 1e-4f);
+                            ExtFlag, 1e-4f);
             // Inside shelter map: point inside under a roof is dry regardless of majority DirtExterior flag.
             TestNearlyEqual(FString::Printf(TEXT("boundary ship %ls inside map, under roof -> dry"), *Tag),
                             FSCSkyShelter::EvaluateSurfaceOpenness(ExtFlag, 1.f, /*bShelterActive=*/true, /*bInMap=*/true,
@@ -840,6 +840,9 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
                                                                    /*HeightBelowRoofCm=*/180.f, /*UpDot=*/1.f),
                             0.f, 1e-4f);
         }
+        // A sloped cockpit panel 15 cm under a thin roof: its slope bias passes the map's test, the room's flag keeps it dry.
+        TestNearlyEqual(TEXT("sloped interior panel under a thin roof -> dry"),
+                        FSCSkyShelter::EvaluateSurfaceOpenness(0.f, 1.f, true, true, 15.f, 0.707f), 0.f, 1e-4f);
         // Ground (Exterior=1, Ship=0) still gets wet without a map (Low quality) and respects the map when active.
         TestNearlyEqual(TEXT("ground without map (Low) -> wet"),
                         FSCSkyShelter::EvaluateSurfaceOpenness(1.f, 0.f, false, false, 0.f, 1.f), 1.f, 1e-4f);

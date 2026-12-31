@@ -353,7 +353,7 @@ class Graph:
     def weather(self, albedo, roughness, normal, exterior_gated=True):
         """Shared MF_SC_WeatherSurface splice (WP-Y6 PR 2): wets exterior open-to-sky surfaces with soft irregular
         shelter borders, level-face puddles + ripples and steep-side runoff; [branch] early-out costs 0.00 ms when dry.
-        Ship parts carry WeatherShip (CPD 6) beside DirtExterior (CPD 0) so inside the shelter map the map alone decides."""
+        Ship parts carry WeatherShip (CPD 6) beside DirtExterior (CPD 0): both must allow it, and ships stay dry without a shelter map."""
         call = self.node(unreal.MaterialExpressionMaterialFunctionCall)
         call.set_material_function(Graph.weather_function)
         self.link(*albedo, call, "Albedo")
