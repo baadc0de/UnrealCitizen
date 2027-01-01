@@ -975,7 +975,8 @@ bool FSCImportJob::FState::StepRead(bool bBlocking)
             const double ReadStart = FPlatformTime::Seconds();
             if (!FSCPackageReader::Read(*Source, Manifest, ReadError, Options.ScenePath, &ReadWarnings)) return false;
             UE::Tasks::TTask<FString> ContentTask;
-            if (Options.bPublish && !Options.bEnvironment && !FParse::Param(FCommandLine::Get(), TEXT("SCDisableEntityIndex")) &&
+            if ((Options.bPublish || Options.bBiomeKit) && !Options.bEnvironment &&
+                !FParse::Param(FCommandLine::Get(), TEXT("SCDisableEntityIndex")) &&
                 !Options.CacheArchiveBuild.IsEmpty() && ProcessedCacheOf(Options) &&
                 ProcessedCacheOf(Options)->IsEnabled())
                 ContentTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Package = Source] { return Package->ContentId(); });
