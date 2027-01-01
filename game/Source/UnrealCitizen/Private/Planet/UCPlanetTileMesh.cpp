@@ -83,6 +83,7 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
     Tile.Weights.SetNumUninitialized(Count);
     Tile.Cover.SetNumUninitialized(Count);
     Tile.Climate.SetNumUninitialized(Count);
+    Tile.Geology.SetNumUninitialized(Count);
 
     TArray<FSCTerrainPostLayers> LayerPosts;
     if (OutPackedLayers) LayerPosts.SetNumUninitialized(Count);
@@ -95,6 +96,7 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
         Tile.Weights[K] = FColor(P.record[0], P.record[1], P.record[2], P.record[3]);
         Tile.Cover[K] = FVector2f(float(P.record[4]) / 255.f, float(P.record[5]) / 255.f);
         Tile.Climate[K] = FVector2f(float(P.record[6]) / 255.f, float(P.record[7]) / 255.f);
+        Tile.Geology[K] = FVector2f(float(P.limestone) / 255.f, float(P.rock_tint));
         if (OutPackedLayers)
         {
             LayerPosts[K] = FSCTerrainPostLayers::FromLayerWeights(MakeArrayView(P.record, 4), ComputePostSnow(P));

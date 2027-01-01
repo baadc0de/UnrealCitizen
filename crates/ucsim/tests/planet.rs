@@ -128,7 +128,8 @@ fn zero_post() -> UcPlanetPost {
         height_mm: 0,
         record: [0; 8],
         rock_tint: 0,
-        reserved: [0; 7],
+        limestone: 0,
+        reserved: [0; 6],
     }
 }
 
@@ -244,7 +245,7 @@ fn the_corpus_body_through_the_abi_equals_the_crate() {
     assert_eq!(old_info.k, info.k);
     assert_eq!(old_info.orbit_key, [0xA5; 32]);
 
-    // A tile: positions, heights, painted records and rock tints, bit for bit.
+    // A tile: positions, heights, painted records and geology, bit for bit.
     let (code, head, posts) = tile(planet, 0, 1, 4, 3, 2);
     assert_eq!(code, UC_OK);
     let mesh = ground.tile(Node::new(0, 1, 4, 3, 2)).unwrap();
@@ -260,6 +261,11 @@ fn the_corpus_body_through_the_abi_equals_the_crate() {
             "post {index}"
         );
         assert_eq!(posts[index].record, records[index].bytes(), "post {index}");
+        assert_eq!(
+            posts[index].limestone,
+            u8::from(mesh.surface[index].rock_kind == uc_planet::paint::RockKind::Limestone) * 255,
+            "post {index}"
+        );
         assert_eq!(
             posts[index].rock_tint,
             rock_tint(mesh.surface[index].landscape),

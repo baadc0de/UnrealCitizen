@@ -1,5 +1,6 @@
 #include "SCPreparePlanetGroundCommandlet.h"
 
+#include "Engine/Texture2D.h"
 #include "Engine/Texture2DArray.h"
 #include "Engine/VolumeTexture.h"
 #include "HAL/FileManager.h"
@@ -145,6 +146,11 @@ UTexture2DArray* OrbitArray(const FString& Name, const TArray64<uint8>& Pixels, 
 
 constexpr int32 ReliefSide = 128;
 
+uint8 EncodeRelief(float Value)
+{
+    return uint8(FMath::RoundToInt(FMath::Clamp(.5f + .5f * Value, 0.f, 1.f) * 255.f));
+}
+
 struct FReliefNoise
 {
     float Corners[16 * 16 * 16];
@@ -207,38 +213,20 @@ TArray<FColor> BakeMidRelief()
                                      Noise.Sample(P * .5f, 4, 3413));
                 const FVector3f Q = P + .48f * Warp;
                 const int32 CX = FMath::FloorToInt(Q.X), CY = FMath::FloorToInt(Q.Y), CZ = FMath::FloorToInt(Q.Z);
-                float First = 100.f, Second = 100.f;
-                FVector3f FirstSite = FVector3f::ZeroVector, SecondSite = FVector3f::ZeroVector;
+                float First = 100.f;
                 for (int32 J = CZ - 1; J <= CZ + 1; ++J)
                     for (int32 I = CY - 1; I <= CY + 1; ++I)
                         for (int32 K = CX - 1; K <= CX + 1; ++K)
                         {
                             const FVector3f Site = Sites[CellIndex(K, I, J)] + FVector3f(K, I, J);
-                            const float D = ((Q - Site) * FVector3f(1.0f, .8f, 1.15f)).SizeSquared();
-                            if (D < First)
-                            {
-                                Second = First;
-                                SecondSite = FirstSite;
-                                First = D;
-                                FirstSite = Site;
-                            }
-                            else if (D < Second)
-                            {
-                                Second = D;
-                                SecondSite = Site;
-                            }
+                            First = FMath::Min(First, ((Q - Site) * FVector3f(1.0f, .8f, 1.15f)).SizeSquared());
                         }
-                const float Crown = FMath::Sqrt(First);
-                const float Gap = FMath::Sqrt(Second) - Crown;
                 const float Weathering = Noise.Sample(P, 8, 523);
                 const float Grain = Noise.Sample(P * 2.f, 16, 2971);
-                // Fractures favour one direction and weathering breaks them into runs.
-                const FVector3f Spacing = (SecondSite - FirstSite).GetSafeNormal();
-                const float Alignment = FMath::Abs(Spacing | FVector3f(.872f, .434f, .221f));
-                const float Fracture = FMath::SmoothStep(.38f, .89f, Alignment);
-                const float Exposure = FMath::SmoothStep(-.44f, .47f, .85f * Warp.X + .52f * Weathering);
-                const float Joint = (1.f - FMath::SmoothStep(.012f, .16f, Gap)) * Exposure * Fracture;
-                const float H = .39f * Weathering + .29f * Grain - .26f * Crown - .67f * Joint;
+                // Rounded clumps of different widths merge into continuous cover.
+                const float Width = .55f + .17f * Weathering;
+                const float Crown = 1.f - FMath::SmoothStep(.06f, Width * Width, First);
+                const float H = Crown * (.52f + .19f * Grain) + .28f * Weathering + .11f * Grain;
                 Height[VoxelIndex(X, Y, Z)] = H;
                 Sum += H;
                 MinHeight = FMath::Min(MinHeight, H);
@@ -247,10 +235,6 @@ TArray<FColor> BakeMidRelief()
 
     const float Mean = float(Sum / Height.Num());
     const float Contrast = FMath::Min(1.45f, .98f / FMath::Max(MaxHeight - Mean, Mean - MinHeight));
-    const auto Encode = [](float V)
-    {
-        return uint8(FMath::RoundToInt(FMath::Clamp(.5f + .5f * V, 0.f, 1.f) * 255.f));
-    };
     TArray<FColor> Pixels;
     Pixels.Reserve(Height.Num());
     for (int32 Z = 0; Z < ReliefSide; ++Z)
@@ -260,8 +244,8 @@ TArray<FColor> BakeMidRelief()
                 const float DX = Height[VoxelIndex(X + 1, Y, Z)] - Height[VoxelIndex(X - 1, Y, Z)];
                 const float DY = Height[VoxelIndex(X, Y + 1, Z)] - Height[VoxelIndex(X, Y - 1, Z)];
                 const float DZ = Height[VoxelIndex(X, Y, Z + 1)] - Height[VoxelIndex(X, Y, Z - 1)];
-                Pixels.Emplace(Encode(2.f * DX), Encode(2.f * DY), Encode(2.f * DZ),
-                               Encode(Contrast * (Height[VoxelIndex(X, Y, Z)] - Mean)));
+                Pixels.Emplace(EncodeRelief(2.f * DX), EncodeRelief(2.f * DY), EncodeRelief(2.f * DZ),
+                               EncodeRelief(Contrast * (Height[VoxelIndex(X, Y, Z)] - Mean)));
             }
     return Pixels;
 }
@@ -278,6 +262,62 @@ UVolumeTexture* PrepareMidRelief(FString& Error)
     Texture->Filter = TF_Trilinear;
     Texture->NeverStream = true;
     Texture->AddressMode = TA_Wrap;
+    Texture->PostEditChange();
+    return Save(*Texture, Error) ? Texture : nullptr;
+}
+
+UTexture2D* PrepareRockDetail(const FSCBuiltGroundArrays& Arrays, int32 Slice, FString& Error)
+{
+    const auto& Source = Arrays.Color->GetPartial<FTextureBuildData>().Source;
+    const int32 Edge = Source.GetSizeX();
+    const int64 Count = int64(Edge) * Edge;
+    TArray64<uint8> Colour, Normal, SmoothHeight;
+    if (Slice == INDEX_NONE || !Source.GetMipData(Colour, 0) ||
+        !Arrays.Normal->GetPartial<FTextureBuildData>().Source.GetMipData(Normal, 0) ||
+        !Arrays.SmoothHeight->GetPartial<FTextureBuildData>().Source.GetMipData(SmoothHeight, 0))
+    {
+        Error = TEXT("cannot read bedrock source pixels");
+        return nullptr;
+    }
+    const auto SlicePixels = [Count, Slice](const TArray64<uint8>& Bytes)
+    {
+        return reinterpret_cast<const FColor*>(Bytes.GetData()) + Count * Slice;
+    };
+    const FColor* Colours = SlicePixels(Colour);
+    const FColor* Normals = SlicePixels(Normal);
+    const FColor* Heights = SlicePixels(SmoothHeight);
+    const auto Signals = [&](int64 Index)
+    {
+        return FVector2d(FLinearColor(Colours[Index]).G, Heights[Index].G / 255.0);
+    };
+    FVector2d Sum = FVector2d::ZeroVector, Squares = FVector2d::ZeroVector;
+    for (int64 I = 0; I < Count; ++I)
+    {
+        const FVector2d Value = Signals(I);
+        Sum += Value;
+        Squares += Value * Value;
+    }
+    const FVector2d Mean = Sum / Count;
+    const FVector2d Variance = Squares / Count - Mean * Mean;
+    const FVector2d Range(FMath::Max(.08, 3.0 * FMath::Sqrt(FMath::Max(0.0, Variance.X))),
+                          FMath::Max(.08, 3.0 * FMath::Sqrt(FMath::Max(0.0, Variance.Y))));
+    // One filtered read gives the bedrock normal, height and signed colour contrast.
+    TArray64<FColor> Pixels;
+    Pixels.Reserve(Count);
+    for (int64 I = 0; I < Count; ++I)
+    {
+        const FVector2d Signal = (Signals(I) - Mean) / Range;
+        Pixels.Emplace(Normals[I].R, Normals[I].G, EncodeRelief(float(Signal.Y)), EncodeRelief(float(Signal.X)));
+    }
+    auto* Texture = Asset<UTexture2D>(TEXT("T_PlanetGroundRockDetail"));
+    auto& Build = Texture->GetPartial<FTextureBuildData>();
+    Build.Source.Init(Edge, Edge, 1, 1, TSF_BGRA8, reinterpret_cast<const uint8*>(Pixels.GetData()));
+    Build.MipGenSettings = TMGS_SimpleAverage;
+    Texture->SRGB = false;
+    Texture->CompressionSettings = TC_BC7;
+    Texture->Filter = TF_Trilinear;
+    Texture->NeverStream = true;
+    Texture->AddressX = Texture->AddressY = TA_Wrap;
     Texture->PostEditChange();
     return Save(*Texture, Error) ? Texture : nullptr;
 }
@@ -306,9 +346,12 @@ bool Prepare(const FString& Folder, const FString& Orbit, FString& Error)
     }
     auto* Parent = FSCMaterialBuilder::LoadMaster(*FSCMaterialBuilder::ParentPath(ESCMaster::Ground, ESCBlend::Opaque, true));
     const FMaterialParameterInfo ReliefParameter(TEXT("GroundRelief"));
+    const FMaterialParameterInfo RockParameter(TEXT("GroundRockDetail"));
     UTexture* ReliefDefault = nullptr;
+    UTexture* RockDefault = nullptr;
     if (!Parent || !Parent->IsTwoSided() ||
-        !Parent->GetTextureParameterValue(ReliefParameter, ReliefDefault) || !Cast<UVolumeTexture>(ReliefDefault))
+        !Parent->GetTextureParameterValue(ReliefParameter, ReliefDefault) || !Cast<UVolumeTexture>(ReliefDefault) ||
+        !Parent->GetTextureParameterValue(RockParameter, RockDefault) || !Cast<UTexture2D>(RockDefault))
     {
         Error = TEXT("regenerate M_SC_Ground and its two-sided instance");
         return false;
@@ -325,6 +368,9 @@ bool Prepare(const FString& Folder, const FString& Orbit, FString& Error)
     if (!BodyNormal) return false;
     auto* Relief = PrepareMidRelief(Error);
     if (!Relief) return false;
+    const int32 RockSlice = Desc.GroundLayers.IndexOfByPredicate([](const FSCGroundLayerDesc& Layer) { return Layer.bRock; });
+    auto* RockDetail = PrepareRockDetail(GroundArrays, RockSlice, Error);
+    if (!RockDetail) return false;
 
     auto* Material = Asset<UMaterialInstanceConstant>(TEXT("MI_SC_PlanetGround"));
     auto& Edit = Material->GetPartial<FMaterialInstanceConstantBuildData>();
@@ -335,6 +381,7 @@ bool Prepare(const FString& Folder, const FString& Orbit, FString& Error)
     for (const auto& Pair : Desc.Vectors) Edit.SetVectorParameterValueEditorOnly(FMaterialParameterInfo(Pair.Key), Pair.Value);
     GroundArrays.ApplyToConstant(Edit);
     Edit.SetTextureParameterValueEditorOnly(ReliefParameter, Relief);
+    Edit.SetTextureParameterValueEditorOnly(RockParameter, RockDetail);
     Scalar(TEXT("GroundWrapM"), float(SCTerrainTile::PeriodMm) / 1000.f);
     Scalar(TEXT("GroundMacroM"), 208.f);
     Scalar(TEXT("CoreHalfM"), 0.f);

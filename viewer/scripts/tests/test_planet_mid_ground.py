@@ -8,13 +8,28 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from planet_mid_ground import MID_GROUND
+from planet_mid_ground import CLIFF_BANDS, MID_GROUND
 
 
 class MidGroundTests(unittest.TestCase):
+    def test_rotated_cliff_lookup_wraps_without_a_phase_jump(self):
+        for metres, a, b, denominator in CLIFF_BANDS:
+            self.assertEqual(a * a + b * b, denominator * denominator)
+            period = metres * 100 * denominator
+            edge = period * math.floor(100_000_000 / period)
+
+            def lookup(x, y):
+                u, v = (x % period) / period, (y % period) / period
+                return a * u - b * v, b * u + a * v
+
+            left = lookup(edge - 1, 25_621)
+            right = lookup(edge + 1, 25_621)
+            distance = math.hypot(*(math.remainder(y - x, 1) for x, y in zip(left, right)))
+            self.assertAlmostEqual(distance * metres * 100, 2.0, delta=0.01)
+
     def test_body_fixed_lookup_at_tile_edges(self):
         periods = [float(p) for p in re.findall(r"WSFracDemote\(WSMultiply\(LWCPosition, 1\.0 / ([0-9.]+)\)\)", MID_GROUND)]
-        self.assertEqual(len(periods), 2)
+        self.assertEqual(periods, [22300, 4100] + [m * 100 * d for m, _, _, d in CLIFF_BANDS])
 
         def f32(value):
             return struct.unpack("f", struct.pack("f", value))[0]

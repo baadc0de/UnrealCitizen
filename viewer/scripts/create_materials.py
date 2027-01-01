@@ -1941,7 +1941,7 @@ def ground_array(name, source, compression=None, srgb=None):
     return texture
 
 
-def planet_mid_ground(g, world, distance, up, world_normal, z, dzx, dzy, weights, climate, albedo, rough, normal):
+def planet_mid_ground(g, world, distance, up, world_normal, z, dzx, dzy, weights, climate, mask, geology):
     f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
     f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
     path = TEX + "/T_SC_GroundReliefDefault"
@@ -1952,16 +1952,17 @@ def planet_mid_ground(g, world, distance, up, world_normal, z, dzx, dzy, weights
         eal.save_loaded_asset(fallback)
     relief = (g.node(unreal.MaterialExpressionTextureObjectParameter, parameter_name="GroundRelief",
                      texture=fallback, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR, group="Planet"), "")
+    rock = (g.node(unreal.MaterialExpressionTextureObjectParameter, parameter_name="GroundRockDetail",
+                   texture=g.grey_linear, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR, group="Planet"), "")
     translated = (g.node(unreal.MaterialExpressionWorldPosition, world_position_shader_offset=
                          unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE), "")
     dx, dy = [g.op(cls, translated, names=("",)) for cls in
               (unreal.MaterialExpressionDDX, unreal.MaterialExpressionDDY)]
-    detail = g.custom(MID_GROUND, f1, outputs=(("OutGradient", f3), ("OutRoughness", f1)),
-                      Position=world, DX=dx, DY=dy, Distance=distance, Up=up, Normal=world_normal,
-                      Height=z, HeightDX=dzx, HeightDY=dzy, Weights=weights, Climate=climate, Relief=relief)
-    gradient = g.transform((detail[0], "OutGradient"), "WORLD", "TANGENT")
-    perturbed = g.custom("return normalize(N - float3(G.xy, 0));", f3, N=normal, G=gradient)
-    return g.mul(albedo, detail), g.saturate(g.sub(rough, (detail[0], "OutRoughness"))), perturbed
+    return g.custom(MID_GROUND, f1, outputs=(("OutGradient", f3), ("OutRoughness", f1),
+                                            ("OutWeights", unreal.CustomMaterialOutputType.CMOT_FLOAT4)),
+                    Position=world, DX=dx, DY=dy, Distance=distance, Up=up, Normal=world_normal,
+                    Height=z, HeightDX=dzx, HeightDY=dzy, Weights=weights, Climate=climate, Cover=part(g, mask, "r"),
+                    Geology=geology, Relief=relief, RockDetail=rock)
 
 
 def ground_master():
@@ -2099,9 +2100,13 @@ def ground_master():
     colour = g.lerp(colour, cover, g.mul(g.mul(use_cover, part(g, mask, "r")), cover_fade))
     colour = g.mul(colour, g.lerp(g.const(1.0), g.const(0.65), forest_bed))
     climate = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=2), "")
+    geology = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=3), "")
+    mid = planet_mid_ground(g, world, distance, planet_up, world_normal, planet_z, dzx, dzy,
+                            out_role_w, climate, mask, geology)
     palette = {name.replace("_", " ").title().replace(" ", ""): g.const3(PALETTE[name])
                for name in ("soil", "scree", "rock", "sand", "dry_cover", "wet_cover", "litter", "snow")}
-    near = g.custom(NEAR_COLOUR, f3, Weights=out_role_w, Cover=mask, Climate=climate, **palette)
+    near = g.custom(NEAR_COLOUR, f3, Weights=(mid[0], "OutWeights"), Painted=out_role_w, Cover=mask,
+                    Climate=climate, RockTint=part(g, geology, "g"), **palette)
     colour = g.mul(planet_value(near, colour), part(g, macro, "r"))
     albedo = g.lerp(colour, g.custom(OVERLAY, f3, A=out_light, B=colour), grain)
     # The game adds the picture's roughness to the layer's, both as GGX alpha, the square of ours.
@@ -2112,9 +2117,10 @@ def ground_master():
         float2 xy = N.xy * Boost;
         return float3(xy, sqrt(max(1e-6, 1.0 - min(dot(xy, xy), 0.9999))));
         """, f3, N=out_normal, Boost=g.lerp(g.const(1.0), g.const(1.6), forest_bed))
-    mid = planet_mid_ground(g, world, distance, planet_up, world_normal, planet_z, dzx, dzy,
-                            out_role_w, climate, albedo, rough, normal)
-    albedo, rough, normal = [planet_value(added, base) for added, base in zip(mid, (albedo, rough, normal))]
+    gradient = g.transform((mid[0], "OutGradient"), "WORLD", "TANGENT")
+    albedo = planet_value(g.mul(albedo, mid), albedo)
+    rough = planet_value(g.saturate(g.sub(rough, (mid[0], "OutRoughness"))), rough)
+    normal = planet_value(g.custom("return normalize(N - float3(G.xy, 0));", f3, N=normal, G=gradient), normal)
 
     def orbit_map(parameter, fallback, sampler):
         node = g.node(unreal.MaterialExpressionTextureSampleParameter2DArray, parameter_name=parameter,

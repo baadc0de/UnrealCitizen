@@ -96,7 +96,8 @@ fn every_entry_point_but_the_bootstrap_refuses_another_mode_before_touching_anyt
                 height_mm: 77,
                 record: [77; 8],
                 rock_tint: 77,
-                reserved: [77; 7],
+                limestone: 77,
+                reserved: [77; 6],
             };
             let mut bound = [77i32; 2];
             let mut height = 77i32;

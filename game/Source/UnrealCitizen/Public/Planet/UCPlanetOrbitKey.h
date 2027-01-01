@@ -22,7 +22,7 @@ public:
 namespace UCPlanetGroundFormat
 {
 /** v3 adds the prepared mid-distance relief volume to the packed layers. */
-inline constexpr int32 CurrentVersion = 3;
+inline constexpr int32 CurrentVersion = 4;
 } // namespace UCPlanetGroundFormat
 
 /** Preparation format version attached to MI_SC_PlanetGround and MI_SC_PlanetGroundBody by SCPreparePlanetGround. */
