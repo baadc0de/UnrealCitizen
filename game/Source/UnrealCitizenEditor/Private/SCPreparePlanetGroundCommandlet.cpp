@@ -271,10 +271,12 @@ UTexture2D* PrepareRockDetail(const FSCBuiltGroundArrays& Arrays, int32 Slice, F
     const auto& Source = Arrays.Color->GetPartial<FTextureBuildData>().Source;
     const int32 Edge = Source.GetSizeX();
     const int64 Count = int64(Edge) * Edge;
+    const int64 RequiredBytes = int64(Slice + 1) * Count * sizeof(FColor);
     TArray64<uint8> Colour, Normal, SmoothHeight;
-    if (Slice == INDEX_NONE || !Source.GetMipData(Colour, 0) ||
+    if (Slice == INDEX_NONE || Edge < 1 || Source.GetSizeY() != Edge || !Source.GetMipData(Colour, 0) ||
         !Arrays.Normal->GetPartial<FTextureBuildData>().Source.GetMipData(Normal, 0) ||
-        !Arrays.SmoothHeight->GetPartial<FTextureBuildData>().Source.GetMipData(SmoothHeight, 0))
+        !Arrays.SmoothHeight->GetPartial<FTextureBuildData>().Source.GetMipData(SmoothHeight, 0) ||
+        FMath::Min3(Colour.Num(), Normal.Num(), SmoothHeight.Num()) < RequiredBytes)
     {
         Error = TEXT("cannot read bedrock source pixels");
         return nullptr;
