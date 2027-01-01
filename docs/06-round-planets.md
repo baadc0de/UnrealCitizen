@@ -48,10 +48,12 @@ The four coarse grids use one byte each per four by four texels, 6.3 MB at k = 2
 
 **One post.** 16 texels of layer 1 through a curve that stays between its two nearest texels, the pieces over them, the rivers within reach, four octaves of 3D integer noise at the post's place on the reference sphere; then stamps, then edits. A coarse post leaves out what is finer than its spacing; the manifest gives the greatest difference per level.
 
-**Low shores and dry relief.** Generator 3 reads low coastal heights through a cubic spline and bends the shoreline in the body frame.
-Stream beds still follow their downhill links. Near the ground, dry sediment takes wind-shaped dunes, limestone carries irregular benches,
-and granite makes rounded shoulders. Paint 4 uses the local relief with the existing atlas layers.
+**Low shores and dry relief.** Generator 3 reads low coastal heights through a cubic spline. The shore, streams and surface fields share
+a body-frame lookup that bends more near sea level. Near the ground, dune crests shorten and lower at sediment margins. Limestone
+has thick risers separated by thin beds, with scree covering the feet and gullies breaking the benches.
+Granite makes rounded shoulders. Paint 4 uses the local relief with the existing atlas layers.
 The dune-supply grid is rebuilt from the stored fields and uses 1.6 MB of memory at k = 21.
+The eroded pieces supply the finest relief. The remaining generic roughness has a 32 m wavelength.
 
 **Face edges.** A face reads its own map and a ring beyond each edge. Each face continues its line into its neighbour and averages both slopes at the edge. Past a corner the ghost texel extrapolates the edge line. A post shifts its place on the sphere and samples the face that holds the shifted point. Both addresses of an edge post therefore produce the same height. Erosion uses 3D Delaunay cotangent creep weights (with an isotropic 9-point interior blend) and Voronoi-flux receiver routing from true neighbour distances and dual areas, and pieces and wall slope use the face's spherical metric at each piece centre, so ridge directions do not flip across slanted face edges. The largest single-cell step across an edge stays below the ground's own change beside it [M].
 

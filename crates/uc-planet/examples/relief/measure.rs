@@ -37,12 +37,29 @@ pub(super) fn coastal_sites(planet: &Planet) -> impl Iterator<Item = PostAddr> +
         })
 }
 
-pub(super) fn coast(planet: &Planet) {
+pub(super) fn coast(planet: &Planet, cuts: &Path, mode: &str) -> Result<(), Box<dyn Error>> {
+    let sites: Vec<_> = if mode == "record" {
+        let sites: Vec<_> = coastal_sites(planet).take(64).collect();
+        let mut file = File::create(cuts)?;
+        for at in &sites {
+            writeln!(file, "{}", at.0)?;
+        }
+        sites
+    } else {
+        fs::read_to_string(cuts)?
+            .lines()
+            .map(|line| line.parse().map(PostAddr))
+            .collect::<Result<_, _>>()?
+    };
+    if sites.len() != 64 {
+        return Err("give the 64 recorded coast cuts".into());
+    }
     let mut axes = 0;
     let mut diagonals = 0;
     let mut middle = 0;
     let mut n = 0;
-    for a in coastal_sites(planet).take(64) {
+    let (mut shore_axes, mut shore_total) = (0, 0);
+    for a in sites {
         let (_, face, k, i, j) = a.parts();
         // Map-scale detail at roughly 48 m spacing. Classify the dominant
         // curvature axis within 15 degrees of the face axes or diagonals.
@@ -85,14 +102,36 @@ pub(super) fn coast(planet: &Planet) {
                 }
             }
         }
+        for y in 0..48 {
+            for x in 0..48 {
+                let [a, b, c, d] = [cell[y][x], cell[y][x + 1], cell[y + 1][x], cell[y + 1][x + 1]];
+                if a.min(b).min(c).min(d) >= 0 || a.max(b).max(c).max(d) < 0 {
+                    continue;
+                }
+                // Estimate the waterline normal from the bilinear cell slope.
+                let dx = (b + d - a - c).abs();
+                let dy = (c + d - a - b).abs();
+                shore_total += 1;
+                shore_axes += u32::from(dx.min(dy) * 1000 < dx.max(dy) * 268);
+            }
+        }
         n += 1;
     }
     let total = (axes + diagonals + middle) as f64;
+    let axial_share = f64::from(axes) / total;
     println!(
         "coast cuts={n} axes={axes} ({:.2}%) diagonals={diagonals} ({:.2}%) intermediate={middle}",
-        100.0 * f64::from(axes) / total,
+        100.0 * axial_share,
         100.0 * f64::from(diagonals) / total
     );
+    println!(
+        "waterline axes={shore_axes}/{shore_total} ({:.2}%)",
+        100.0 * f64::from(shore_axes) / f64::from(shore_total)
+    );
+    if mode == "check" && !(axial_share < 0.4) {
+        return Err("at least 40% of coastal bends align with the cube axes".into());
+    }
+    Ok(())
 }
 
 fn fits(planet: &Planet, at: PostAddr) -> bool {

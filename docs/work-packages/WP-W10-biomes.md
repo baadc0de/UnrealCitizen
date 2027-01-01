@@ -110,9 +110,9 @@ of the lattice cell and blended by hand; no split vertices, one more texture arr
 
 | Landform | Already in `uc-planet` (`gen/v1`, `erode`) | Add to piece library / generator rules | Game mesh via scatter |
 |---|---|---|---|
-| **Shore and river mouths** | Eroded coastal control heights and fitted stream beds | A cubic spline curves the low shoreline. Body-frame noise softens the slopes behind it and fades out at stream beds. | Beach sand follows the shore |
-| **Terraces & layered cliffs** | Stratified pieces and contour ledges | Uneven 4–12 m limestone beds break up along the slope and beside gullies. | Rock on risers, scree below and soil on benches |
-| **Dunes** | Arid badland pieces | Rounded windward ramps and short lee faces cross the low wind. Two phases meet and fade over dry sediment. | Sand with slightly different coverage on the lee face |
+| **Shore and river mouths** | Eroded coastal control heights and fitted stream beds | A cubic spline curves the low shoreline. A shared body-frame warp bends the shore, streams and surface fields together. | Beach sand follows the shore |
+| **Terraces & layered cliffs** | Stratified pieces | In exposed limestone, thin beds separate 8–30 m resistant beds. Scree buries the beds below a riser, and gullies interrupt the benches. | Rock on risers, scree below and soil on benches |
+| **Dunes** | Arid badland pieces | Rounded windward ramps and short lee faces cross the low wind. Crests vary in spacing and height and break into low tips at the field margin. | Sand with slightly different coverage on the lee face |
 | **Granite shoulders** | Alpine and glacial ridges | Round domes rise on steep granite shoulders and weather into the surrounding rock. | Exposed rock on shoulders |
 | **Flat wet ground + water** (swamps, marshes) | `maps::mouths()` widens flat deltas up to 9 km; `maps::flood()` drains all closed basins | Retain closed-basin **lakes** (layer-1 `lake_level`, `docs/06` §13 step 5) and widen `SHORE_FADE_MM` in saturated basins for braided shallow waterways (−3.5..0 m) | Floating aquatic plants (`bSpawnOceanSurface`) on water + emergent reeds and swamp trees |
 | **Island peaks & coastal islets** | 5 hotspot volcanoes + subduction arcs; `maps::coast()` sinks islets <80 m with ≤3 land neighbours | Keep steep granite/volcanic sea stacks and small nearshore islets; sharpen hotspot peak dials | Coastal boulders and beach seaweed (`H = −0.2..0.5 m`) |

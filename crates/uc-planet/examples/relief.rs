@@ -1,5 +1,6 @@
 //! Matched relief cuts and measurements for the seed-1, 1,000 km body.
-//! Modes: sites <cuts>, pictures <cuts> <suffix>, landing <posts> <record|compare>, coast, cost.
+//! Modes: sites <cuts>, pictures <cuts> <suffix>, landing <posts> <record|compare>,
+//! coast <cuts> <record|check>, cost.
 
 #[path = "relief/measure.rs"]
 mod measure;
@@ -61,7 +62,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             ("landing", [posts, mode]) => {
                 measure::landing(&planet, &painter, Path::new(posts), mode == "record")?
             }
-            ("coast", []) => measure::coast(&planet),
+            ("coast", [cuts, mode]) => measure::coast(&planet, Path::new(cuts), mode)?,
             ("cost", []) => measure::cost(&planet),
             _ => return Err("unknown witness mode or arguments".into()),
         }
