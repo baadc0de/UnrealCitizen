@@ -32,6 +32,7 @@ class FSCSeaFoamProbeCS : public FGlobalShader
         SHADER_PARAMETER(float, DriftM)
         SHADER_PARAMETER(float, MeanCover)
         SHADER_PARAMETER(float, SwellSigma)
+        SHADER_PARAMETER(uint32, ShoreProbe)
         SHADER_PARAMETER_SAMPLER(SamplerState, FieldSampler)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<float4>, Map)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<float4>, Breaking)
@@ -47,7 +48,8 @@ class FSCSeaFoamProbeCS : public FGlobalShader
 
 IMPLEMENT_GLOBAL_SHADER(FSCSeaFoamProbeCS, "/Plugin/SCBridge/Private/SCSeaFoamProbe.usf", "FoamProbeCS", SF_Compute);
 
-TArray<FFloat16Color> ReadFoam(const FSCSeaFrame& Frame, const UTexture2D& Film, const SCSeaSpectrum::FSeaState& State)
+TArray<FFloat16Color> ReadFoam(const FSCSeaFrame& Frame, const UTexture2D& Film, const SCSeaSpectrum::FSeaState& State,
+                              bool bShoreProbe = false)
 {
     TArray<FFloat16Color> Pixels;
     const FTextureRenderTargetResource* Map = Frame.Foam.Texture->GameThread_GetRenderTargetResource();
@@ -64,6 +66,7 @@ TArray<FFloat16Color> ReadFoam(const FSCSeaFrame& Frame, const UTexture2D& Film,
         Pass->MeanCover = Frame.Foam.MeanCover;
         Pass->DriftM = Frame.Foam.DriftM;
         Pass->SwellSigma = FMath::Max(0.025f, 1.2f * FMath::Sqrt(State.BandSlopeVariance.X));
+        Pass->ShoreProbe = bShoreProbe;
         Pass->FieldSampler = TStaticSamplerState<SF_Bilinear, AM_Wrap, AM_Wrap>::GetRHI();
         Pass->Map = RegisterExternalTexture(Graph, Map->GetRenderTargetTexture(), TEXT("SCSea.FoamProbeMap"));
         Pass->Breaking = RegisterExternalTexture(Graph, Breaking->GetRenderTargetTexture(), TEXT("SCSea.FoamProbeBreaking"));
@@ -79,6 +82,35 @@ TArray<FFloat16Color> ReadFoam(const FSCSeaFrame& Frame, const UTexture2D& Film,
     });
     FlushRenderingCommands();
     return Pixels;
+}
+
+void CheckShoreFoam(FAutomationTestBase& Test, uint64 Seed, uint64 Tick, const UTexture2D& Film)
+{
+    FSCSeaFoamView View = ProbeView;
+    auto Patch = MakeShared<FSCSeaShorePatch>();
+    Patch->CentreM = FVector(0, 0, View.SeaRadiusM);
+    constexpr int32 Half = FSCSeaShorePatch::Side / 2;
+    for (int32 Y = -Half; Y <= Half; ++Y)
+        for (int32 X = -Half; X <= Half; ++X)
+            Patch->DepthExposure.Emplace(X * FSCSeaShorePatch::StepM * 0.03f, 1.f);
+    View.Shore = Patch;
+    FSCSeaGpu GPU;
+    const SCSeaSpectrum::FSeaState State(10.f);
+    const FSCSeaFrame Frame = GPU.Update(*GetTransientPackage(), Seed, Tick, State, View);
+    if (!Test.TestNotNull(TEXT("allocate the shoreline foam map"), Frame.Foam.Texture)) return;
+    const auto Pixels = ReadFoam(Frame, Film, State, true);
+    if (!Test.TestEqual(TEXT("read the coastal history"), Pixels.Num(), ProbeSide * ProbeSide)) return;
+    float Breaker = 0.f, Dry = 0.f, GlintError = 0.f;
+    for (int32 I = 0; I < Pixels.Num(); ++I)
+    {
+        const int32 X = I % ProbeSide;
+        if (X > 280 && X < 460) Breaker = FMath::Max(Breaker, Pixels[I].R.GetFloat());
+        if (X < 200) Dry = FMath::Max(Dry, Pixels[I].R.GetFloat());
+        GlintError = FMath::Max(GlintError, FMath::Abs(Pixels[I].G.GetFloat() - 1.f));
+    }
+    Test.TestTrue(TEXT("breakers leave persistent foam in the shore band"), Breaker > 0.12f);
+    Test.TestEqual(TEXT("no foam is born on dry ground in the clipmap"), Dry, 0.f);
+    Test.TestEqual(TEXT("glitter gives its mean at a large footprint"), GlintError, 0.f);
 }
 
 void CheckFoam(FAutomationTestBase& Test, const TArray<FFloat16Color>& Pixels, const SCSeaSpectrum::FSeaState& State)
@@ -270,6 +302,7 @@ bool FSCSeaSpectrumGpuTest::RunTest(const FString& Parameters)
 #endif
     constexpr uint64 Seed = ProbeSeed;
     constexpr uint64 Tick = ProbeTick;
+    CheckShoreFoam(*this, Seed, Tick, *Film);
     for (int32 Wind = 0; Wind < UE_ARRAY_COUNT(Winds); ++Wind)
     {
         const FSeaState Sea(Winds[Wind]);

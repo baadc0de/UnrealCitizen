@@ -1,5 +1,8 @@
 #include "/Engine/Public/Platform.ush"
 #include "SCSeaFoam.ush"
+#if SC_SHORE_MAP
+#include "SCSeaShore.ush"
+#endif
 
 RWTexture2DArray<float4> FoamMap;
 Texture2DArray<float4> Breaking;
@@ -21,6 +24,46 @@ int2 Origin;
 int2 PreviousOrigin;
 uint Level;
 uint Reset;
+
+#if SC_SHORE_MAP
+StructuredBuffer<float2> ShoreDepth;
+float3 ShoreOffsetM;
+float3 ShoreAxisX;
+float3 ShoreAxisY;
+float2 ShoreDecay;
+float ShoreStepM;
+float ShoreInfluence;
+float ShoreSeconds;
+float ShoreHeightM;
+uint ShoreSide;
+
+float2 BirthAtShore(float3 deltaM)
+{
+    float3 fromPatch = ShoreOffsetM + deltaM;
+    float2 g = float2(dot(fromPatch, ShoreAxisX), dot(fromPatch, ShoreAxisY)) / ShoreStepM
+        + 0.5 * (ShoreSide - 1);
+    float edge = min(min(g.x, g.y), ShoreSide - 1 - max(g.x, g.y));
+    [branch] if (edge <= 0.0) return 0.0;
+    uint2 i = uint2(g);
+    uint a = i.y * ShoreSide + i.x;
+    float2 f = frac(g);
+    float2 d00 = ShoreDepth[a];
+    float2 d10 = ShoreDepth[a + 1];
+    float2 d01 = ShoreDepth[a + ShoreSide];
+    float2 d11 = ShoreDepth[a + ShoreSide + 1];
+    float2 h0 = lerp(d00, d10, f.x);
+    float2 h1 = lerp(d01, d11, f.x);
+    float2 chart = lerp(h0, h1, f.y);
+    float depth = chart.x;
+    [branch] if (depth < 0.0 || depth > 4.0) return 0.0;
+    float slope = length(float2(lerp(d10.x - d00.x, d11.x - d01.x, f.y), h1.x - h0.x)) / ShoreStepM;
+    float3 p = SCShorePosition(AnchorCell, AnchorOffset + deltaM / 256.0);
+    float exposure = lerp(1.0, chart.y, smoothstep(1.0, 12.0, edge) * ShoreInfluence);
+    float drive = SCShoreDrive(exposure);
+    FSCShore shore = SCShoreSurface(depth, slope, p, ShoreSeconds, Wind * drive, ShoreHeightM * drive, SCSeaFoamSpacing[Level]);
+    return float2(0.62, 0.33) * shore.Fresh * smoothstep(0.0, 5.0, edge);
+}
+#endif
 
 float2 BirthAt(float2 localM)
 {
@@ -82,10 +125,14 @@ void FoamStepCS(uint3 id : SV_DispatchThreadID)
 {
     int2 cell = Origin + ((int2(id.xy) - Origin) & (SCSeaFoamSide - 1));
     uint3 texel = uint3(id.xy, Level);
-    float2 old = 0.0;
+    float4 old = 0.0;
     if (Reset == 0 && all(cell >= PreviousOrigin) && all(cell < PreviousOrigin + SCSeaFoamSide))
-        old = FoamMap[texel].rg;
+        old = FoamMap[texel];
 
     float2 localM = (float2(cell) + 0.5) * SCSeaFoamSpacing[Level] + float2(DriftM, 0);
-    FoamMap[texel] = float4(max(old * Decay, BirthAt(localM)), 0.0, 0.0);
+    float2 coastal = 0.0;
+#if SC_SHORE_MAP
+    coastal = max(old.ba * ShoreDecay, BirthAtShore(localM.x * Along + localM.y * Across));
+#endif
+    FoamMap[texel] = float4(max(old.rg * Decay, BirthAt(localM)), coastal);
 }
