@@ -42,12 +42,20 @@ TAutoConsoleVariable<int32> CVarShelterEveryFrame(
     TEXT("sc.Weather.ShelterCaptureEveryFrame"), 0,
     TEXT("Diagnostics only: force shelter depth capture every frame for ProfileGPU timing (0 = event-driven default)."),
     ECVF_Default);
+TAutoConsoleVariable<int32> CVarCanopyRain(
+    TEXT("sc.Weather.Canopy"), 1, TEXT("Draw rain on exposed canopy glass."), ECVF_Default);
+TAutoConsoleVariable<float> CVarCanopyAirspeed(
+    TEXT("sc.Weather.CanopyAirspeed"), -1.f,
+    TEXT("Diagnostic canopy airspeed along the ship's forward axis, in m/s. Negative uses ship velocity."), ECVF_Default);
+
+constexpr int32 CanopyRunDataIndex = 28;
+constexpr int32 CanopyAxisDataIndex = 32;
 
 // Scalar and vector names in MPC_SCWeather (shared across WP-Y6 PRs 1..4).
 constexpr const TCHAR* ScalarNames[] = {
     TEXT("ShelterActive"), TEXT("ShelterInvWidth"), TEXT("ShelterTopOffset"), TEXT("ShelterSpan"), TEXT("ShelterBias"),
     TEXT("Wetness"), TEXT("Drying"), TEXT("RainIntensity"), TEXT("SnowAmount"), TEXT("SnowIntensity"), TEXT("WeatherTime"),
-    TEXT("PuddleRoughnessFloor"),
+    TEXT("PuddleRoughnessFloor"), TEXT("CanopyWetness"),
 };
 constexpr const TCHAR* VectorNames[] = {
     TEXT("ShelterOriginHi"), TEXT("ShelterOriginLo"), TEXT("ShelterRight"), TEXT("ShelterForward"), TEXT("ShelterUp"),
@@ -134,13 +142,14 @@ bool SphereOverlapsWindow(const FBoxSphereBounds& Bounds, const FSCSkyShelterBas
     return H + R >= double(Window.TopOffsetCm - Window.SpanCm) && H - R <= double(Window.TopOffsetCm);
 }
 
-bool IsExteriorGlassComponent(const UStaticMeshComponent* Comp)
+bool IsExteriorGlassComponent(const UStaticMeshComponent* Comp, bool* bOuterPane = nullptr)
 {
     if (!Comp || !Comp->IsRegistered() || !Comp->IsVisible() || !Comp->GetStaticMesh()) return false;
     if (Comp->bVisibleInSceneCaptureOnly) return false; // skip our own proxies
     if (Comp->Bounds.SphereRadius < FSCSkyShelter::MinCanopyRadiusCm) return false;
     const FLightingChannels& C = Comp->LightingChannels;
     const bool bExterior = C.bChannel0 && !C.bChannel1 && !C.bChannel2;
+    bool bHasExteriorGlass = false;
     const int32 NumMats = Comp->GetNumMaterials();
     for (int32 M = 0; M < NumMats; ++M)
     {
@@ -148,9 +157,20 @@ bool IsExteriorGlassComponent(const UStaticMeshComponent* Comp)
         if (!FSCMaterialBuilder::IsGlassMaster(MI)) continue;
         // Exterior glass (channel 0) and authored canopy glass (SpecularColor.R == 0, which FSCLightAreas
         // often assigns to the cockpit room channel) both keep rain off until opened.
-        if (bExterior || SCLook::SelectGlassProfile(MI, false) == SCLook::EGlassProfile::Canopy) return true;
+        const bool bAuthoredCanopy = SCLook::SelectGlassProfile(MI, false) == SCLook::EGlassProfile::Canopy;
+        if (bAuthoredCanopy)
+        {
+            if (bOuterPane) *bOuterPane = true;
+            return true;
+        }
+        bHasExteriorGlass |= bExterior;
     }
-    return false;
+    if (bHasExteriorGlass && bOuterPane)
+    {
+        const TArray<float>& Data = Comp->GetCustomPrimitiveData().Data;
+        *bOuterPane = Data.IsValidIndex(FSCDirt::ExteriorDataIndex) && Data[FSCDirt::ExteriorDataIndex] > 0.5f;
+    }
+    return bHasExteriorGlass;
 }
 } // namespace
 
@@ -296,6 +316,12 @@ float FSCSkyShelter::EvaluateSurfaceOpenness(float Exterior, float Ship, bool bS
     const float EffBias = BiasCm + SlopeTan * 12.5f;
     // HeightBelowRoofCm = sh - h, so h - sh = -HeightBelowRoofCm.
     return FMath::SmoothStep(-EffBias - 4.f, -EffBias + 2.f, -HeightBelowRoofCm);
+}
+
+FVector FSCSkyShelter::CanopyRunDirection(const FVector& Up, const FVector& AirCmS)
+{
+    const double Stream = FMath::SmoothStep(2000.0, 6000.0, AirCmS.Size());
+    return FMath::Lerp(-Up, -AirCmS.GetSafeNormal(), Stream);
 }
 
 float FSCSkyShelter::GetEffectiveWetness() const
@@ -536,6 +562,9 @@ void FSCSkyShelter::DestroyCaptureActor()
         Actor->Destroy();
     CaptureActor.Reset();
     Capture.Reset();
+    CapturedShipPoses.Reset();
+    CanopyCapture.Reset();
+    bCanopyCaptureActive = false;
     DebugOverlay.Reset();
     RenderTarget.Reset();
 }
@@ -551,6 +580,7 @@ void FSCSkyShelter::SyncGlassProxies(UWorld& World)
     }
     for (const TWeakObjectPtr<UStaticMeshComponent>& Key : Stale)
     {
+        if (UStaticMeshComponent* Source = Key.Get()) Source->SetCustomPrimitiveDataFloat(CanopyAxisDataIndex, 0.f);
         if (TWeakObjectPtr<UStaticMeshComponent>* Found = GlassProxies.Find(Key); Found && Found->IsValid())
         {
             UnregisterShelterProxy(Found->Get());
@@ -568,7 +598,9 @@ void FSCSkyShelter::SyncGlassProxies(UWorld& World)
         TInlineComponentArray<UStaticMeshComponent*> Meshes(Vehicle);
         for (UStaticMeshComponent* Comp : Meshes)
         {
-            if (!IsExteriorGlassComponent(Comp) || GlassProxies.Contains(Comp)) continue;
+            if (GlassProxies.Contains(Comp)) continue;
+            bool bOuterPane = false;
+            if (!IsExteriorGlassComponent(Comp, &bOuterPane)) continue;
             if (!OpaqueMat)
             {
                 OpaqueMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/MI_SC_Fallback_TwoSided.MI_SC_Fallback_TwoSided"),
@@ -619,6 +651,12 @@ void FSCSkyShelter::SyncGlassProxies(UWorld& World)
             Proxy->SetRelativeTransform(FTransform::Identity);
             Proxy->RegisterComponent();
             GlassProxies.Add(Comp, Proxy);
+            if (bOuterPane)
+            {
+                const FVector Extent = Comp->GetStaticMesh()->GetBounds().BoxExtent;
+                const int32 Axis = Extent.X <= Extent.Y && Extent.X <= Extent.Z ? 1 : (Extent.Y <= Extent.Z ? 2 : 3);
+                Comp->SetCustomPrimitiveDataFloat(CanopyAxisDataIndex, float(Axis));
+            }
             RegisterShelterProxy(Proxy);
         }
     }
@@ -630,6 +668,7 @@ void FSCSkyShelter::DestroyGlassProxies()
 {
     for (auto& [Source, Proxy] : GlassProxies)
     {
+        if (Source.IsValid()) Source->SetCustomPrimitiveDataFloat(CanopyAxisDataIndex, 0.f);
         if (Proxy.IsValid())
         {
             UnregisterShelterProxy(Proxy.Get());
@@ -637,8 +676,38 @@ void FSCSkyShelter::DestroyGlassProxies()
         }
     }
     GlassProxies.Reset();
+    CanopyMotion.Reset();
 }
 
+void FSCSkyShelter::UpdateCanopyAir()
+{
+    const float Override = CVarCanopyAirspeed.GetValueOnGameThread();
+    for (const auto& [Source, Proxy] : GlassProxies)
+    {
+        UStaticMeshComponent* Pane = Source.Get();
+        AActor* Ship = Pane ? Pane->GetOwner() : nullptr;
+        if (!Ship) continue;
+        FShipMotion& Motion = CanopyMotion.FindOrAdd(Ship);
+        if (Motion.Time != WeatherState.WeatherTime)
+        {
+            const FVector Position = Ship->GetActorLocation();
+            const double Dt = WeatherState.WeatherTime - Motion.Time;
+            Motion.Air = Ship->GetVelocity();
+            if (Motion.Air.IsNearlyZero() && Motion.Time >= 0.f && Dt > 0.0001 && Dt < 0.25)
+            {
+                const FVector Kinematic = (Position - Motion.Position) / Dt;
+                // Discard view cuts and teleports, including edits to the preview ship's position.
+                if (Kinematic.SizeSquared() < FMath::Square(40000.0)) Motion.Air = Kinematic;
+            }
+            Motion.Position = Position;
+            Motion.Time = WeatherState.WeatherTime;
+        }
+        const FVector Air = Override < 0.f ? Motion.Air : Ship->GetActorForwardVector() * (Override * 100.0);
+        const FVector Run = CanopyRunDirection(WantedUp, Air);
+        const float Data[] = {float(Run.X), float(Run.Y), float(Run.Z), float(Air.Size() * 0.01)};
+        Pane->SetCustomPrimitiveDataFloatArray(CanopyRunDataIndex, MakeArrayView(Data));
+    }
+}
 uint64 FSCSkyShelter::ComputeVehicleFingerprint(UWorld& World, const FSCSkyShelterBasis& Window) const
 {
     uint64 Hash = 14695981039346656037ULL;
@@ -664,6 +733,38 @@ uint64 FSCSkyShelter::ComputeVehicleFingerprint(UWorld& World, const FSCSkyShelt
         }
     }
     return Hash;
+}
+
+bool FSCSkyShelter::UpdateCanopyCapture(const FSCSkyShelterBasis& Window)
+{
+    const float Rain = FSCSkyPrecip::GetRainOverride().Get(WeatherState.RainIntensity);
+    const bool bWasActive = bCanopyCaptureActive;
+    bCanopyCaptureActive = false;
+    if (CVarCanopyRain.GetValueOnGameThread() == 0 || (CanopyRainCover <= 0.f && Rain <= 0.001f)) return false;
+    for (const auto& [Source, Proxy] : GlassProxies)
+    {
+        if (Source.IsValid() && Proxy.IsValid() && SphereOverlapsWindow(Source->Bounds, Window))
+        {
+            const TArray<float>& Data = Source->GetCustomPrimitiveData().Data;
+            if (Data.IsValidIndex(CanopyAxisDataIndex) && Data[CanopyAxisDataIndex] > 0) { bCanopyCaptureActive = true; break; }
+        }
+    }
+    if (!bCanopyCaptureActive) return false;
+    if (!CanopyCapture.IsValid())
+    {
+        auto* Target = LoadObject<UTextureRenderTarget2D>(nullptr,
+            TEXT("/SCBridge/Materials/RT_SC_CanopyShelter.RT_SC_CanopyShelter"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+        if (!Target) { bCanopyCaptureActive = false; return false; }
+        auto* Cap = DuplicateObject<USceneCaptureComponent2D>(Capture.Get(), CaptureActor.Get(), TEXT("CanopyShelter"));
+        Cap->TextureTarget = Target;
+        Cap->bCaptureEveryFrame = false;
+        Cap->ProfilingEventName = TEXT("SCCanopyShelter");
+        CaptureActor->AddInstanceComponent(Cap);
+        Cap->RegisterComponent();
+        Cap->ShowFlags = Capture->ShowFlags;
+        CanopyCapture = Cap;
+    }
+    return !bWasActive;
 }
 
 void FSCSkyShelter::UpdateView(const FVector& ViewPosition, double NowSec, bool bImmediateCapture)
@@ -700,8 +801,10 @@ void FSCSkyShelter::UpdateView(const FVector& ViewPosition, double NowSec, bool 
     Cap->bCaptureEveryFrame = bEveryFrame;
 
     if (bVehiclesChanged || !bHasCapturedOnce) SyncGlassProxies(*World);
+    const bool bCanopyStarted = UpdateCanopyCapture(Window);
+    if (CanopyRainCover > 0.f && CVarCanopyRain.GetValueOnGameThread() != 0) UpdateCanopyAir();
 
-    if (bImmediate || bMoverDue || bPeriodicDue || bFlushDeferred || bEveryFrame)
+    if (bImmediate || bMoverDue || bPeriodicDue || bFlushDeferred || bEveryFrame || bCanopyStarted)
     {
         LastVehicleHash = VehicleHash;
         TriggerCapture(*World, Snapped, Window.Up, TimeSec, bImmediateCapture);
@@ -713,6 +816,11 @@ void FSCSkyShelter::UpdateView(const FVector& ViewPosition, double NowSec, bool 
     }
 }
 
+const FTransform* FSCSkyShelter::GetCapturedShipPose(const ASCVehicle* Ship) const
+{
+    return CapturedShipPoses.Find(TWeakObjectPtr<const ASCVehicle>(Ship));
+}
+
 void FSCSkyShelter::TriggerCapture(UWorld& World, const FVector& SnappedOrigin, const FVector& Up, double NowSec,
                                    bool bImmediateCapture)
 {
@@ -721,6 +829,9 @@ void FSCSkyShelter::TriggerCapture(UWorld& World, const FVector& SnappedOrigin, 
 
     Basis = FSCSkyShelterBasis::Make(Up, SnappedOrigin, DefaultWidthCm, DefaultTopOffsetCm, DefaultSpanCm, DefaultBiasCm);
     Cap->SetWorldLocationAndRotation(Basis.CameraLocation(), Basis.CameraRotation());
+    CapturedShipPoses.Reset();
+    for (TActorIterator<ASCVehicle> It(&World); It; ++It)
+        if (!It->IsHidden()) CapturedShipPoses.Add(TWeakObjectPtr<const ASCVehicle>(*It), It->GetActorTransform());
     if (!Cap->bCaptureEveryFrame)
     {
         if (bImmediateCapture)
@@ -742,6 +853,17 @@ void FSCSkyShelter::TriggerCapture(UWorld& World, const FVector& SnappedOrigin, 
         bDeferredPending = false;
     }
 
+    if (USceneCaptureComponent2D* Opaque = CanopyCapture.Get(); Opaque && bCanopyCaptureActive)
+    {
+        // The particle depth includes glazing. Its proxy must not be a roof for the glass that it represents.
+        Opaque->HiddenComponents.Reset();
+        for (const auto& Entry : GlassProxies)
+            if (auto* Proxy = Entry.Value.Get()) Opaque->HideComponent(Proxy);
+        Opaque->SetWorldLocationAndRotation(Basis.CameraLocation(), Basis.CameraRotation());
+        if (bImmediateCapture) Opaque->CaptureScene();
+        else Opaque->CaptureSceneDeferred();
+    }
+
     ++CaptureCount;
     LastCaptureTimeSec = NowSec;
     bCaptureActive = true;
@@ -754,6 +876,7 @@ void FSCSkyShelter::TriggerCapture(UWorld& World, const FVector& SnappedOrigin, 
 
 void FSCSkyShelter::ClearParameters(UWorld& World)
 {
+    CanopyRainCover = 0.f;
     if (!bParametersPushed) return;
     ZeroParameters(&World);
     bParametersPushed = false;
@@ -766,6 +889,12 @@ void FSCSkyShelter::PushParameters(UWorld& World, bool bActive)
     if (!Inst) return;
 
     const float Wet = GetEffectiveWetness();
+    const float Rain = FSCSkyPrecip::GetRainOverride().Get(WeatherState.RainIntensity);
+    const bool bRaining = bActive && Rain > 0.001f && WeatherState.SnowIntensity <= 0.001f;
+    if (bRaining) CanopyRainCover = FMath::Lerp(0.35f, 1.f, FMath::SmoothStep(0.25f, 1.f, Rain));
+    else if (!bActive || Wet <= 0.001f) CanopyRainCover = 0.f;
+    const float CanopyWetness = bCanopyCaptureActive && CVarCanopyRain.GetValueOnGameThread() != 0
+        ? CanopyRainCover * FMath::Max(Wet, bRaining ? 0.3f * Rain : 0.f) : 0.f;
     bParametersPushed = true;
     FVector3f OriginHi, OriginLo;
     FSCSkyShelterBasis::SplitOrigin(Basis.Origin, OriginHi, OriginLo);
@@ -776,6 +905,7 @@ void FSCSkyShelter::PushParameters(UWorld& World, bool bActive)
     Inst->SetScalarParameterValue(TEXT("ShelterSpan"), Basis.SpanCm);
     Inst->SetScalarParameterValue(TEXT("ShelterBias"), Basis.BiasCm);
     Inst->SetScalarParameterValue(TEXT("Wetness"), Wet);
+    Inst->SetScalarParameterValue(TEXT("CanopyWetness"), CanopyWetness);
     Inst->SetScalarParameterValue(TEXT("Drying"), FMath::Clamp(WeatherState.Drying, 0.f, 1.f));
     Inst->SetScalarParameterValue(TEXT("RainIntensity"), WeatherState.RainIntensity);
     Inst->SetScalarParameterValue(TEXT("SnowAmount"), WeatherState.bLow ? 0.f : WeatherState.SnowAmount);
@@ -789,6 +919,7 @@ void FSCSkyShelter::PushParameters(UWorld& World, bool bActive)
     Inst->SetVectorParameterValue(TEXT("ShelterRight"), FLinearColor(float(Basis.Right.X), float(Basis.Right.Y), float(Basis.Right.Z), 0.f));
     Inst->SetVectorParameterValue(TEXT("ShelterForward"), FLinearColor(float(Basis.Forward.X), float(Basis.Forward.Y), float(Basis.Forward.Z), 0.f));
     Inst->SetVectorParameterValue(TEXT("ShelterUp"), FLinearColor(float(Basis.Up.X), float(Basis.Up.Y), float(Basis.Up.Z), 0.f));
+    Inst->SetVectorParameterValue(TEXT("WeatherSkyAmbient"), WeatherState.SkyAmbient);
     Inst->SetVectorParameterValue(TEXT("WeatherWind"), FLinearColor(float(WeatherState.WindCmS.X), float(WeatherState.WindCmS.Y), float(WeatherState.WindCmS.Z), 0.f));
 }
 

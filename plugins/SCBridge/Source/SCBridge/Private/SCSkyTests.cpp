@@ -25,6 +25,8 @@
 #include "Misc/AutomationTest.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ScopeExit.h"
 
@@ -182,6 +184,12 @@ bool FSCSkyBodyTest::RunTest(const FString&)
     Rain.RainIntensity = 0.7f;
     Sky.ApplyBodyWeather(NextCamera, (NextCamera - Body.CentreCm).GetSafeNormal(), Rain);
     TestTrue(TEXT("body weather activates shelter when raining"), Sky.GetShelter().IsActive());
+    auto* Mpc = LoadObject<UMaterialParameterCollection>(nullptr, FSCSkyShelter::MpcPath);
+    if (!TestNotNull(TEXT("weather collection"), Mpc)) return false;
+    FLinearColor PlanetAmbient = FLinearColor::Black;
+    Level.World->GetParameterCollectionInstance(Mpc)->GetVectorParameterValue(TEXT("WeatherSkyAmbient"), PlanetAmbient);
+    TestTrue(TEXT("planet weather lights canopy water without spawning precipitation"),
+        PlanetAmbient.R > 0 && !Sky.GetPrecip().IsActive());
     Sky.ApplyBodyWeather(NextCamera, (NextCamera - Body.CentreCm).GetSafeNormal(), FSCSkyWeatherState());
     TestFalse(TEXT("body weather turns shelter off when dry"), Sky.GetShelter().IsActive());
     if (IConsoleVariable* Depth = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SkyAtmosphere.AerialPerspectiveLUT.Depth")))

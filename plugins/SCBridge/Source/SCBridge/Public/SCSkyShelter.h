@@ -115,6 +115,7 @@ public:
     bool IsActive() const { return bCaptureActive; }
     float GetEffectiveWetness() const;
     const FSCSkyShelterBasis& GetBasis() const { return Basis; }
+    const FTransform* GetCapturedShipPose(const ASCVehicle* Ship) const;
     USceneCaptureComponent2D* GetCapture() const { return Capture.Get(); }
     UTextureRenderTarget2D* GetRenderTarget() const { return RenderTarget.Get(); }
     UPostProcessComponent* GetDebugPostProcess() const { return DebugOverlay.Get(); }
@@ -140,6 +141,7 @@ public:
     /** Evaluates the surface weather eligibility and shelter-height gate (matching MF_SC_WeatherSurface). */
     static float EvaluateSurfaceOpenness(float Exterior, float Ship, bool bShelterActive, bool bInMap,
                                          float HeightBelowRoofCm, float UpDot, float BiasCm = DefaultBiasCm);
+    static FVector CanopyRunDirection(const FVector& Up, const FVector& AirCmS);
     /** Resets all MPC_SCWeather scalars and vectors to zero for World. */
     static void ZeroParameters(UWorld* World);
     /** Hides all live shelter canopy proxies from another scene capture so they never appear outside RT_SC_SkyShelter. */
@@ -151,6 +153,8 @@ private:
     void DestroyCaptureActor();
     void SyncGlassProxies(UWorld& World);
     void DestroyGlassProxies();
+    void UpdateCanopyAir();
+    bool UpdateCanopyCapture(const FSCSkyShelterBasis& Window);
     uint64 ComputeVehicleFingerprint(UWorld& World, const FSCSkyShelterBasis& Window) const;
     void TriggerCapture(UWorld& World, const FVector& SnappedOrigin, const FVector& Up, double NowSec, bool bImmediateCapture);
     void PushParameters(UWorld& World, bool bActive);
@@ -161,13 +165,22 @@ private:
     TWeakObjectPtr<AActor> CaptureActor;
     TWeakObjectPtr<USceneCaptureComponent2D> Capture;
     TWeakObjectPtr<UTextureRenderTarget2D> RenderTarget;
+    TWeakObjectPtr<USceneCaptureComponent2D> CanopyCapture;
     TWeakObjectPtr<UPostProcessComponent> DebugOverlay;
     TMap<TWeakObjectPtr<UStaticMeshComponent>, TWeakObjectPtr<UStaticMeshComponent>> GlassProxies;
+    struct FShipMotion
+    {
+        FVector Position = FVector::ZeroVector;
+        FVector Air = FVector::ZeroVector;
+        float Time = -1.f;
+    };
+    TMap<TWeakObjectPtr<AActor>, FShipMotion> CanopyMotion;
 
     FSCSkyWeatherState WeatherState;
     FVector WantedUp = FVector::UpVector;
     FVector LastViewPosition = FVector::ZeroVector;
     FSCSkyShelterBasis Basis;
+    TMap<TWeakObjectPtr<const ASCVehicle>, FTransform> CapturedShipPoses;
     uint64 LastVehicleHash = 0;
     double LastCaptureTimeSec = -1e9;
     int32 CaptureCount = 0;
@@ -179,5 +192,7 @@ private:
     bool bHasCapturedOnce = false;
     bool bDeferredPending = false;
     bool bParametersPushed = false;
+    float CanopyRainCover = 0.f;
+    bool bCanopyCaptureActive = false;
     FDelegateHandle DebugToggleHandle;
 };

@@ -5,15 +5,23 @@
 #include "SCSky.h"
 #include "SCSkyPrecip.h"
 #include "SCSkyShelter.h"
+#include "SCVehicle.h"
 #include "SCViewerSettings.h"
 #include "Components/PostProcessComponent.h"
+#include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#if WITH_EDITOR
+#include "Materials/Material.h"
+#include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialExpressionCustom.h"
+#endif
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "Misc/AutomationTest.h"
@@ -46,6 +54,156 @@ FLinearColor PrecipMpcVector(UWorld* World, const TCHAR* Name)
     return V;
 }
 } // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCWeatherMovingCabinTest, "SCBridge.Weather.MovingCabin",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCWeatherMovingCabinTest::RunTest(const FString&)
+{
+    FPrecipTestWorld Scene;
+    auto* Ship = Scene.World->SpawnActor<ASCVehicle>();
+    auto* Anchor = NewObject<USceneComponent>(Ship);
+    Anchor->SetupAttachment(Ship->GetRootComponent());
+    Anchor->RegisterComponent();
+    FSCLightArea& Area = Ship->LightAreas.AddDefaulted_GetRef();
+    Area.Anchor = Anchor;
+    Area.AnchorToContainer = FScaleMatrix(0.01);
+    const auto AddRoom = [&](const TCHAR* Id, const FVector& Min, const FVector& Max) {
+        FSCRoomVolume& Room = Area.Volumes.AddDefaulted_GetRef();
+        Room.Room = Id;
+        Room.Min = Min;
+        Room.Max = Max;
+    };
+    AddRoom(TEXT("Hold"), FVector(-8, -3, -2), FVector(0, 3, 2));
+    AddRoom(TEXT("Bridge"), FVector(0.15, -2, -1), FVector(4, 2, 2));
+    Ship->Doors.AddDefaulted_GetRef().OpenTag = TEXT("Open");
+    Ship->Doors[0].CloseTag = TEXT("Close");
+    Ship->Doors[0].Fragment = TEXT("bulkhead");
+    Ship->ShipDoors.AddDefaulted_GetRef().Aperture = FBox(FVector(0, -60, -70), FVector(15, 60, 70));
+    Ship->RecordDoorState(0, false);
+    Ship->Doors.AddDefaulted_GetRef().Fragment = TEXT("ramp");
+    Ship->ShipDoors.AddDefaulted_GetRef().Aperture = FBox(FVector(-806, -130, -120), FVector(-794, 130, 120));
+    Ship->RecordDoorState(1, true);
+    Ship->Doors.AddDefaulted_GetRef().Fragment = TEXT("canopy");
+    Ship->ShipDoors.AddDefaulted_GetRef().Aperture = FBox(FVector(200, -75, 197), FVector(325, 75, 203));
+    Ship->RecordDoorState(2, true);
+    auto* Trim = NewObject<UBoxComponent>(Ship);
+    Trim->SetupAttachment(Ship->GetRootComponent());
+    Trim->InitBoxExtent(FVector(6500, 3000, 1100));
+    Trim->RegisterComponent();
+
+    FSCSky Sky;
+    Sky.Install(*Scene.World);
+    FSCSkyPrecip& Precip = Sky.GetPrecip();
+    FSCSkyShelter& Shelter = Sky.GetShelter();
+    FSCSkyState State;
+    State.bOn = true;
+    State.Weather.RainIntensity = 1.f;
+    State.Weather.bNeedsShelter = true;
+    Sky.Apply(State);
+    Shelter.UpdateView(FVector(-100, 0, 0), 1.0, true);
+    const int32 CaptureCount = Shelter.GetCaptureCount();
+    TestTrue(TEXT("a shelter capture exists before the ship moves"), CaptureCount > 0);
+    const FTransform CapturedPose = Ship->GetActorTransform();
+    const FVector Origin = Shelter.GetBasis().Origin;
+#if WITH_EDITOR
+    for (const TCHAR* Path : {FSCSkyPrecip::PrecipMaterialPath, FSCSkyPrecip::SplashMaterialPath})
+    {
+        const auto* Master = LoadObject<UMaterial>(nullptr, Path);
+        if (!TestNotNull(TEXT("saved precipitation material"), Master)) return false;
+        const auto& Expressions = Master->GetPartial<FMaterialBuildData>().GetExpressionCollection().Expressions;
+        TestTrue(TEXT("the saved shader clips displaced pixels"), Expressions.ContainsByPredicate([](const UMaterialExpression* Expression) {
+            const auto* Custom = Cast<UMaterialExpressionCustom>(Expression);
+            return Custom && Custom->Code.Contains(TEXT("GetTranslatedWorldPosition(Parameters)")) &&
+                Custom->Code.Contains(TEXT("CabinGeometry.Load")) &&
+                Custom->Code.Contains(TEXT("dot(hull, CabinShelterX)"));
+        }));
+    }
+#endif
+    const auto CheckView = [&](double Time, const FVector& EyeLocal, int32 Rooms) {
+        const FTransform Pose = Ship->GetActorTransform();
+        const FVector Eye = Pose.TransformPosition(EyeLocal);
+        Precip.UpdateView(Eye, Time);
+        for (auto* Mesh : {Precip.GetRainMeshComponent(), Precip.GetSplashMeshComponent()})
+        {
+            if (!TestNotNull(TEXT("precipitation mesh"), Mesh)) continue;
+            auto* Mid = CastChecked<UMaterialInstanceDynamic>(Mesh->GetMaterial(0));
+            TestEqual(TEXT("only rooms reached through interior doors are uploaded"),
+                      Mid->K2_GetScalarParameterValue(TEXT("CabinSegments")), float(Rooms));
+            const FLinearColor Up = Mid->K2_GetVectorParameterValue(TEXT("CabinShelterUp"));
+            if (!Rooms) TestEqual(TEXT("outside the cabin the normal shelter map is enough"), Up.A, 0.f);
+            if (!Rooms) continue;
+            auto* Geometry = Cast<UTexture2D>(Mid->K2_GetTextureParameterValue(TEXT("CabinGeometry")));
+            if (!TestNotNull(TEXT("runtime room geometry"), Geometry)) continue;
+            auto& Bulk = Geometry->GetPlatformData()->Mips[0].BulkData;
+            const auto* Data = static_cast<const FLinearColor*>(Bulk.LockReadOnly());
+            if (!TestNotNull(TEXT("uploaded box records"), Data)) { Bulk.Unlock(); continue; }
+            const auto Dot = [](const FVector& P, const FLinearColor& Row) {
+                return (P | FVector(Row.R, Row.G, Row.B)) + Row.A;
+            };
+            const auto HullMetres = [&](const FVector& Local) {
+                const FVector Delta = Pose.TransformPosition(Local) - Eye;
+                return FVector(Dot(Delta, Mid->K2_GetVectorParameterValue(TEXT("CabinX"))),
+                               Dot(Delta, Mid->K2_GetVectorParameterValue(TEXT("CabinY"))),
+                               Dot(Delta, Mid->K2_GetVectorParameterValue(TEXT("CabinZ"))));
+            };
+            const auto Inside = [&](const FVector& Local) {
+                const FVector ShipM = HullMetres(Local);
+                for (int32 I = 0; I < Rooms; ++I)
+                {
+                    const FLinearColor* Segment = Data + I * 5;
+                    const FVector P(Dot(ShipM, Segment[0]), Dot(ShipM, Segment[1]), Dot(ShipM, Segment[2]));
+                    const FBox Bounds(FVector(Segment[3].R, Segment[3].G, Segment[3].B),
+                                      FVector(Segment[4].R, Segment[4].G, Segment[4].B));
+                    if (Bounds.IsInsideOrOn(P)) return true;
+                }
+                return false;
+            };
+            TestTrue(TEXT("the occupied room clips at the current pose"), Inside(EyeLocal + FVector(0, 10, 15)));
+            TestEqual(TEXT("an open bulkhead shares the adjoining room"), Inside(FVector(200, 0, 90)), Rooms == 2 || EyeLocal.X > 15);
+            TestFalse(TEXT("past the open ramp"), Inside(FVector(-830, 0, 90)));
+            TestFalse(TEXT("above the cockpit"), Inside(FVector(270, 0, 225)));
+            TestFalse(TEXT("past the nose"), Inside(FVector(440, 0, 90)));
+            TestFalse(TEXT("beside the wing"), Inside(FVector(270, 345, 90)));
+            if (Rooms == 2)
+            {
+                TestEqual(TEXT("both fields reproject to the last captured ship pose"), Up.A, 1.f);
+                const FBox CapturedRoof(FVector(155, -210, 180), FVector(465, 210, 180));
+                const auto UnderCapturedRoof = [&](const FVector& Local) {
+                    const FVector ShipM = HullMetres(Local);
+                    const FVector Lookup(Dot(ShipM, Mid->K2_GetVectorParameterValue(TEXT("CabinShelterX"))),
+                                         Dot(ShipM, Mid->K2_GetVectorParameterValue(TEXT("CabinShelterY"))),
+                                         Dot(ShipM, Mid->K2_GetVectorParameterValue(TEXT("CabinShelterZ"))));
+                    TestTrue(TEXT("lookup follows the captured pose through translation and roll"),
+                        Lookup.Equals(CapturedPose.TransformPosition(Local) - Origin, 0.02));
+                    const FVector SetOnMap = Lookup + Origin;
+                    return CapturedRoof.IsInsideXY(SetOnMap) && SetOnMap.Z < CapturedRoof.Max.Z;
+                };
+                const FVector Frame(440, 0, 90);
+                TestTrue(TEXT("the moved frame would miss the stale roof without reprojection"),
+                    !CapturedRoof.IsInsideXY(Pose.TransformPosition(Frame)));
+                TestFalse(TEXT("the frame is outside the clip volume"), Inside(Frame));
+                TestTrue(TEXT("the stale depth still shelters the moved frame"), UnderCapturedRoof(Frame));
+                TestFalse(TEXT("the ramp opening still passes precipitation"), UnderCapturedRoof(FVector(-830, 0, 90)));
+                TestFalse(TEXT("above the open canopy still passes precipitation"), UnderCapturedRoof(FVector(270, 0, 225)));
+                TestFalse(TEXT("beside the nose still passes precipitation"), UnderCapturedRoof(FVector(440, 345, 90)));
+            }
+            Bulk.Unlock();
+        }
+    };
+    CheckView(1.0, FVector(-100, 0, 0), 1);
+    Ship->RecordDoorState(0, true);
+    Ship->SetActorLocationAndRotation(FVector(1000, 300, 1200), FRotator(14, -20, 40));
+    CheckView(1.0 + 1.0 / 60.0, FVector(-100, 0, 0), 2);
+    TestEqual(TEXT("the moved view still uses the earlier capture"), Shelter.GetCaptureCount(), CaptureCount);
+    Ship->RecordDoorState(0, false);
+    Ship->RecordDoorState(2, false);
+    CheckView(1.1, FVector(270, 0, 100), 1);
+    Ship->RecordDoorState(2, true);
+    CheckView(1.2, FVector(270, 0, 100), 1);
+    CheckView(1.3, FVector(270, 0, 250), 0);
+
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCWeatherRainTest, "SCBridge.Weather.Rain",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -179,7 +337,7 @@ bool FSCWeatherRainTest::RunTest(const FString&)
         }
     }
 
-    // 4. Flight-speed streak blend & clamped length from 0 to 400 m/s (no dotted lines >= 200 m/s, continuous stop).
+    // 4. Flight-speed streak blend and shutter-length cap, with a continuous stop.
     {
         float Blend = -1.f, Len = -1.f;
         FSCSkyPrecip::ComputeFlightStreak(0.f, 38.f, Blend, Len);
@@ -191,16 +349,16 @@ bool FSCWeatherRainTest::RunTest(const FString&)
 
         FSCSkyPrecip::ComputeFlightStreak(60.f, 38.f, Blend, Len);
         TestNearlyEqual(TEXT("60 m/s is halfway through 40..80 blend"), Blend, 0.5f, 1e-4f);
-        TestTrue(TEXT("60 m/s lengthens streaks smoothly"), Len > 60.f && Len < FSCSkyPrecip::MaxFlightStreakCm);
+        TestNearlyEqual(TEXT("60 m/s blends to the shorter flight exposure"), Len, 50.5f, 1e-4f);
 
         FSCSkyPrecip::ComputeFlightStreak(80.f, 38.f, Blend, Len);
         TestNearlyEqual(TEXT("80 m/s reaches full flight blend"), Blend, 1.f, 1e-5f);
 
         FSCSkyPrecip::ComputeFlightStreak(150.f, 38.f, Blend, Len);
-        TestTrue(TEXT("150 m/s streak >= 250 cm (60 fps frame travel)"), Len >= 250.f && Len <= FSCSkyPrecip::MaxFlightStreakCm);
+        TestNearlyEqual(TEXT("150 m/s reaches the rain shutter cap"), Len, FSCSkyPrecip::MaxFlightStreakCm, 1e-4f);
 
         FSCSkyPrecip::ComputeFlightStreak(200.f, 38.f, Blend, Len);
-        TestTrue(TEXT("200 m/s streak >= 333 cm (no dotted lines at 60 fps)"), Len >= 333.f && Len <= FSCSkyPrecip::MaxFlightStreakCm);
+        TestNearlyEqual(TEXT("200 m/s cannot extend the streak"), Len, FSCSkyPrecip::MaxFlightStreakCm, 1e-4f);
 
         FSCSkyPrecip::ComputeFlightStreak(400.f, 38.f, Blend, Len);
         TestNearlyEqual(TEXT("400 m/s clamps cleanly at MaxFlightStreakCm"), Len, FSCSkyPrecip::MaxFlightStreakCm, 1e-4f);
@@ -339,16 +497,16 @@ bool FSCWeatherRainTest::RunTest(const FString&)
         StormWeather.SkyAmbient = FLinearColor(12.f, 14.f, 16.f, 0.f);
         Standalone.UpdateWeather(*World, StormWeather);
         TestTrue(TEXT("standalone storm activates precip"), Standalone.IsActive());
-        TestTrue(TEXT("storm pushes WeatherSkyAmbient"),
-                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(StormWeather.SkyAmbient, 1e-4f));
+        TestTrue(TEXT("particles leave the shelter-owned sky ambient alone"),
+                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(Sentinel, 1e-5f));
 
-        // Transition Storm -> Dry clears actors and resets both parameters once.
+        // Transition Storm -> Dry clears actors and resets velocity once.
         Standalone.UpdateWeather(*World, DryState.Weather);
         TestFalse(TEXT("transition to dry deactivates precip"), Standalone.IsActive());
         TestTrue(TEXT("transition to dry zeroes WeatherCamVel"),
                  PrecipMpcVector(World, TEXT("WeatherCamVel")).Equals(FLinearColor(0.f, 0.f, 0.f, 0.f), 1e-5f));
-        TestTrue(TEXT("transition to dry zeroes WeatherSkyAmbient"),
-                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(FLinearColor(0.f, 0.f, 0.f, 0.f), 1e-5f));
+        TestTrue(TEXT("destroying rain leaves light for drops still on glass"),
+                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(Sentinel, 1e-5f));
 
         // Subsequent dry updates return early and leave MPC untouched.
         SetSentinel(Sentinel);

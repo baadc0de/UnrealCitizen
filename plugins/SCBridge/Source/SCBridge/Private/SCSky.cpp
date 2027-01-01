@@ -327,13 +327,14 @@ void FSCSky::Apply(const FSCSkyState& State)
     const float CurSkyInt = SkyLight.IsValid() ? SkyLight->GetLightComponent()->Intensity : 1.f;
     const FLinearColor CurSkyCol = SkyLight.IsValid() ? SkyLight->GetLightComponent()->GetLightColor() : FLinearColor::White;
     CachedSkyAmbient = ComputeSkyAmbient(State, CurSunLux, CurSkyInt, CurSkyCol);
+    ApplyRainShafts(State);
     // The sky drives the shelter height capture and precipitation field on behalf of active weather.
     if (UWorld* World = Installed.Get())
     {
         FSCSkyState WithAmbient = State;
         WithAmbient.Weather.SkyAmbient = CachedSkyAmbient;
         Shelter.Apply(*World, WithAmbient);
-        Precip.Apply(*World, WithAmbient);
+        Precip.Apply(*World, WithAmbient, &Shelter);
     }
 }
 
@@ -345,6 +346,7 @@ void FSCSky::UpdateWeather(const FSCSkyWeatherState& Weather)
         WithAmbient.SkyAmbient = CachedSkyAmbient;
         Shelter.UpdateWeather(*World, WithAmbient);
         Precip.UpdateWeather(*World, WithAmbient);
+        UpdateRainShafts(WithAmbient);
     }
 }
 
@@ -415,6 +417,14 @@ void FSCSky::ApplyBodyWeather(const FVector& CameraCm, const FVector& Up, const 
         State.bOn = true;
         State.Up = Up.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
         State.Weather = Weather;
+        State.Clouds.Weather = Weather.RainIntensity > 0.001f ? ESCSkyWeather::Storm : ESCSkyWeather::Clear;
+        if (const ADirectionalLight* SunActor = Sun.Get())
+        {
+            State.ToSun = -SunActor->GetActorForwardVector();
+            const USkyLightComponent* Light = SkyLight.IsValid() ? SkyLight->GetLightComponent() : nullptr;
+            State.Weather.SkyAmbient = ComputeSkyAmbient(State, SunActor->GetLightComponent()->Intensity,
+                Light ? Light->Intensity : 0.f, Light ? Light->GetLightColor() : FLinearColor::White);
+        }
         Shelter.Apply(*World, State);
         if (Weather.bNeedsShelter) Shelter.UpdateView(CameraCm);
     }
