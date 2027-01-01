@@ -291,6 +291,10 @@ impl Valley {
         }
         if with_contact {
             files.insert("contact.bin", contact);
+        } else {
+            let [ring, far] = placement::bake_canopy(&placement.terrain, || progress(1.0, "Painting distant canopy"))?;
+            files.insert("canopy_ring.bin", ring);
+            files.insert("canopy_far.bin", far);
         }
         files.insert("instances.bin", instances);
         let manifest = Manifest {

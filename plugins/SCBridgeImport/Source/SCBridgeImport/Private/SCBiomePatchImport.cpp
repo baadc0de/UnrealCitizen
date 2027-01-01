@@ -69,7 +69,7 @@ struct FGrid
 {
     int32 Posts = 0, StepMm = 0, Quads = 0;
     TArray<int32> Heights;
-    TArray<uint8> Weights, Cover;
+    TArray<uint8> Weights, Cover, Canopy;
 
     int32 HalfMm() const { return (Posts - 1) / 2 * StepMm; }
     int32 Along() const { return (Posts - 1) / Quads; }
@@ -100,6 +100,8 @@ struct FGrid
         };
         TArray<uint8> HeightBytes;
         if (!Load(TEXT("height"), HeightBytes, 4) || !Load(TEXT("ground"), Weights, 4) || !Load(TEXT("cover"), Cover, 2)) return false;
+        const FString CanopyPath = FString::Printf(TEXT("canopy_%ls.bin"), Name);
+        if (Source.Exists(CanopyPath) && !Load(TEXT("canopy"), Canopy, 1)) return false;
         Heights.SetNumUninitialized(Posts * Posts);
         FMemory::Memcpy(Heights.GetData(), HeightBytes.GetData(), HeightBytes.Num());
         return true;
@@ -130,6 +132,7 @@ struct FGrid
         Out.Heights.Reserve(Side * Side);
         Out.Weights.Reserve(Side * Side);
         Out.Cover.Reserve(Side * Side);
+        if (!Canopy.IsEmpty()) Out.Climate.Reserve(Side * Side);
         for (int32 Py = Low.Y - 1; Py <= Low.Y + Quads + 1; ++Py)
             for (int32 Px = Low.X - 1; Px <= Low.X + Quads + 1; ++Px)
             {
@@ -139,6 +142,7 @@ struct FGrid
                     (Outside ? *Outside : *this).HeightOnSurface(Coordinate(Px), Coordinate(Py))));
                 Out.Weights.Emplace(Weights[4 * At], Weights[4 * At + 1], Weights[4 * At + 2], Weights[4 * At + 3]);
                 Out.Cover.Emplace(Cover[2 * At] / 255.f, Cover[2 * At + 1] / 255.f);
+                if (!Canopy.IsEmpty()) Out.Climate.Emplace(Canopy[At] / 255.f, 0.f);
             }
         return Out;
     }
@@ -669,6 +673,7 @@ private:
             GroundMaterial->SetScalarParameterValue(TEXT("MediumNormalStrength"), .45f);
         }
         GroundMaterial->SetScalarParameterValue(TEXT("UseCoverWeights"), 1.f);
+        GroundMaterial->SetScalarParameterValue(TEXT("UseCanopyWeights"), 1.f);
         GroundMaterial->SetScalarParameterValue(TEXT("CoreHalfM"), Data->Grids[0].HalfMm() / 1000.f);
         Atlas.BindMaterial(*GroundMaterial.Get());
         Place->Materials.Add(GroundMaterial.Get());

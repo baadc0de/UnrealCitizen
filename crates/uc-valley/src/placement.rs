@@ -8,7 +8,7 @@ use uc_pack::{Point, Triangle, interior::bounds::ENVIRONMENT_EXTENT_MM};
 use crate::{
     integer::{ONE, draw, lerp, mul, noise, ramp, round},
     kit::{Kit, Mesh},
-    rotation::{Rotation, quaternion},
+    rotation::{Rotation, quaternion, slope_mdeg},
     scatter::{Cell, Fields, Pick, STEM_GAP_MM, Scatter, within},
     terrain::{CLEARANCE_MM, Grid, Terrain, clearing_regrowth},
 };
@@ -309,22 +309,11 @@ impl<'a> Placement<'a> {
         let fine_ring = scatter_slot != 0 && cell.level == WOOD_LEVEL;
         let apply_forest = self.terrain.is_viewer_patch() && cell.level >= WOOD_LEVEL;
         if apply_forest {
-            let [x, y] = point.map(i64::from);
-            let radius = (x * x + y * y).isqrt();
-            let shape = self.terrain.landform(point);
-            let rock = self.terrain.exposed_rock(fields.slope_mdeg, shape);
-            let rise = i64::from(z) - mul(65_000, shape.wet);
-            // An uphill gradient towards the sun leaves the slope facing away from it.
-            let shade = ramp(0, 360_000, gradient[1]);
-            let grove = noise(seed, 0, point, 170_000, 45);
-            let gap = ramp(145_000, 390_000, grove).max(mul(850_000, shape.wet));
-            let limit = if cell.level == WOOD_LEVEL { 910_000 } else { 1_180_000 };
-            let limit = limit + mul(140_000, 2 * grove - ONE);
-            let habitat = forest_density(fields.slope_mdeg, rise, rock, shape.wet, shade);
-            let forest = mul(mul(habitat, gap), ramp(limit, limit - 390_000, radius));
+            let radius = distance_from_clearing(point);
+            let forest = ForestSite::at(&self.terrain, point, z, gradient, fields.slope_mdeg);
             let change = ramp(115_000, 245_000, radius);
-            density = lerp(ONE, forest, change);
-            uphill = mul(change, ramp(70_000, 270_000, rise).max(ramp(16_000, 38_000, fields.slope_mdeg)));
+            density = lerp(ONE, mul(forest.habitat, forest.instances(radius, cell.level)), change);
+            uphill = mul(change, ramp(70_000, 270_000, forest.rise).max(ramp(16_000, 38_000, fields.slope_mdeg)));
             if fine_ring && draw(cell.bits(seed, 26), ONE) >= density {
                 return Ok([None; 2]);
             }
@@ -738,6 +727,78 @@ fn edge_density(seed: u64, point: [i32; 2], half: i32) -> i64 {
     ramp(0, width, remaining)
 }
 
+fn distance_from_clearing(point: [i32; 2]) -> i64 {
+    let [x, y] = point.map(i64::from);
+    (x * x + y * y).isqrt()
+}
+
+#[derive(Clone, Copy)]
+struct ForestSite {
+    habitat: i64,
+    grove: i64,
+    rise: i64,
+    shelter: i64,
+    crest: i64,
+}
+
+impl ForestSite {
+    fn at(terrain: &Terrain<'_>, point: [i32; 2], z: i32, gradient: [i64; 2], slope: i64) -> Self {
+        let shape = terrain.landform(point);
+        let rock = terrain.exposed_rock(slope, shape);
+        let rise = i64::from(z) - mul(65_000, shape.wet);
+        // An uphill gradient towards the sun leaves the slope facing away from it.
+        let shade = ramp(0, 360_000, gradient[1]);
+        let grove = noise(terrain.key.seed, 0, point, 170_000, 45);
+        let gap = ramp(145_000, 390_000, grove).max(mul(850_000, shape.wet));
+        let habitat = mul(forest_density(slope, rise, rock, shape.wet, shade), gap);
+        Self { habitat, grove, rise, shelter: shape.wet.max(shade), crest: shape.crest }
+    }
+
+    fn instances(self, radius: i64, level: u32) -> i64 {
+        let limit = if level == WOOD_LEVEL { 910_000 } else { 1_180_000 };
+        let limit = limit + mul(140_000, 2 * self.grove - ONE);
+        ramp(limit, limit - 390_000, radius)
+    }
+
+    fn paint(self, radius: i64) -> i64 {
+        let rim = 3_120_000 + mul(220_000, self.shelter) + mul(120_000, 2 * self.grove - ONE);
+        let fade = mul(ONE - self.instances(radius, FAR_LEVEL), ramp(rim, rim - 580_000, radius));
+        let sheltered = mul(520_000 + mul(480_000, self.shelter), ONE - self.crest);
+        mul(mul(ramp(75_000, 520_000, self.habitat), sheltered), fade)
+    }
+}
+
+/// Bake one canopy field on the far lattice. Both grids sample it at their join.
+pub(crate) fn bake_canopy(terrain: &Terrain<'_>, mut progress: impl FnMut() -> Result<()>) -> Result<[Vec<u8>; 2]> {
+    let far = terrain.spec(Grid::Far);
+    let mut field = Vec::with_capacity((far.posts * far.posts) as usize);
+    for iy in 0..far.posts {
+        if iy % 16 == 0 { progress()?; }
+        for ix in 0..far.posts {
+            let point = [far.coord(ix), far.coord(iy)];
+            let radius = distance_from_clearing(point);
+            let mask = if (650_000..3_460_000).contains(&radius) {
+                let grid = terrain.grid_at(point).unwrap_or(Grid::Far);
+                let (z, gradient) = terrain.sample(grid, point);
+                ForestSite::at(terrain, point, z, gradient, slope_mdeg(gradient)).paint(radius)
+            } else { 0 };
+            field.push(round(mask * 255, ONE) as u8);
+        }
+    }
+    let ring = terrain.spec(Grid::Ring);
+    let mut fine = Vec::with_capacity((ring.posts * ring.posts) as usize);
+    for iy in 0..ring.posts {
+        for ix in 0..ring.posts {
+            let [x, y] = [ring.coord(ix), ring.coord(iy)].map(|v| v + far.half());
+            let a = (y / far.step_mm * far.posts + x / far.step_mm) as usize;
+            let [u, v] = [x, y].map(|p| i64::from(p % far.step_mm) * ONE / i64::from(far.step_mm));
+            let row = |i| lerp(i64::from(field[i]) * ONE, i64::from(field[i + 1]) * ONE, u);
+            fine.push(round(lerp(row(a), row(a + far.posts as usize), v), ONE) as u8);
+        }
+    }
+    Ok([fine, field])
+}
+
 fn forest_density(slope: i64, rise: i64, rock: i64, wet: i64, shade: i64) -> i64 {
     let slope = ramp(39_000, 12_000, slope);
     let height = 120_000 + mul(880_000, ramp(280_000, 85_000, rise));
@@ -845,5 +906,16 @@ mod tests {
         let [low, steep, high, bare] = sites.map(count);
         assert!(low > 128 && steep < low && high < low);
         assert_eq!(bare, 0);
+    }
+
+    #[test]
+    fn painted_canopy_takes_over_where_instances_thin() {
+        let floor = ForestSite { habitat: ONE, grove: ONE / 2, rise: 0, shelter: ONE, crest: 0 };
+        assert_eq!(floor.paint(300_000), 0);
+        assert!(floor.paint(1_050_000) > floor.paint(850_000));
+        assert!(floor.paint(2_000_000) > ONE / 2);
+        assert_eq!(floor.paint(3_500_000), 0);
+        assert_eq!(ForestSite { crest: ONE, ..floor }.paint(2_000_000), 0);
+        assert_eq!(ForestSite { habitat: 0, ..floor }.paint(2_000_000), 0);
     }
 }

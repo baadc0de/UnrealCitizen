@@ -2084,6 +2084,16 @@ def ground_master():
     fine = g.gloss_to_roughness(g.lerp(g.const(0.0), out_smooth, detail))
     rough = g.sqrt(g.saturate(g.add(g.mul(fine, fine), g.scalar("Roughness", 0.8, "Ground"))))
     rough = g.lerp(rough, g.const(1.0), forest_bed)
+    # The patch puts distant canopy in UV2. Reuse the kit's distant vegetation tint and the ground's macro breakup.
+    canopy = planet_value(g.const(0.0), g.mul(g.scalar("UseCanopyWeights", 0.0, "Ground"), part(g, climate, "r")))
+    canopy_mix = g.custom("""
+        return saturate(Canopy * (1.0 + 2.8 * Breakup)) * smoothstep(30000.0, 48000.0, DistanceCm);
+        """, f1, Canopy=canopy, Breakup=part(g, macro, "g"), DistanceCm=distance)
+    canopy_colour = g.custom("""
+        return Vegetation * float3(0.46, 0.60, 0.45) * (1.0 + 2.0 * Breakup);
+        """, f3, Vegetation=cover, Breakup=part(g, macro, "g"))
+    albedo = g.lerp(albedo, canopy_colour, canopy_mix)
+    rough = g.lerp(rough, g.const(0.96), canopy_mix)
     normal = g.custom("""
         float2 xy = N.xy * Boost;
         return float3(xy, sqrt(max(1e-6, 1.0 - min(dot(xy, xy), 0.9999))));
