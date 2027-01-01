@@ -63,7 +63,7 @@ float SCShoreBackwashLace(float depth, float slope, float3 p, float seconds, flo
     float folds = sin(dot(q, float3(1827, -1553, 433)) + 37.0 * time);
     float channels = sin(dot(q, float3(10393, 3161, -3917)) - 89.0 * time + 2.8 * folds);
     float bands = smoothstep(-0.49, 0.78, 0.59 * folds + 0.41 * channels);
-    return 0.52 * lace * smoothstep(2.5, 6.0, wind) * lerp(0.20, 1.0, bands);
+    return 0.68 * lace * smoothstep(2.5, 4.8, wind) * lerp(0.49, 1.0, bands);
 }
 
 FSCShore SCShoreSurface(float depth, float slope, float3 p, float seconds, float wind, float height, float pixelM,
@@ -171,7 +171,9 @@ FSCWetBeach SCShoreWetBeach(float depth, float slope, float3 p, float seconds, f
     // Break the leftover rims at much larger scales than individual bubbles.
     float gap = sin(dot(p, float3(939, -470, 602)) * (6.2831853 / 8192.0) + seconds * (6.2831853 / 1024.0));
     beach.Rim *= 0.30 * smoothstep(4.0, 10.0, wind) * smoothstep(-0.55, 0.56, gap);
-    beach.Rim = max(beach.Rim, SCShoreBackwashLace(depth, slope, p, seconds, wind, height, wave));
+    [branch] if (pixelM < 0.22)
+        beach.Rim = max(beach.Rim, SCShoreBackwashLace(depth, slope, p, seconds, wind, height, wave)
+            * (1.0 - smoothstep(0.08, 0.22, pixelM)));
     return beach;
 }
 
@@ -184,19 +186,6 @@ float3 SCShoreSediment(float4 layers, float3 soil, float3 scree, float3 rock, fl
 
 static const float SCShoreWetRoughness = 0.29;
 static const float SCShoreWetTint = 0.60;
-
-float SCShoreRank(Texture2D film, SamplerState filmSampler, float3 p, float3 up)
-{
-    float3 warp = sin(p.zxy * (6.2831853 * 137.0 / 8192.0));
-    float3 q = p / 3.2 + 0.24 * warp;
-    float3 w = abs(up);
-    w = max(0.0, w - 0.84 * max(w.x, max(w.y, w.z)));
-    float rank = 0.0;
-    [branch] if (w.x > 0.0) rank += w.x * film.SampleLevel(filmSampler, q.yz + 0.13, 0.75).b;
-    [branch] if (w.y > 0.0) rank += w.y * film.SampleLevel(filmSampler, q.zx + 0.37, 0.75).b;
-    [branch] if (w.z > 0.0) rank += w.z * film.SampleLevel(filmSampler, q.xy + 0.67, 0.75).b;
-    return rank / max(1e-4, w.x + w.y + w.z);
-}
 
 float SCShoreLace(float amount, float rank, float resolved)
 {

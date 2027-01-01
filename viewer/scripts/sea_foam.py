@@ -33,6 +33,38 @@ def foam_png(side=256):
         [max(a, 0.38 * b) for a, b in zip(large, fine)],
         [max(a, 0.18 * b) for a, b in zip(streak, fine)],
     )
+    return _rank_png(side, channels, rng)
+
+
+def shore_lace_png(side=512):
+    """Make rounded, broken cell walls on a periodic two-metre patch."""
+    rng = random.Random(23184538)
+    cells = 14
+    sites = [(rng.uniform(0.08, 0.92), rng.uniform(0.08, 0.92)) for _ in range(cells * cells)]
+    walls, crests = [], []
+    for iy in range(side):
+        y = (iy + 0.5) / side
+        for ix in range(side):
+            x = (ix + 0.5) / side
+            u = cells * x + 0.22 * math.sin(math.tau * (4 * x + 5 * y)) + 0.13 * math.sin(math.tau * (13 * y - 9 * x))
+            v = cells * y + 0.24 * math.sin(math.tau * (6 * x - 3 * y)) + 0.10 * math.sin(math.tau * (11 * x + 13 * y))
+            ux, vy = math.floor(u), math.floor(v)
+            neighbours = []
+            for gy in range(vy - 1, vy + 2):
+                for gx in range(ux - 1, ux + 2):
+                    sx, sy = sites[(gy % cells) * cells + gx % cells]
+                    dx, dy = gx + sx - u, gy + sy - v
+                    neighbours.append((dx * dx + dy * dy, dx, dy))
+            nearest, ax, ay = min(neighbours)
+            edge = min((d - nearest) / (2 * math.hypot(ax - dx, ay - dy))
+                       for d, dx, dy in neighbours if (dx, dy) != (ax, ay))
+            broken = math.sin(math.tau * (7 * x - 17 * y)) * math.sin(math.tau * (10 * x + 11 * y))
+            walls.append(math.exp(-13 * edge) * (0.73 + 0.27 * broken))
+            crests.append(math.exp(-9 * edge) * (0.84 + 0.16 * broken))
+    return _rank_png(side, (walls, walls, crests), rng)
+
+
+def _rank_png(side, channels, rng):
     pixels = side * side
     # Rank bubble walls by area. Shuffle ties so flat gaps do not all disappear together.
     order = list(range(pixels))

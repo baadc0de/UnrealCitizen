@@ -43,19 +43,21 @@ float2 SCShoreSwashSlope(float3 at, float seconds, float age, float water)
     float tip = 1.0 - smoothstep(0.02, 0.19, water);
     float3 q = at * (6.2831853 / 8192.0);
     float time = seconds * (6.2831853 / 1024.0);
-    float turn = sin(dot(q, float3(991, -1361, 1793)));
-    float a = dot(q, float3(33911, 15401, -17611)) + 1.1 * turn;
-    float b = dot(q, float3(-24377, 31267, 14447)) - 0.8 * turn;
+    float turn = sin(dot(q, float3(5353, -8273, 6113)) + 453.0 * time);
+    float crossWind = sin(dot(q, float3(-4861, -6211, 8287)) - 189.0 * time + 1.2 * turn);
+    float a = dot(q, float3(33911, 15401, -17611)) + 2.8 * turn + 1.7 * crossWind;
+    float b = dot(q, float3(-24377, 31267, 14447)) - 2.5 * crossWind + 1.7 * turn;
+    float c = dot(q, float3(-7933, 18219, 22963)) + 2.4 * (turn + crossWind);
     float run = 1.0 - smoothstep(0.17, 0.38, age);
-    float slope = lerp(cos(a - 1847.0 * time), cos(a + 2281.0 * time), run);
-    return float2(0.094 * slope + 0.045 * tip * cos(b + 3053.0 * time),
-        0.052 * cos(b - 2311.0 * time));
+    float slope = lerp(cos(a - 1847.0 * time), cos(c + 1769.0 * time), run);
+    float shortWave = cos(b - 2311.0 * time);
+    return float2(0.059 * slope + (0.019 + 0.012 * tip) * shortWave, 0.031 * shortWave + 0.015 * slope);
 }
 
-float3 SCShoreFoamDrift(float3 at, float3 downhill, float seconds)
+float3 SCShoreFoamDrift(float3 at, float3 downhill, float phase)
 {
-    float t = seconds * (6.2831853 / 1024.0);
-    return at - downhill * (0.20 * sin(160.0 * t) + 0.07 * sin(321.0 * t));
+    float travel = smoothstep(0.18, 0.74, phase) - smoothstep(0.74, 1.0, phase);
+    return at - downhill * (0.26 * travel);
 }
 
 float SCShoreFilmRank(Texture2D film, SamplerState filmSampler, float3 at, float3 up, float lod, float lip)
@@ -73,7 +75,7 @@ float SCShoreFilmRank(Texture2D film, SamplerState filmSampler, float3 at, float
 
 float SCShoreFilmMip(float pixelM)
 {
-    return max(0.0, log2(max(0.0001, pixelM) * 128.0));
+    return max(0.0, log2(max(0.0001, pixelM) * 256.0));
 }
 
 float2 SCShoreBubble(
@@ -133,7 +135,7 @@ FSCShoreFoamRelief SCShoreFoamRelief(Texture2D film, SamplerState filmSampler,
             foam.Slope = clamp((foam.Mass.x - float2(hx, hy)) / span, -0.58, 0.58) * detail;
             float micro = 1.0 - smoothstep(0.0018, 0.0065, pixelM);
             [branch] if (micro > 0.0)
-                foam.Bubbles = lerp(0.65, SCShoreFilmRank(film, filmSampler, at * 9.0, up, lod + 1.0, 0.0), micro);
+                foam.Bubbles = lerp(0.65, SCShoreFilmRank(film, filmSampler, at * 21.0, up, SCShoreFilmMip(pixelM * 21.0), 0.0), micro);
             foam.Mass.y *= lerp(0.82, 1.0, foam.Bubbles);
             float rise = dot(sun, up);
             [branch] if (rise > 0.025 && detail > 0.18)

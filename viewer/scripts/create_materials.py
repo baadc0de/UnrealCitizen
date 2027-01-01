@@ -27,7 +27,7 @@ import unreal
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from planet_ground import FACE, FACE_FRAME, FACE_GRADIENTS, GROUND_SAMPLE, NEAR_COLOUR, PALETTE, ROCK_AXES, WRAP
 from planet_sea import SEA_CONSTANTS, SEA_FOAM_INCLUDE, SEA_INCLUDE, SEA_SHORE_INCLUDE, SEA_SHORE_LOOK_INCLUDE, SEA_SURFACE, SEA_WPO
-from sea_foam import foam_png
+from sea_foam import foam_png, shore_lace_png
 
 ROOT = "/SCBridge/Materials"
 TEX = ROOT + "/Textures"
@@ -2192,7 +2192,7 @@ def ground_master():
         ViewDir=(g.node(unreal.MaterialExpressionCameraVectorWS), ""),
         SunDir=g.vector("SunDirection", (0.0, 0.0, 1.0), "Sea"), SunLux=g.scalar("SunLux", 0.0, "Sea"),
         Sunlight=(g.node(unreal.MaterialExpressionSkyAtmosphereLightIlluminance, light_index=0), ""),
-        Film=(g.node(unreal.MaterialExpressionTextureObject, texture=sea_foam_texture(), sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), ""),
+        Film=(g.node(unreal.MaterialExpressionTextureObject, texture=sea_foam_texture(shore=True), sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), ""),
         **shore_patch_inputs(g),
         **{name.title(): g.const3(PALETTE[name]) for name in ("soil", "scree", "rock", "sand")})
     shore[0].set_editor_property("include_file_paths", [SEA_SHORE_LOOK_INCLUDE])
@@ -2204,8 +2204,8 @@ def ground_master():
     return g.save()
 
 
-def sea_foam_texture():
-    name = "T_SC_SeaFoam"
+def sea_foam_texture(shore=False):
+    name = "T_SC_ShoreLace" if shore else "T_SC_SeaFoam"
     path = TEX + "/" + name
     texture = unreal.load_asset(path) if eal.does_asset_exist(path) else None
     version_tag = "SeaFoamRankVersion"
@@ -2215,7 +2215,7 @@ def sea_foam_texture():
     scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as folder:
         file = Path(folder) / (name + ".png")
-        file.write_bytes(foam_png())
+        file.write_bytes(shore_lace_png() if shore else foam_png())
         task = unreal.AssetImportTask()
         task.set_editor_property("filename", str(file))
         task.set_editor_property("destination_path", TEX)
@@ -2322,12 +2322,14 @@ def planet_sea_master():
                                 ("OpticalPath", f1), ("ShoreLight", f3)),
                        **body, WindDirection=wind_dir, BandSlope=band_slope, UnresolvedSlope=unresolved,
                        SurfaceTex=sea_surface, BreakTex=breaking, BubbleTex=bubbles, SandWeight=(vertex, "A"),
+                       ShoreFilm=field("ShoreLace", sea_foam_texture(shore=True)),
                        CausticMap=field("ShoreCaustics"), CausticSun=g.scalar("ShoreCausticSun", 0.0, "Sea"),
                        CausticCell=g.vector("ShoreCausticCell", (0.0, 0.0, 0.0), "Sea"),
                        CausticOffset=g.vector("ShoreCausticOffset", (0.0, 0.0, 0.0), "Sea"),
                        CausticX=g.vector("ShoreCausticX", (1.0, 0.0, 0.0), "Sea"),
                        CausticY=g.vector("ShoreCausticY", (0.0, 1.0, 0.0), "Sea"),
                        SunDir=sun_dir, SunLux=sun_lux, Sunlight=sun_light,
+                       ShoreSky=g.vector("ShoreSkyRadiance", (0.0, 0.0, 0.0), "Sea"),
                        ShoreSeconds=shore_time, WindSpeed=shore_wind, WaveHeight=shore_height, WaveOffsetM=wave_offset,
                        BiasM=g.const(SEA_CONSTANTS["surface_bias_m"]),
                        ViewDirWS=(g.node(unreal.MaterialExpressionCameraVectorWS), ""),

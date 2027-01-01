@@ -646,6 +646,18 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Famil
     if (EyeM && ClosestSeaM < 260.0 && FSCSeaGpu::IsSupported())
         DrawnShore = UpdateShorePatch(EyeM.GetValue(), SeaRadiusM);
     const float ShoreInfluence = SCSeaShore::ChartInfluence(ClosestSeaM, WindSpeedMps);
+    const bool bNearShallows = DrawnShore && DrawnShore->bHasNearShallows && ClosestSeaM < 88.0 && WindSpeedMps > 0.45f;
+    const float CloudCover = bNearShallows ? Sky.CoverAbove(GetActorLocation() + *EyeM * 100.0) : 0.f;
+    FLinearColor ShoreSky = FLinearColor::Black;
+    if (bNearShallows)
+    {
+        FSCSkyState SkyState;
+        SkyState.Up = EyeM->GetSafeNormal();
+        SkyState.ToSun = SunToDirection;
+        ShoreSky = FSCSky::ComputeSkyAmbient(SkyState, SunLux, 1.f, FLinearColor::White)
+            * FMath::Lerp(1.f, 0.48f, CloudCover);
+    }
+    SeaMaterial->SetVectorParameterValue(TEXT("ShoreSkyRadiance"), ShoreSky);
     if (EyeM && (SeaGpu || State.Energy > 0.f))
     {
         if (!SeaGpu) SeaGpu = MakeShared<FSCSeaGpu>();
@@ -655,11 +667,11 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Famil
         FSCSeaFoamView FoamView{EyeM.GetValue(), WindDirection, ClosestSeaM < 1800.0 ? SeaRadiusM : 0.0};
         FoamView.Shore = DrawnShore;
         FoamView.ShoreInfluence = ShoreInfluence;
-        if (DrawnShore && DrawnShore->bHasNearShallows && ClosestSeaM < 88.0)
+        if (bNearShallows)
         {
             FoamView.Sun = SunToDirection.GetSafeNormal();
             FoamView.DirectSun = FMath::SmoothStep(50.f, 5000.f, SunLux) *
-                (1.f - FMath::SmoothStep(0.35f, 0.90f, Sky.CoverAbove(GetActorLocation() + *EyeM * 100.0)));
+                (1.f - FMath::SmoothStep(0.35f, 0.90f, CloudCover));
         }
         Frame = SeaGpu->Update(*this, LoadParams.Seed, Tick, State, FoamView);
         if (!bCapture && GetWorld()->IsPaused()) Frame.PreviousDisplacement = Frame.Displacement;

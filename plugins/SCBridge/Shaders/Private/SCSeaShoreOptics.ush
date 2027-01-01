@@ -25,7 +25,7 @@ float SCShoreLaceAge(float seconds)
 float2 SCShoreFoamMass(float amount, float rank, float lip)
 {
     float wall = smoothstep(1.03f - amount, 1.22f - amount, rank);
-    float height = smoothstep(0.0f, 0.13f, amount) * wall
+    float height = smoothstep(0.0f, 0.13f, amount) * wall * (0.60f + 0.40f * rank)
         * (0.013f + 0.028f * smoothstep(0.46f, 0.88f, amount) + 0.21f * lip * smoothstep(0.39f, 0.88f, amount));
     return float2(height, 1.0f - exp(-75.0f * height));
 }
