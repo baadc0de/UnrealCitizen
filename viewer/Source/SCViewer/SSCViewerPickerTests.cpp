@@ -4,6 +4,7 @@
 #include "SCOutdoors.h"
 #include "Misc/AutomationTest.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Text/STextBlock.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -24,12 +25,23 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSunWeatherTest, "SCBridge.Viewer.SunWeather"
 bool FSCSunWeatherTest::RunTest(const FString&)
 {
     ESCSkyWeather Selected = ESCSkyWeather::Clear;
-    auto Row = SSCViewerPicker::MakeWeatherRow([&](ESCSkyWeather Weather) { Selected = Weather; });
+    auto Row = SSCViewerPicker::MakeWeatherRow(TAttribute<ESCSkyWeather>::CreateLambda([&] { return Selected; }),
+        [&](ESCSkyWeather Weather) { Selected = Weather; });
     auto* Buttons = Row->GetChildren();
     if (!TestEqual(TEXT("the Sun panel has six weathers"), Buttons->Num(), 6)) return false;
-    StaticCastSharedRef<SButton>(Buttons->GetChildAt(3))->SimulateClick();
+    const auto Clear = StaticCastSharedRef<SButton>(Buttons->GetChildAt(0));
+    const auto Storm = StaticCastSharedRef<SButton>(Buttons->GetChildAt(3));
+    const auto ClearLabel = StaticCastSharedRef<STextBlock>(Clear->GetChildren()->GetChildAt(0));
+    const auto StormLabel = StaticCastSharedRef<STextBlock>(Storm->GetChildren()->GetChildAt(0));
+    ClearLabel->UpdateAllAttributes();
+    const auto Highlight = ClearLabel->GetColorAndOpacity();
+    Storm->SimulateClick();
     TestTrue(TEXT("the Storm button selects storm"), Selected == ESCSkyWeather::Storm);
-    StaticCastSharedRef<SButton>(Buttons->GetChildAt(0))->SimulateClick();
+    ClearLabel->UpdateAllAttributes();
+    StormLabel->UpdateAllAttributes();
+    TestTrue(TEXT("the session's storm gets the highlight"),
+        StormLabel->GetColorAndOpacity() == Highlight && ClearLabel->GetColorAndOpacity() != Highlight);
+    Clear->SimulateClick();
     TestTrue(TEXT("the Clear button selects clear"), Selected == ESCSkyWeather::Clear);
     return true;
 }

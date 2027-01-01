@@ -468,7 +468,7 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
     const float SnapKm = Snap ? FMath::Max(ShadowSnapKm, Snap->GetFloat()) : ShadowSnapKm;
     // Reserve a full snap for the projected shift and texel alignment.
     Material->SetScalarParameterValue(TEXT("ShadowReachKm"), FMath::Max(0.f, ShadowExtentKm - SnapKm));
-    const float ShadowSunUp = ToSun.Get(State.ToSun.GetSafeNormal()) | CloudUp;
+    const float ShadowSunUp = SunMotion.GetShown().Get(State.ToSun.GetSafeNormal()) | CloudUp;
     const ASkyAtmosphere* Atmosphere = Air.Get();
     const float RadiusKm = Atmosphere ? Atmosphere->GetComponent()->BottomRadius : Layer->PlanetRadius;
     CloudSampling->SetShadowDistance(this, ShadowRayStartKm(RadiusKm, ShadowSunUp, SnapKm));

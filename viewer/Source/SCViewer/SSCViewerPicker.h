@@ -86,7 +86,7 @@ private:
     friend class FSCSunHeightTest;
     friend class FSCSunWeatherTest;
     static FVector2f SunHeightRange();
-    static TSharedRef<SWidget> MakeWeatherRow(TFunction<void(ESCSkyWeather)> Select);
+    static TSharedRef<SWidget> MakeWeatherRow(TAttribute<ESCSkyWeather> Active, TFunction<void(ESCSkyWeather)> Select);
     struct FList
     {
         TArray<FEntry> All, Shown;

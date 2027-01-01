@@ -443,7 +443,7 @@ since 2027-01-01; with `FSCOutdoors::bReleased` off only `-SCOutdoors` does, and
 the saved weather. `-SCOutdoors=forest` starts in the forest, which the menu does not offer yet.
 
 The Sun panel sets the sun's height (55° at noon, 0° at sunset, −18° at night), its heading clockwise from the ship's nose, the weather and
-the cloud quality (Default or Low). The sun uses a 0.1° grid to reuse the shadow cache. Fast clocks use finer steps when shadow tips move quickly.
+the cloud quality (Default or Low). The sun holds its direction for up to 0.1° to reuse the shadow cache. Fast clocks update sooner when shadow tips move quickly.
 RPC `/sky` takes
 `sun_height`, `sun_heading`, `weather` (`clear`, `broken`, `deck`, `storm`, `snow` or `blizzard`), and the boolean `low_cloud_quality`. It returns
 the selected settings. Set `cloud_time` to nonnegative seconds to hold cloud drift at that point for a capture. `save = $false`

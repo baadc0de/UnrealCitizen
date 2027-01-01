@@ -483,7 +483,7 @@ TArray<FSCCatalogEntry> SSCViewerPicker::OwnPlaces(bool bOutdoors)
     return Places;
 }
 
-TSharedRef<SWidget> SSCViewerPicker::MakeWeatherRow(TFunction<void(ESCSkyWeather)> Select)
+TSharedRef<SWidget> SSCViewerPicker::MakeWeatherRow(TAttribute<ESCSkyWeather> Active, TFunction<void(ESCSkyWeather)> Select)
 {
     auto Row = SNew(SUniformGridPanel).SlotPadding(FMargin(2, 0)); // two rows of three: six names do not fit beside each other
     const FText Labels[] = {LOCTEXT("Clear", "Clear"), LOCTEXT("Broken", "Broken cloud"),
@@ -496,8 +496,8 @@ TSharedRef<SWidget> SSCViewerPicker::MakeWeatherRow(TFunction<void(ESCSkyWeather
         [
             SNew(SButton).ButtonStyle(&FlatButton()).HAlign(HAlign_Center)
             .OnClicked_Lambda([Select, Weather] { Select(Weather); return FReply::Handled(); })
-            [Txt(Labels[I], Label(), TAttribute<FSlateColor>::CreateLambda([Weather] {
-                return USCViewerSettings::Get()->OutdoorsWeather.Equals(FSCOutdoors::WeatherId(Weather))
+            [Txt(Labels[I], Label(), TAttribute<FSlateColor>::CreateLambda([Active, Weather] {
+                return Active.Get() == Weather
                     ? FSlateColor(Accent()) : FSlateColor(Ink());
             }))]
         ];
@@ -662,7 +662,9 @@ TSharedRef<SWidget> SSCViewerPicker::MakeSunPanel()
         [Line(LOCTEXT("SunHeading", "Heading"), LOCTEXT("SunHeadingTip", "Where the sun stands, clockwise from the ship's nose"),
               0.f, 359.9f, false, Degrees)]
         + SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
-        [MakeWeatherRow([Weak = Subsystem](ESCSkyWeather Weather) {
+        [MakeWeatherRow(TAttribute<ESCSkyWeather>::CreateLambda([Weak = Subsystem] {
+            return Weak.IsValid() ? Weak->GetWeather() : ESCSkyWeather::Clear;
+        }), [Weak = Subsystem](ESCSkyWeather Weather) {
             if (auto* Viewer = Weak.Get()) Viewer->SetWeather(Weather, {}, true);
         })]
         + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)

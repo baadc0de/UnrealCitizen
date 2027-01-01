@@ -1298,7 +1298,7 @@ private:
         }
         const int32 N = FMath::Max(1, Components.Num());
         // What was measured alone and what beside the camera: camera_mps=0 stands still (WP-W9 section 4).
-        const double TilesPerSecond = LastPlaceSeconds > 0 ? Finished / LastPlaceSeconds : 0.0;
+        const double TilesPerSecond = LastPlaceSeconds > 0 ? Components.Num() / LastPlaceSeconds : 0.0;
         const FString PlainPart = bPlain
             ? FString::Printf(TEXT(" | plain: describe_ms=%.2f build_ms=%.2f rt_setup_ms=%.2f"),
                 SumDescribeMs / N, SumPlainBuildMs / N, SumRtSetupMs / N)

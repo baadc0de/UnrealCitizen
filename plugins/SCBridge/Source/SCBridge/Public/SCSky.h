@@ -62,12 +62,25 @@ struct FSCSkyBody
     bool bAirless = false;
 };
 
+/** Holds the last drawn direction until the next sample needs a shadow update. */
+class SCBRIDGE_API FSCSunMotion
+{
+public:
+    FVector Update(const FVector& Direction, const FVector& Up, double TimeS);
+    const TOptional<FVector>& GetShown() const { return Shown; }
+
+private:
+    TOptional<FVector> Shown;
+    FVector Wanted = FVector::ZeroVector;
+    double LastChangeS = 0.0;
+    double SampleIntervalS = 0.0;
+    bool bStopped = false;
+};
+
 /** One sun, one sky light and one air: those that the world has (a prepared level's), or new ones. */
 class SCBRIDGE_API FSCSky
 {
 public:
-    /** The sun turns in steps, so that the shadow maps keep what they have drawn between two of them (measured, docs/07 section 10). */
-    static constexpr double StepDegrees = 0.1;
     /** The sun of the prepared levels: lux above the air on a clear day. */
     static constexpr float SunLux = 100000.f;
 
@@ -104,15 +117,13 @@ public:
     float CoverAbove(const FVector& Position) const;
     /** 1 under the height where clouds can be, whether there are any or not, to 0 above it. */
     float BelowClouds(const FVector& Position) const;
-    /** Snap to the shadow cache grid, refined for fast shadow motion across the local ground. */
-    static FVector Step(const FVector& Previous, const FVector& Wanted, const FVector& Up = FVector::ZeroVector, double Frames = 1.0);
     /** Physical scene-linear sky ambient radiance (cd/m2) from sun, sky light and cloud weather; strictly 0 at night. */
     static FLinearColor ComputeSkyAmbient(const FSCSkyState& State, float SunIntensityLux, float SkyLightIntensity,
                                           const FLinearColor& SkyLightColor);
 
 private:
     void Install(UWorld& World, const FVector* BodyCamera);
-    void TurnSun(const FVector& WantedSun, const FVector& Up);
+    bool TurnSun(const FVector& WantedSun, const FVector& Up);
     void ApplyClouds(const FSCSkyState& State);
     void RemoveClouds();
     void ApplyRays(const FSCSkyState& State);
@@ -136,9 +147,7 @@ private:
     TWeakObjectPtr<ASkyAtmosphere> Air;
     TArray<TWeakObjectPtr<AActor>> Made;
     TArray<TFunction<void()>> PutBack;
-    TOptional<FVector> ToSun;
-    FVector PreviousSunRequest = FVector::ZeroVector;
-    uint64 PreviousSunFrame = 0;
+    FSCSunMotion SunMotion;
     FLinearColor CachedSkyAmbient = FLinearColor(0.f, 0.f, 0.f, 0.f);
     TSharedPtr<class FSCStoredLight> StoredLight;
     FSCSkyShelter Shelter;

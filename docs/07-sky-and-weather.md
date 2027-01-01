@@ -247,7 +247,7 @@ At night the same rows hold: one light for the clouds, the moon's shadow in plac
 
 A sun that turns in every frame costs 0.9 to 2.2 ms at 1080p and 2.8 to 4.1 ms at 2160p, because every shadow is drawn again each time. In steps it costs up to 0.15 ms; the four or five frames after a step cost 1.2 ms (far view) to 4 ms more, at 2160p up to 5.4 ms. With a day of 5 to 11 h a step of 0.1° comes every 5 to 11 s [C]. **So the sun turns in steps.** Trees that end at 2 km, 1 km or 500 m change nothing in the forest or at its edge; in the far view, 1 km before the forest, 2 km saves 0.3 ms, and with no tree left at all it is 1.1 ms.
 
-The runtime sky snaps the sun to a 0.1° grid. When a fast clock moves the shadow tip far enough in one frame, the sky refines the grid using the movement of a one-metre caster's shadow on the local ground.
+The runtime sky holds the last drawn sun direction until the request is 0.1° away. Above 0.2° per real second it also updates when holding would leave a ten-metre caster's shadow tip 10 cm behind. Each update uses the requested direction, and a stopped clock settles to its last request.
 
 Open: how a step looks at a low sun. The tip of a 20 m tree's shadow moves 7 cm at 45° and 1.2 m at 10°, where the edge of that shadow is about 6 m wide [C]. Step 4 shows it; smaller steps cost the same for each step. And the shadow map needs room: at 2160p the engine's 2,048 pages are too few, 4,096 are too few at the edge with steps, 8,192 suffice; its 2,097,152 Nanite nodes are too few at that edge.
 
