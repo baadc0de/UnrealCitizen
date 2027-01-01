@@ -143,7 +143,7 @@ impl Ground {
         let extra = if lo <= 18_000 && hi >= -18_000 {
             MARSH_RELIEF_MM + 12_500
         } else if wet {
-            MARSH_RELIEF_MM + 4000
+            MARSH_RELIEF_MM + 7750
         } else {
             0
         };
@@ -166,9 +166,15 @@ impl Ground {
         } else {
             0
         };
+        let shore = if low < super::shore::COAST_WINDOW_MM && high > -super::shore::COAST_WINDOW_MM
+        {
+            super::shore::MAX_COAST_DETAIL_MM
+        } else {
+            0
+        };
         (
-            low,
-            high + stack,
+            low - shore,
+            high + stack + shore,
             crate::ice::polar(middle[2].abs() + radius, radius_m),
         )
     }

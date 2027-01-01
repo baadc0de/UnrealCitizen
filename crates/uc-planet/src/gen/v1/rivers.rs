@@ -702,14 +702,38 @@ impl Ground {
             }
         };
         let mut comes = vec![(0u32, 0u32); self.map.len()];
-        for (idx, &(g, i, j, way, tilt, w)) in rows.iter().enumerate() {
-            if idx & 65_535 == 0 {
-                check(progress)?;
+        let incoming = |rows: &[(usize, i64, i64, usize, i64, u32)], comes: &mut [(u32, u32)]| {
+            for (idx, &(g, i, j, way, tilt, w)) in rows.iter().enumerate() {
+                if idx & 65_535 == 0 {
+                    check(progress)?;
+                }
+                let slot = &mut comes[first(g, i + WAYS[way].0, j + WAYS[way].1)];
+                *slot = (*slot).max((w, tilt as u32));
             }
-            let slot = &mut comes[first(g, i + WAYS[way].0, j + WAYS[way].1)];
-            // Tilt is a sub-texel height change in Q8 millimetres per metre.
-            *slot = (*slot).max((w, tilt as u32));
-        }
+            Ok::<_, BakeError>(())
+        };
+        incoming(&rows, &mut comes)?;
+        rows.retain(|&(g, i, j, way, _, w)| {
+            if w >= least * 8 || comes[first(g, i, j)].0 != 0 {
+                return true;
+            }
+            let (a, b) = (i + WAYS[way].0, j + WAYS[way].1);
+            let to = self.map[self.index(g, a, b)];
+            let supply = raw(g, a, b);
+            // A small isolated stroke into a much larger river reads as a
+            // ditch. Keep outlets and small streams with their own reach.
+            to.h <= 0
+                || to.link & super::LAKE != 0
+                || (least..4 * w).contains(&supply)
+                || WAYS.iter().any(|&(dx, dy)| {
+                    let (x, y) = (i + dx, j + dy);
+                    (0..=n).contains(&x)
+                        && (0..=n).contains(&y)
+                        && self.map[self.index(g, x, y)].link & super::LAKE != 0
+                })
+        });
+        comes.fill((0, 0));
+        incoming(&rows, &mut comes)?;
         let mut tilts = vec![0u8; self.map.len()];
         for (idx, &(g, i, j, _, tilt, _)) in rows.iter().enumerate() {
             if idx & 65_535 == 0 {
@@ -774,6 +798,39 @@ impl Ground {
 mod tests {
     //! The falling line used by the river law.
     use super::*;
+
+    #[test]
+    fn a_short_unsupported_feeder_does_not_cut_into_the_trunk() {
+        use crate::{Body, Pieces, progress::NoProgress};
+        let body = Body {
+            id: 0,
+            radius_m: 10_000,
+            sea_mm: 0,
+            relief_q16: 65_536,
+        };
+        let mut ground = Ground::new(1, body, 16, 19, std::sync::Arc::new(Pieces::sample()));
+        ground.map = vec![
+            super::super::Texel {
+                h: 90_000,
+                ..Default::default()
+            };
+            6 * 19 * 19
+        ];
+        let mut water = vec![0; ground.map.len()];
+        for (i, h, area) in [
+            (3, 60_000, 3),
+            (4, 45_000, 30),
+            (5, 10_000, 50),
+            (6, -1000, 0),
+        ] {
+            let index = ground.index(0, i, 8);
+            ground.map[index].h = h;
+            water[index] = area;
+        }
+        ground.links(&water, 3, 1, 1, 1, &NoProgress).unwrap();
+        assert_eq!(ground.map[ground.index(0, 3, 8)].link & LINK, 0);
+        assert_ne!(ground.map[ground.index(0, 4, 8)].link & LINK, 0);
+    }
 
     #[test]
     fn a_sill_does_not_send_its_flow_into_its_own_lake() {

@@ -2,6 +2,18 @@
 #include "SCSeaShore.ush"
 #include "SCSeaCaustics.ush"
 
+float3 SCShoreLeadSlope(float3 p, float seconds, float pixelM)
+{
+    float t = seconds * (6.2831853 / 1024.0);
+    float4 packet = SCShoreNoiseGradient(p * 0.25, 2047u);
+    float3 drift = 0.48 * float3(sin(83.0 * t), sin(97.0 * t + 2.0), cos(89.0 * t));
+    float3 at = p + 0.65 * packet.yzw + drift;
+    float3 broad = SCShoreNoiseGradient(at, 8191u).yzw;
+    float3 fine = SCShoreNoiseGradient(2.0 * at + float3(0.31, 0.67, 0.83), 16383u).yzw;
+    return (0.62 + 0.66 * packet.x) *
+        (0.16 * broad * (1.0 - smoothstep(0.48, 1.0, pixelM)) +
+         0.048 * fine * (1.0 - smoothstep(0.13, 0.35, pixelM)));
+}
 float SCShoreSand(float3 at, float depth, float slope, float wet, float pixelM)
 {
     float3 q = at * (6.2831853 / 8192.0);

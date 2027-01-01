@@ -96,16 +96,21 @@ fn profile(fields: &[Noise; 5], place: [i64; 3]) -> i64 {
     bent[0] += turns * 34_816 >> 22;
     bent[2] += turns * 26_624 >> 22;
     let creek = fields[2].sample_at::<18>(bent).abs();
-    let spur = fields[3].sample_at::<16>(bent).abs();
     let hollows = fields[4].sample_at::<17>(place);
     let bank = 350 + (1_350 * smooth16(hollows, -ONE / 2, ONE / 3) >> 16);
     let cut = (Q - smooth16(creek, ONE / 38, ONE / 8))
         * (Q - smooth16(hollows, ONE / 8, ONE / 2) / 2)
         >> 16;
-    let branch =
-        (Q - smooth16(spur, ONE / 45, ONE / 12)) * (Q - smooth16(creek, ONE / 11, ONE / 2)) >> 16;
+    let branch_room = Q - smooth16(creek, ONE / 11, ONE / 2);
+    // Sample the branch field only when it can cut deeper than the creek.
+    let channel = if branch_room > cut {
+        let spur = fields[3].sample_at::<16>(bent).abs();
+        cut.max((Q - smooth16(spur, ONE / 45, ONE / 12)) * branch_room >> 16)
+    } else {
+        cut
+    };
     let pool = smooth16(-hollows, ONE / 4, ONE * 3 / 5);
-    bank - ((cut.max(branch) * 1_650 + pool * 900) >> 16)
+    bank - ((channel * 1_650 + pool * 900) >> 16)
 }
 
 fn surface(fields: &[Noise; 5], place: [i64; 3], height: i64, level: i64, strength: i64) -> i64 {

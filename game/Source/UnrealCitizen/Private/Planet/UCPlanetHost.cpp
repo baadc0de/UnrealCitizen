@@ -654,9 +654,11 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Famil
         DrawnShore = UpdateShorePatch(EyeM.GetValue(), SeaRadiusM);
     const float ShoreInfluence = SCSeaShore::ChartInfluence(ClosestSeaM, WindSpeedMps);
     const bool bNearShallows = DrawnShore && DrawnShore->bHasNearShallows && ClosestSeaM < 88.0 && WindSpeedMps > 0.45f;
-    const float CloudCover = bNearShallows ? Sky.CoverAbove(GetActorLocation() + *EyeM * 100.0) : 0.f;
+    const bool bLeadSky = EyeM && ClosestSeaM < SeaFadeEndM[0] && FMath::Abs(EyeM->Z) >= 0.75 * SeaRadiusM;
+    const bool bWaterSky = bNearShallows || bLeadSky;
+    const float CloudCover = bWaterSky ? Sky.CoverAbove(GetActorLocation() + *EyeM * 100.0) : 0.f;
     FLinearColor ShoreSky = FLinearColor::Black;
-    if (bNearShallows)
+    if (bWaterSky)
     {
         FSCSkyState SkyState;
         SkyState.Up = EyeM->GetSafeNormal();

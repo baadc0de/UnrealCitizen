@@ -42,6 +42,40 @@ const BODY: Body = Body {
 };
 
 #[test]
+fn a_diagonal_cut_with_no_river_leaves_no_ditch() {
+    let ground = Ground::new(1, BODY, 16, 19, Arc::new(Pieces::sample()));
+    let at = spot(&ground, 7 * Q + Q / 2, 7 * Q + Q / 2);
+    let mut rows = [[Texel {
+        h: 580_000,
+        ..Texel::default()
+    }; 4]; 4];
+    rows[1][1].h = 480_000;
+    rows[2][2].h = 420_000;
+    let unditched = ground.base(&at, &rows, true);
+    rows[1][1].link = 1 << 4;
+    assert_eq!(ground.base(&at, &rows, true), unditched);
+}
+
+#[test]
+fn diagonally_adjacent_lakebeds_leave_a_dry_sill() {
+    let bed = Texel {
+        h: 8000,
+        over: 208,
+        amp: 7,
+        link: super::LAKE,
+        ..Texel::default()
+    };
+    let bank = Texel {
+        h: 11_000,
+        ..Texel::default()
+    };
+    let cell = [bed, bank, bank, bed];
+    assert!(super::lake_at(cell, Q / 2, Q / 2).is_none());
+    assert!(super::lake_at(cell, Q / 4, Q / 4).is_some());
+    assert!(super::lake_at(cell, 3 * Q / 4, 3 * Q / 4).is_some());
+}
+
+#[test]
 fn coastal_fit_leaves_a_fully_wet_cell_submerged() {
     let rows = std::array::from_fn(|j| {
         std::array::from_fn(|i| Texel {

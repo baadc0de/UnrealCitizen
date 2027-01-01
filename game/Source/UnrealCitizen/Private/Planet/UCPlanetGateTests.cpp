@@ -14,6 +14,7 @@
 #include "Misc/AutomationTest.h"
 #include "Planet/SCPlanetLattice.h"
 #include "Planet/UCPlanetHost.h"
+#include "Planet/UCPlanetSea.h"
 #include "Planet/UCPlanetTileMesh.h"
 #include "SCMeshes.h"
 #include "StaticMeshResources.h"
@@ -88,6 +89,75 @@ bool CanonicalCellHeightMm(const AUCPlanetHost& Host, uint8 BodyK, double BodyRa
     if (!bHit) return false;
     OutHeightMm = HitCm * 10.0 - BodyRadiusMm;
     return true;
+}
+
+constexpr uint32 TileQuads = UC_PLANET_TILE_SIDE - 3;
+
+struct FDiagonalControlTile
+{
+    UcPlanetTile Tile;
+    TArray<UcPlanetPost> Posts;
+};
+
+bool FindRoughDryTile(const AUCPlanetHost& Host, uint8 Face, uint8 BodyK, uint8 LeafLevel,
+                      int32 SeaMm, double Deadline, FDiagonalControlTile& Out)
+{
+    struct FCandidate { FSCPlanetNode Node; int64 Roughness; };
+    TArray<FCandidate> Candidates;
+    constexpr uint32 SearchSide = 16;
+    constexpr uint32 Probes = 4;
+    const uint32 TilesPerSide = 1u << LeafLevel;
+    for (uint32 Y = 0; Y < SearchSide; ++Y)
+    {
+        for (uint32 X = 0; X < SearchSide; ++X)
+        {
+            if (FPlatformTime::Seconds() >= Deadline) return false;
+            const FSCPlanetNode Node{Face, LeafLevel, (2 * X + 1) * TilesPerSide / (2 * SearchSide),
+                                                     (2 * Y + 1) * TilesPerSide / (2 * SearchSide)};
+            int64 Roughness = 0;
+            bool bAboveSea = true;
+            for (uint32 J = 0; J < Probes && bAboveSea; ++J)
+            {
+                for (uint32 I = 0; I < Probes && bAboveSea; ++I)
+                {
+                    const FSCPlanetNode Cell{Face, BodyK, Node.I * TileQuads + I * (TileQuads - 1) / (Probes - 1),
+                                                        Node.J * TileQuads + J * (TileQuads - 1) / (Probes - 1)};
+                    FVector Directions[4];
+                    SCPlanetLattice::NodeCornerDirections(Cell, Directions);
+                    int32 Heights[4];
+                    for (int32 Corner = 0; Corner < 4; ++Corner)
+                    {
+                        if (!Host.QueryHeightMm(Directions[Corner], Heights[Corner])) return false;
+                        bAboveSea &= Heights[Corner] > SeaMm;
+                    }
+                    // Opposite corner sums differ on a twisted cell even on a steep slope.
+                    Roughness += FMath::Abs(int64(Heights[0]) + Heights[2] - Heights[1] - Heights[3]);
+                }
+            }
+            if (bAboveSea) Candidates.Add({Node, Roughness});
+        }
+    }
+    Candidates.Sort([](const FCandidate& A, const FCandidate& B) {
+        if (A.Roughness != B.Roughness) return A.Roughness > B.Roughness;
+        return A.Node < B.Node;
+    });
+
+    for (const FCandidate& Candidate : Candidates)
+    {
+        if (FPlatformTime::Seconds() >= Deadline) return false;
+        if (!Host.QueryTile(Candidate.Node, Out.Tile, Out.Posts) || Out.Posts.Num() != UC_PLANET_TILE_POSTS) return false;
+        bool bDry = true;
+        for (uint32 J = 1; J <= TileQuads + 1 && bDry; ++J)
+        {
+            for (uint32 I = 1; I <= TileQuads + 1 && bDry; ++I)
+            {
+                const UcPlanetPost& Post = Out.Posts[J * UC_PLANET_TILE_SIDE + I];
+                bDry = Post.height_mm > SeaMm && !UCPlanetSea::IsIce(Post);
+            }
+        }
+        if (bDry) return true;
+    }
+    return false;
 }
 } // namespace
 
@@ -173,8 +243,6 @@ bool FUCPlanetGate1CmTest::RunTest(const FString&)
     int32 CanonicalMisses = 0;
     int32 Exceeds1Cm = 0;
     double WorstInteriorErrMm = 0.0;
-    double WorstWrongDiagErrMm = 0.0;
-    int32 WrongDiagOver1Cm = 0;
 
     for (const FPoseSpot& Spot : Spots)
     {
@@ -290,17 +358,6 @@ bool FUCPlanetGate1CmTest::RunTest(const FString&)
                         if (ErrMm > 10.0) ++Exceeds1Cm;
                     }
 
-                    // Check the opposite (B-D) diagonal on every 16th point to prove the gate discriminates the diagonal.
-                    if ((TestedPoints & 15) == 0)
-                    {
-                        double WrongDiagMm = 0.0;
-                        if (CanonicalCellHeightMm(*Host, BodyK, BodyRadiusMm, Dir, /*bCanonicalDiagonalAC*/ false, WrongDiagMm))
-                        {
-                            const double WrongErr = FMath::Abs(DrawnHeightMm - WrongDiagMm);
-                            WorstWrongDiagErrMm = FMath::Max(WorstWrongDiagErrMm, WrongErr);
-                            if (WrongErr > 10.0) ++WrongDiagOver1Cm;
-                        }
-                    }
                 }
 
                 ++TilePoints;
@@ -310,14 +367,70 @@ bool FUCPlanetGate1CmTest::RunTest(const FString&)
         }
     }
 
+    const double SearchStart = FPlatformTime::Seconds();
+    TArray<FDiagonalControlTile> ControlTiles;
+    for (uint8 Face = 0; Face < SCPlanetLattice::FaceCount; ++Face)
+    {
+        FDiagonalControlTile Tile;
+        if (!TestTrue(FString::Printf(TEXT("found a dry control tile on face %u"), Face),
+                      FindRoughDryTile(*Host, Face, BodyK, LeafLevel, LoadParams.SeaMm, SearchStart + 1.0, Tile)))
+            break;
+        ControlTiles.Add(MoveTemp(Tile));
+    }
+    const double SearchSeconds = FPlatformTime::Seconds() - SearchStart;
+    TestTrue(TEXT("the six-face dry tile search takes less than one second"), SearchSeconds < 1.0);
+
+    double WorstWrongDiagErrMm = 0.0;
+    int32 WrongDiagOver1Cm = 0;
+    int32 RightDiagOver1Cm = 0;
+    int32 ControlMisses = 0;
+    for (const FDiagonalControlTile& Control : ControlTiles)
+    {
+        const UcPlanetTile& Tile = Control.Tile;
+        const FVector Centre(Tile.center_mm[0], Tile.center_mm[1], Tile.center_mm[2]);
+        const FVector AxisX(Tile.axes[0][0], Tile.axes[0][1], Tile.axes[0][2]);
+        const FVector AxisY(Tile.axes[1][0], Tile.axes[1][1], Tile.axes[1][2]);
+        const FVector AxisZ(Tile.axes[2][0], Tile.axes[2][1], Tile.axes[2][2]);
+        auto PositionCm = [&](uint32 I, uint32 J) {
+            const float* P = Control.Posts[J * UC_PLANET_TILE_SIDE + I].position_mm;
+            return (Centre + AxisX * P[0] + AxisY * P[1] + AxisZ * P[2]) * 0.1;
+        };
+        for (uint32 J = 1; J <= TileQuads; ++J)
+        {
+            for (uint32 I = 1; I <= TileQuads; ++I)
+            {
+                const FVector A = PositionCm(I, J);
+                const FVector B = PositionCm(I + 1, J);
+                const FVector C = PositionCm(I + 1, J + 1);
+                // Sample just inside the A-C-B triangle, near the diagonal crossing.
+                const FVector Dir = ((A + C) * 0.49 + B * 0.02).GetSafeNormal();
+                double HitCm = 0.0, WrongMm = 0.0, RightMm = 0.0;
+                if (!TraceRadialTriangle(Dir, A, C, B, HitCm) ||
+                    !CanonicalCellHeightMm(*Host, BodyK, BodyRadiusMm, Dir, false, WrongMm) ||
+                    !CanonicalCellHeightMm(*Host, BodyK, BodyRadiusMm, Dir, true, RightMm))
+                {
+                    ++ControlMisses;
+                    continue;
+                }
+                const double TileMm = HitCm * 10.0 - BodyRadiusMm;
+                const double WrongErr = FMath::Abs(TileMm - WrongMm);
+                WorstWrongDiagErrMm = FMath::Max(WorstWrongDiagErrMm, WrongErr);
+                if (WrongErr > 10.0) ++WrongDiagOver1Cm;
+                if (FMath::Abs(TileMm - RightMm) > 10.0) ++RightDiagOver1Cm;
+            }
+        }
+    }
+
     Host->Unload();
     Host->Destroy();
 
     UE_LOGF(LogUCPlanetGateTest, Display,
             "PLANET_GATE_1CM_INTERIOR points=%d tiles=%d faces=0x%02x drawn_misses=%d canonical_misses=%d "
-            "over_1cm=%d worst_interior_mm=%.3f wrong_diag_worst_mm=%.3f wrong_diag_over_1cm=%d",
+            "over_1cm=%d worst_interior_mm=%.3f wrong_diag_worst_mm=%.3f wrong_diag_over_1cm=%d "
+            "right_diag_over_1cm=%d control_misses=%d control_search_ms=%.2f",
             TestedPoints, TestedTiles.Num(), FacesCoveredMask, DrawnMisses, CanonicalMisses,
-            Exceeds1Cm, WorstInteriorErrMm, WorstWrongDiagErrMm, WrongDiagOver1Cm);
+            Exceeds1Cm, WorstInteriorErrMm, WorstWrongDiagErrMm, WrongDiagOver1Cm,
+            RightDiagOver1Cm, ControlMisses, SearchSeconds * 1000.0);
 
     TestEqual(TEXT("all 6 cube faces tested via host-installed leaves"), FacesCoveredMask, 0x3Fu);
     TestTrue(TEXT("at least 10,000 interior points tested"), TestedPoints >= TargetPoints);
@@ -325,9 +438,10 @@ bool FUCPlanetGate1CmTest::RunTest(const FString&)
     TestEqual(TEXT("every interior ray hit its canonical lattice cell"), CanonicalMisses, 0);
     TestEqual(TEXT("zero interior points exceed 1 cm from canonical ground"), Exceeds1Cm, 0);
     TestTrue(FString::Printf(TEXT("worst interior error %.3f mm <= 10 mm"), WorstInteriorErrMm), WorstInteriorErrMm <= 10.0);
-    TestTrue(FString::Printf(TEXT("opposite diagonal B-D produces > 1 cm discrepancy (%.3f mm, %d points)"),
-                             WorstWrongDiagErrMm, WrongDiagOver1Cm),
-             WorstWrongDiagErrMm > 10.0 && WrongDiagOver1Cm > 0);
+    constexpr int32 MinControlPoints = 50;
+    TestEqual(TEXT("every control ray hit the tile and both reference triangles"), ControlMisses, 0);
+    TestTrue(TEXT("opposite diagonal B-D differs by more than 1 cm at 50 or more points"), WrongDiagOver1Cm >= MinControlPoints);
+    TestFalse(TEXT("correct diagonal A-C satisfies the wrong-diagonal control"), RightDiagOver1Cm >= MinControlPoints);
     TestEqual(TEXT("zero open handles after gate test"), AUCPlanetHost::OpenHandleCount(), 0);
     return !HasAnyErrors();
 }
