@@ -166,28 +166,26 @@ The cache budget is **~550–650 MB** for the first 3 biomes and **~0.9–1.1 GB
 
 | Step | Works at runtime | What it needs | Cost measured |
 |---|---|---|---|
-| Static Nanite build | Yes | The viewer's `SCMeshBuilder` builds and installs static meshes in Win64 game targets. Forest plants use triangle Nanite at authored LOD 2. Each connected cut leaf has one hinge and moves with the bend at that hinge. | 3.27 s on the game thread to build 85 cold mesh assets in the first witness |
+| Static Nanite build | Yes | The viewer's `SCMeshBuilder` builds and installs static meshes in Win64 game targets. Forest plants use triangle Nanite at authored LOD 2. Each connected cut leaf has one hinge and moves with the bend at that hinge. | 26.82 s total worker build time for 85 cold meshes |
 | Skinned Nanite build | Encoder only | `NaniteBuilder` takes bone indices and weights. The valley path needs `USkeletalMesh::Build`, the imported LOD model and the skeletal builder to produce the instancing bone map, fallback and render buffers. A packaged viewer has no equivalent of that pipeline. | No runtime asset build |
 | Assembly parts | Encoder only | `BuildAssemblyPart` accepts prepared geometry and `Build` accepts assembly nodes. The skeletal assembly path needs per-part geometry, material remaps and a common bone map and reference pose. The runtime static wrapper uses individual meshes. | No assembly build |
 | Wind tracks | Playback and blend | The transform provider can allocate and blend tracks at runtime from cooked clips. The valley writes animation data with the editor's animation controller and compresses the clips during prep. | No runtime clip bake |
 | Instanced skinned components | Yes with ready assets | `UInstancedSkinnedMeshComponent` needs an installed skinned render asset and provider data. The forest uses instanced static components with the shared wind collection. | 65 static scatter groups in the forest witness |
-| Ground texture arrays | Yes | The importer reads the selected DDS mips, packs smoothness and height, and uploads three transient mipmapped arrays. `M_SC_Ground` reads them with the tile layer atlas. The viewer uses BGRA8 arrays up to 1024². | 0.37 s to prepare three 1024² arrays of four layers |
-| Scatter | Yes | `uc-valley` emits transforms and per-instance data for the core and ring. The importer groups them by kit mesh, material and cover. | 1.84 s to scatter and 6.03 s to forecast cover, for 105,963 instances |
+| Ground texture arrays | Yes | The importer reads the selected DDS mips, packs smoothness and height, and uploads three transient mipmapped arrays. `M_SC_Ground` reads them with the tile layer atlas. The viewer uses BGRA8 arrays up to 1024². | 0.39 s to prepare three 1024² arrays of four layers on the cold visit |
+| Scatter | Yes | `uc-valley` emits transforms and per-instance data for the core and ring. The importer groups them by kit mesh, material and cover. | 21 ms to read and group 105,963 instances on the cold visit |
 
-The first native forest export took 16.37 s on the shared machine. The kit uses authored LOD 2, filters non-cover quad impostors,
-and drops one texture mip. Full-resolution grass coverage masks add 1 MiB to the 96.6 MiB first export.
+The kit uses authored LOD 2, filters non-cover quad impostors, and drops one texture mip. Full-resolution grass coverage masks
+add 1 MiB, for a 97.6 MiB export.
 The viewer instances the kit's contact shapes for rocks and trunks. Cover and plants shorter than the archive's standing capsule
 are passable. Leaving a biome destroys its terrain and scatter and schedules a full purge of their transient assets.
 The Win64 game target builds the forest's plant and rock render meshes on workers and installs their Nanite data before showing
 the patch. Reopening the forest restores the meshes from the processed cache.
-Full-detail plant variants took over 12 s each to build in the editor host. The changed sources compiled individually for the
-Win64 viewer game target. The rendering witness ran in the editor host with `-game`.
-
-On the shared RTX 4090, the cold witness opened in 21.33 s with an empty processed cache and a warm editor DDC. With
-terrain description and collision preparation moved to workers, the 262.6 MiB processed cache opened in 1.04 s from a
-running viewer and 1.54 s on a fresh viewer launch. At eye height, 1920×1080 and 5 m/s wind, GPU time over 300 frames was
-8.55 ms median and 16.72 ms p95, with 3,649 MiB peak process video memory. WP-W6 specifies a 16.7 ms p95 load-test target
-on the RTX 4090.
+The cooked Win64 Development viewer on the shared RTX 4090 opened the forest in 47.11 s with an empty processed cache.
+The 245.68 MiB cache opened in 1.44 s on a second visit and 1.27 s on a fresh launch, measured from the start of patch
+preparation. From process launch to the ready forest took 54.04 s cold and 8.09 s with the cache. From the second visit's
+RPC request to the ready poll took 2.09 s. Both cached visits restored 85 meshes and built zero.
+At eye height, 1920×1080 and 5 m/s wind, GPU time over 300 frames was 11.69 ms median and 13.75 ms p95, with 3,564 MiB
+peak process video memory. WP-W6 specifies a 16.7 ms p95 load-test target on the RTX 4090.
 
 ## 7. The work
 
