@@ -542,7 +542,7 @@ private:
             Contact->SetStaticMesh(Mesh);
             Contact->SetVisibility(false);
             Contact->SetCollisionProfileName(TEXT("BlockAll"));
-            Contact->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+            Contact->SetCollisionEnabled(ECollisionEnabled::NoCollision);
             Contact->AddInstances(Group.Blockers, false);
             Contact->RegisterComponent();
         }

@@ -40,6 +40,11 @@ void FSCOutdoors::TickBiome()
         for (auto* Plane : Planes) Plane->SetVisibility(false);
         Ground->SetActorEnableCollision(false);
         Actor->SetActorEnableCollision(true);
+        // Create the instanced collision bodies after the staged actor enables collision.
+        TInlineComponentArray<UStaticMeshComponent*> Components(Actor);
+        for (auto* Component : Components)
+            if (Component->ComponentHasTag(TEXT("SCBiomeContact")))
+                Component->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
         Actor->SetActorHiddenInGame(false);
     }
 }
