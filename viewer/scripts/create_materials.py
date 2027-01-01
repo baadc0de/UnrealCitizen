@@ -1035,6 +1035,10 @@ def glass_optics(g, uv):
 
 CANOPY_RAIN = """
 OutWater = 0;
+#if FRONT_LAYER_TRANSLUCENCY_PASS
+// The reflection trace uses the pane normal. The main glass pass resolves the drops.
+return 0;
+#endif
 [branch] if (Amount <= 0.001 || Active <= 0.5 || Axis < 0.5) return 0;
 
 float3 Rel = WSSubtractDemote(GetWorldPosition(Parameters), WSPromote(OriginHi)) - OriginLo;
