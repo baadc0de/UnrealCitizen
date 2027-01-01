@@ -1120,7 +1120,15 @@ float2 uvBeads = (float2(dot(p, cellY), -dot(p, cellX)) + 1.35 * sin(p.yx * floa
 float mip = log2(max(1, pixel * (512.0 / 48.0)));
 float4 bead = Beads.SampleLevel(BeadsSampler, uvBeads, mip);
 float3 beadData = bead.rga / max(bead.b, 0.008);
-float lower = saturate(0.54 + dot(Rel - PaneCentre, Up) / max(2 * dot(PaneExtent, abs(Up)), 1.0));
+FPrimitiveSceneData Primitive = GetPrimitiveData(Parameters);
+float3 paneMin = Primitive.LocalObjectBoundsMin, paneMax = Primitive.LocalObjectBoundsMax;
+float3 paneCenter = 0.5 * (paneMin + paneMax);
+float3 paneSize = paneMax - paneMin;
+#if HAS_INSTANCE_WORLD_TO_LOCAL_PS
+paneCenter = Primitive.InstanceLocalBoundsCenter;
+paneSize = 2 * Primitive.InstanceLocalBoundsExtent;
+#endif
+float lower = saturate(0.54 + dot(Local - paneCenter, localUp) / max(dot(paneSize, abs(localUp)), 1.0));
 float rank = saturate(beadData.z);
 float coverage = 0.91 * smoothstep(0.02, 0.96, Amount) * lerp(0.67, 1, lower);
 float beadMask = bead.b * smoothstep(rank - 0.038, rank + 0.038, coverage) * lerp(1, 0.18, fast);
@@ -3449,6 +3457,7 @@ float3 start = float3(dot(eye, East), dot(eye, North), dot(eye, Up));
 float3 ray = float3(dot(dir, East), dot(dir, North), dot(dir, Up));
 float2 offset = WindKm.xy + WindKm.z * Clock * float2(0.014, 0.005);
 float eyeHeight = start.z + Altitude.x + Altitude.y + dot(start.xy, start.xy) * Altitude.z;
+[branch] if (eyeHeight > LayerBase + LayerHeight + 0.32) return SceneColor.rgb;
 float ceiling = LayerBase;
 float underDeck = 1;
 [branch] if (eyeHeight > LayerBase - 0.18)

@@ -80,6 +80,12 @@ bool FSCWeatherMovingCabinTest::RunTest(const FString&)
     Ship->Doors[0].Fragment = TEXT("bulkhead");
     Ship->ShipDoors.AddDefaulted_GetRef().Aperture = FBox(FVector(0, -60, -70), FVector(15, 60, 70));
     Ship->RecordDoorState(0, false);
+    Ship->Doors.AddDefaulted_GetRef().Fragment = TEXT("ramp");
+    Ship->ShipDoors.AddDefaulted_GetRef().Aperture = FBox(FVector(-806, -130, -120), FVector(-794, 130, 120));
+    Ship->RecordDoorState(1, true);
+    Ship->Doors.AddDefaulted_GetRef().Fragment = TEXT("canopy");
+    Ship->ShipDoors.AddDefaulted_GetRef().Aperture = FBox(FVector(200, -75, 197), FVector(325, 75, 203));
+    Ship->RecordDoorState(2, false);
     auto* Trim = NewObject<UBoxComponent>(Ship);
     Trim->SetupAttachment(Ship->GetRootComponent());
     Trim->InitBoxExtent(FVector(6500, 3000, 1100));
@@ -152,7 +158,9 @@ bool FSCWeatherMovingCabinTest::RunTest(const FString&)
     CheckView(1.0 + 1.0 / 60.0, FVector(-100, 0, 0), 2);
     Ship->RecordDoorState(0, false);
     CheckView(1.1, FVector(270, 0, 100), 1);
-    CheckView(1.2, FVector(270, 0, 250), 0);
+    Ship->RecordDoorState(2, true);
+    CheckView(1.2, FVector(270, 0, 100), 1);
+    CheckView(1.3, FVector(270, 0, 250), 0);
 
     return true;
 }

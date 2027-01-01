@@ -134,6 +134,15 @@ bool FSCSkyRainShaftsTest::RunTest(const FString&)
     auto* Material = Cast<UMaterialInstanceDynamic>(Blendables[0].Object.Get());
     if (!TestNotNull(TEXT("live shaft material"), Material)) return false;
     TestTrue(TEXT("storm enables shaft rendering"), Entry->bEnabled);
+#if WITH_EDITOR
+    const auto& Expressions = Material->GetMaterial()->GetPartial<FMaterialBuildData>().GetExpressionCollection().Expressions;
+    TestTrue(TEXT("the active blendable clips rain to visible air below the deck"),
+        Expressions.ContainsByPredicate([](const UMaterialExpression* Expr) {
+            const auto* Custom = Cast<UMaterialExpressionCustom>(Expr);
+            return Custom && Custom->Code.Contains(TEXT("underDeck")) &&
+                Custom->Code.Contains(TEXT("rainEnd - rainStart")) && Custom->Code.Contains(TEXT("farFade"));
+        }));
+#endif
     TestEqual(TEXT("rain intensity drives the blendable"), Material->K2_GetScalarParameterValue(TEXT("Rain")), 0.7f);
     TestEqual(TEXT("ray heights use the live origin altitude"), Material->K2_GetVectorParameterValue(TEXT("CloudAltitude")).R, 2.4f);
     TestEqual(TEXT("the post process uses the storm coverage map"),
