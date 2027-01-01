@@ -98,6 +98,13 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
   | 10 m | +0.21 ms | +0.14 ms |
   | 50 m | +0.20 ms | +0.44 ms |
   | 300 m | +0.26 ms | +0.50 ms |
+- **Shore at 10 m/s.** Isolated RTX 4090, 1080p. Frame and base pass are median increases over the same view at calm wind.
+  Compute is the `SCSea` graph in `ProfileGPU`.
+
+  | Height | Frame | Base pass | Sea compute |
+  |---|---:|---:|---:|
+  | 2 m | +0.43 ms | +0.27 ms | 0.074 ms |
+  | 25 m | +0.57 ms | +0.28 ms | 0.068 ms |
 - **Idle guards.** Sea compute runs only with a sea tile in the view. Sea sections cast no virtual shadow-map shadows.
 - **Quality drop order.** Reduce the foam map update rate first. Fine slopes fade into roughness and crest foam fades beyond the
   readable range. Mesh tiers and depth limit the displaced surface.
