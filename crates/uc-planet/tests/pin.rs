@@ -11,10 +11,10 @@ use uc_planet::{Node, PatchFrame, Planet, PostAddr, owner, step, witness};
 
 const LIBRARY_DIGEST: &str = "6ada5d605016ce6ecf7c1d010ab5b8de35062ea337b70523273a4877f9ffbb06";
 const MAP_DIGEST: &str = "5431587682bc6dbd5aacfc03d0a2c2903ad813bfbf76b1d686c9aea9dbe02317";
-const BIG_PROBE: &str = "75aa47f7c9f9178fcfb8e7465c342a54007aa12d8f8943f6ed80354c2b857e79";
+const BIG_PROBE: &str = "00c4da0007f0321254650b913c1045b39635ee0c79a36f0045789780cf477e41";
 const CORPUS: &str = concat!(
     "planet lattice=219d32b8583fab932257cdd24cfb86d3e8e00ab1b94a3c9ca8572f668631e37b ",
-    "probe=6d2409cf508861a346ce05bfe66cb07ee26b83ed57f1d105e9d947e77462c7e3",
+    "probe=0ce082a85706d0ab79d81d979c2af70bf61fd06c6d1ece575a525f93e47fb644",
 );
 
 #[test]

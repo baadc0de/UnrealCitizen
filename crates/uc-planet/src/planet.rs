@@ -147,7 +147,7 @@ impl Planet {
             seed,
             body,
             k,
-            ice: ice::Ice::new(seed),
+            ice: ice::Ice::new(seed, body.radius_m, k),
             ground: Ground::build_with_progress(seed, body, k, pieces, threads, progress)?,
         })
     }
@@ -165,7 +165,7 @@ impl Planet {
             seed,
             body,
             k,
-            ice: ice::Ice::new(seed),
+            ice: ice::Ice::new(seed, body.radius_m, k),
             ground: Ground::from_cached(seed, body, k, pieces, cached, threads, progress)?,
         })
     }
@@ -250,7 +250,7 @@ impl Planet {
         let (height, lake, marsh) = self.ground.water_post(place, REFERENCE_DETAIL);
         let [lake, marsh] =
             [lake, marsh].map(|level| level.map(|h| self.scale_height(i64::from(h))));
-        let height = self.frozen_surface::<false>(place, height).0;
+        let height = self.frozen_surface::<false>(place, height, 0).0;
         (height, self.standing_water(height, lake, marsh))
     }
 
@@ -285,13 +285,25 @@ impl Planet {
     fn post_at<const SNOW: bool>(&self, place: [i64; 3], detail: u8) -> (i32, Surface) {
         // Piece and map levels are relative to the texel grid.
         let h = self.ground.post(place, detail + REFERENCE_DETAIL - self.k);
-        self.frozen_surface::<SNOW>(place, h)
+        self.frozen_surface::<SNOW>(place, h, self.k - detail)
     }
 
-    fn frozen_surface<const SNOW: bool>(&self, place: [i64; 3], h: i64) -> (i32, Surface) {
+    fn frozen_surface<const SNOW: bool>(
+        &self,
+        place: [i64; 3],
+        h: i64,
+        coarser_by: u8,
+    ) -> (i32, Surface) {
         let height = self.scale_height(h);
         self.ice
-            .surface::<SNOW, false>(place, self.body.radius_m, height, self.body.sea_mm, height)
+            .surface::<SNOW, false>(
+                place,
+                self.body.radius_m,
+                height,
+                self.body.sea_mm,
+                height,
+                coarser_by,
+            )
             .0
     }
 
@@ -542,7 +554,7 @@ mod pin {
         let posts = hash.finalize();
         assert_eq!(
             posts.to_hex().as_str(),
-            "c41d0ee2a1497a28a588597ba3225ee7242a16022319f93079b87306cce3f082"
+            "c50629e166c5d7e75dc460f33ebf844a3ba1827420477fe5f5aff4990dff828b"
         );
     }
 }

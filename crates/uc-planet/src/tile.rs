@@ -280,6 +280,7 @@ impl Planet {
             fields.heights_mm[2],
             self.body.sea_mm,
             self.scale_height(h),
+            REFERENCE_DETAIL.saturating_sub(detail),
         );
         fields.heights_mm[2] = visible;
         fields.surface = surface;
@@ -299,7 +300,14 @@ impl Planet {
             self.scale_height(self.ground.post(place, 16))
         };
         self.ice
-            .surface::<false, true>(place, self.body.radius_m, reference, self.body.sea_mm, h)
+            .surface::<false, true>(
+                place,
+                self.body.radius_m,
+                reference,
+                self.body.sea_mm,
+                h,
+                REFERENCE_DETAIL - detail,
+            )
             .1
     }
 
@@ -362,7 +370,7 @@ impl Planet {
                     let p = lattice::place(d, self.body.radius_m);
                     let raw = self.ground.post(p, 16);
                     let h = if ice {
-                        let (h, tag) = self.frozen_surface::<false>(p, raw);
+                        let (h, tag) = self.frozen_surface::<false>(p, raw, 0);
                         if tag == crate::Surface::Ice {
                             h
                         } else {
