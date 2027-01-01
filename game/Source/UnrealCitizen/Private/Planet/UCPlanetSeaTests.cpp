@@ -3,6 +3,7 @@
 #include "Planet/SCPlanetLattice.h"
 #include "Planet/SCPlanetSelection.h"
 #include "Planet/UCSky.h"
+#include "SCSeaShore.h"
 #include "Materials/Material.h"
 #if WITH_EDITOR
 #include "Materials/MaterialEditorOnlyData.h"
@@ -14,6 +15,28 @@
 #include "RHIResources.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetSeaShoreTest, "UnrealCitizen.Planet.SeaShore",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FUCPlanetSeaShoreTest::RunTest(const FString&)
+{
+    using namespace SCSeaShore;
+    TestEqual(TEXT("deep swell amplitude is unchanged"), WaveAmplitude(20.f, 16.f), 1.f);
+    TestTrue(TEXT("waves are lower in a metre of water"), WaveAmplitude(1.f, 16.f) < 0.4f);
+    TestEqual(TEXT("the swell vanishes at the waterline"), WaveAmplitude(0.f, 16.f), 0.f);
+    TestTrue(TEXT("waves accumulate phase as depth falls"), PhaseShift(0.6f, 0.04f) > PhaseShift(5.f, 0.04f));
+    const FLimits Calm = Limits(0.f, 0.f, 0.03f, 0.4f, 0.9f, 12.f);
+    const FLimits Breeze = Limits(10.f, 1.8f, 0.03f, 0.4f, 0.9f, 12.f);
+    TestTrue(TEXT("calm run-up is centimetres high"), Calm.RunupM >= 0.02f && Calm.RunupM <= 0.08f);
+    TestTrue(TEXT("breeze surf covers 30 to 60 m on a gentle slope"), Breeze.SurfM >= 30.f && Breeze.SurfM <= 60.f);
+    TestTrue(TEXT("wet sand extends past the current sheet"), Breeze.WetM > Breeze.RunupM);
+    TestTrue(TEXT("wet sand dries below the highest previous run-up"),
+        Breeze.WetM < Limits(10.f, 1.8f, 0.03f, 0.9f, 0.9f, 0.f).RunupM);
+    const FLimits Rock = Limits(10.f, 1.8f, 0.35f, 0.4f, 0.9f, 12.f);
+    TestEqual(TEXT("rocks have no run-up"), Rock.RunupM, 0.f);
+    TestEqual(TEXT("rocks have no wet beach"), Rock.WetM, 0.f);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetSeaTest, "UnrealCitizen.Planet.SeaDepth",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FUCPlanetSeaTest::RunTest(const FString&)
@@ -45,6 +68,7 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
         {
             UcPlanetPost& Post = Posts[Y * UC_PLANET_TILE_SIDE + X];
             Post.height_mm = X % 2 ? 750 : 1250;
+            Post.record[X % 2 ? 3 : 2] = 255;
             const FVector Dir = SCPlanetLattice::PostDirection(Tile.face, Tile.level + 6, Tile.i * Quads + X - 1, Tile.j * Quads + Y - 1);
             const FVector Local = PostFrame.InverseTransformPositionNoScale(Dir * (RadiusM * 1000.0 + Post.height_mm));
             for (int32 I = 0; I < 3; ++I) Post.position_mm[I] = float(Local[I]);
@@ -58,13 +82,12 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     if (!TestEqual(TEXT("ground, sea surface and sea skirt slots"), Mesh.MaterialNames.Num(), 3)) return false;
 
     const FStaticMeshConstAttributes Attributes(Mesh.Description);
-    const auto Colours = Attributes.GetVertexInstanceColors();
+    const auto UVs = Attributes.GetVertexInstanceUVs();
     const auto Positions = Attributes.GetVertexPositions();
     const auto Triangle = Mesh.Description.GetPolygonGroupTriangles(FPolygonGroupID(1))[0];
     const auto Corners = Mesh.Description.GetTriangleVertexInstances(Triangle);
     auto DepthM = [&](FVertexInstanceID Corner) {
-        const FColor Colour = FLinearColor(Colours[Corner]).ToFColorSRGB();
-        return (int32(Colour.R) * 256 + int32(Colour.G) - 32768) / 32.0;
+        return double(UVs.Get(Corner, 3).X);
     };
     TestEqual(TEXT("depth at the wet post"), DepthM(Corners[0]), 0.25);
     TestEqual(TEXT("the dry post keeps its signed depth"), DepthM(Corners[2]), -0.25);
@@ -91,7 +114,7 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
 
 #if WITH_EDITOR || SC_WITH_MESH_BUILDER
     // Verify the Nanite build path keeps the same 3 slots, sea shadow exclusion,
-    // and signed-depth vertex colours for wet sand/foam.
+    // and the tile's bottom colours.
     FSCMeshes::PrepareNaniteBuilder();
     FSCDerivedMesh NaniteShore;
     FUCPlanetTilePlacement NanitePlacement;
@@ -119,14 +142,9 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
 #endif
     TestEqual(TEXT("Nanite shore preserves vertex colours for every corner"),
               NaniteCheck.InputColors.Num(), NaniteCheck.InputPositions.Num());
-    bool bFoundWetColor = false, bFoundDryColor = false;
-    for (const FColor& C : NaniteCheck.InputColors)
-    {
-        const double D = (int32(C.R) * 256 + int32(C.G) - 32768) / 32.0;
-        if (FMath::IsNearlyEqual(D, 0.25, 1e-4) && C.B == 0 && C.A == 255) bFoundWetColor = true;
-        if (FMath::IsNearlyEqual(D, -0.25, 1e-4) && C.B == 0 && C.A == 255) bFoundDryColor = true;
-    }
-    TestTrue(TEXT("Nanite shore carries exact wet and dry signed-depth vertex colours"), bFoundWetColor && bFoundDryColor);
+    TestTrue(TEXT("Nanite shore carries both sand and rock weights"),
+        NaniteCheck.InputColors.Contains(FColor(0, 0, 0, 255)) &&
+        NaniteCheck.InputColors.Contains(FColor(0, 0, 255, 0)));
 #endif
 
     Tile.height_range_mm[0] = Tile.height_range_mm[1] = -1000;

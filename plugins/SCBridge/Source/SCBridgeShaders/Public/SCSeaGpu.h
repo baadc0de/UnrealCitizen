@@ -5,11 +5,22 @@
 class UTextureRenderTarget2DArray;
 namespace SCSeaSpectrum { struct FSeaState; }
 
+struct FSCSeaShorePatch
+{
+    static constexpr int32 Side = 65;
+    static constexpr float StepM = 4.f;
+    FVector CentreM = FVector::ZeroVector;
+    FVector AxisX = FVector::ForwardVector;
+    FVector AxisY = FVector::RightVector;
+    TArray<float> DepthM;
+};
+
 struct FSCSeaFoamView
 {
     FVector CameraM = FVector::ZeroVector;
     FVector Wind = FVector::ForwardVector;
     double SeaRadiusM = 0.0;
+    TSharedPtr<const FSCSeaShorePatch> Shore;
 };
 
 struct FSCSeaFoamFrame

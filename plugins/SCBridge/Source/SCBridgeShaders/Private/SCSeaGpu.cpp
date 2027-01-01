@@ -87,6 +87,9 @@ class FSCSeaFoamStepCS : public FGlobalShader
     DECLARE_GLOBAL_SHADER(FSCSeaFoamStepCS);
     SHADER_USE_PARAMETER_STRUCT(FSCSeaFoamStepCS, FGlobalShader);
 
+    class FShore : SHADER_PERMUTATION_BOOL("SC_SHORE_MAP");
+    using FPermutationDomain = TShaderPermutationDomain<FShore>;
+
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
         SHADER_PARAMETER(FIntVector, AnchorCell)
         SHADER_PARAMETER(FVector3f, AnchorOffset)
@@ -104,9 +107,18 @@ class FSCSeaFoamStepCS : public FGlobalShader
         SHADER_PARAMETER(FIntPoint, PreviousOrigin)
         SHADER_PARAMETER(uint32, Level)
         SHADER_PARAMETER(uint32, Reset)
+        SHADER_PARAMETER(FVector3f, ShoreOffsetM)
+        SHADER_PARAMETER(FVector3f, ShoreAxisX)
+        SHADER_PARAMETER(FVector3f, ShoreAxisY)
+        SHADER_PARAMETER(FVector2f, ShoreDecay)
+        SHADER_PARAMETER(float, ShoreStepM)
+        SHADER_PARAMETER(float, ShoreSeconds)
+        SHADER_PARAMETER(float, ShoreHeightM)
+        SHADER_PARAMETER(uint32, ShoreSide)
         SHADER_PARAMETER_SAMPLER(SamplerState, FieldSampler)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<float4>, Breaking)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<float4>, Displacement)
+        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float>, ShoreDepth)
         SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, FoamMap)
     END_SHADER_PARAMETER_STRUCT()
 
@@ -253,7 +265,7 @@ uint32 WaveLoopTick(int64 Tick)
 
 void AddFoamStep(FRDGBuilder& Graph, uint64 Seed, const FSCSeaFoamView& View, const FSCSeaFoamFrame& Frame,
                  const FSeaState& State, const FFoamStep& Step, FRDGTextureRef Breaking,
-                 FRDGTextureRef Displacement, FRDGTextureRef Map)
+                 FRDGTextureRef Displacement, FRDGTextureRef Map, FRDGBufferSRVRef Shore)
 {
     auto* Pass = Graph.AllocParameters<FSCSeaFoamStepCS::FParameters>();
     Pass->AnchorCell = Frame.AnchorCell;
@@ -278,8 +290,23 @@ void AddFoamStep(FRDGBuilder& Graph, uint64 Seed, const FSCSeaFoamView& View, co
     Pass->Breaking = Breaking;
     Pass->Displacement = Displacement;
     Pass->FoamMap = Graph.CreateUAV(Map);
+    if (Shore)
+    {
+        const FVector Anchor = (FVector(Frame.AnchorCell) + FVector(Frame.AnchorOffset)) * MeshCellM;
+        Pass->ShoreOffsetM = FVector3f(Anchor - View.Shore->CentreM);
+        Pass->ShoreAxisX = FVector3f(View.Shore->AxisX);
+        Pass->ShoreAxisY = FVector3f(View.Shore->AxisY);
+        Pass->ShoreDecay = FVector2f(FMath::Exp(-Seconds / 0.62f), FMath::Exp(-Seconds / 2.8f));
+        Pass->ShoreStepM = FSCSeaShorePatch::StepM;
+        Pass->ShoreSide = FSCSeaShorePatch::Side;
+        Pass->ShoreSeconds = float(WaveLoopTick(Step.Tick)) / 60.f;
+        Pass->ShoreHeightM = State.SignificantHeightM;
+    }
+    Pass->ShoreDepth = Shore;
+    FSCSeaFoamStepCS::FPermutationDomain Permutation;
+    Permutation.Set<FSCSeaFoamStepCS::FShore>(Shore != nullptr);
     FComputeShaderUtils::AddPass(Graph, RDG_EVENT_NAME("SCSea Foam"),
-        TShaderMapRef<FSCSeaFoamStepCS>(GetGlobalShaderMap(GMaxRHIShaderPlatform)), Pass,
+        TShaderMapRef<FSCSeaFoamStepCS>(GetGlobalShaderMap(GMaxRHIShaderPlatform), Permutation), Pass,
         FIntVector(FoamSide / 8, FoamSide / 8, 1));
 }
 }
@@ -441,6 +468,9 @@ FSCSeaFrame FSCSeaGpu::Update(UObject& Owner, uint64 Seed, uint64 Tick, const FS
             if (FoamTarget)
             {
                 FRDGTextureRef Map = RegisterExternalTexture(Graph, FoamTarget->GetRenderTargetTexture(), TEXT("SCSea.Foam"));
+                FRDGBufferSRVRef Shore = nullptr;
+                if (View.Shore && View.Shore->DepthM.Num() == FMath::Square(FSCSeaShorePatch::Side))
+                    Shore = Graph.CreateSRV(CreateStructuredBuffer(Graph, TEXT("SCSea.ShoreDepth"), View.Shore->DepthM));
                 FRDGTextureRef PastDisplacement = nullptr;
                 FRDGTextureRef PastBreaking = nullptr;
                 int64 LastPast = TNumericLimits<int64>::Min();
@@ -457,11 +487,11 @@ FSCSeaFrame FSCSeaGpu::Update(UObject& Owner, uint64 Seed, uint64 Tick, const FS
                         AddSeaStep(Graph, Seed, WaveLoopTick(Step.Tick), State, false, PastDisplacement, Surface, PastBreaking);
                         LastPast = Step.Tick;
                     }
-                    AddFoamStep(Graph, Seed, View, FoamFrame, State, Step, PastBreaking, PastDisplacement, Map);
+                    AddFoamStep(Graph, Seed, View, FoamFrame, State, Step, PastBreaking, PastDisplacement, Map, Shore);
                 }
                 if (bNewWaves) AddSeaStep(Graph, Seed, LoopTick, State, true, Displacement, Surface, Breaking);
                 for (const FFoamStep& Step : Steps)
-                    if (Step.Tick == int64(Tick)) AddFoamStep(Graph, Seed, View, FoamFrame, State, Step, Breaking, Displacement, Map);
+                    if (Step.Tick == int64(Tick)) AddFoamStep(Graph, Seed, View, FoamFrame, State, Step, Breaking, Displacement, Map, Shore);
                 Graph.SetTextureAccessFinal(Map, ERHIAccess::SRVMask);
             }
             else AddSeaStep(Graph, Seed, LoopTick, State, true, Displacement, Surface, Breaking);

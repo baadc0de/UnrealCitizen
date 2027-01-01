@@ -25,7 +25,8 @@ void ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSeaFrame& Frame,
 FVector EvaluateWave(const FVector& BodyPositionM, float DepthM, float CameraDistanceM, int32 WpoTier,
                      uint64 Seed, uint64 Tick, const FVector& Wind, float WindSpeedMps,
                      const float (&FadeStartM)[WpoBandCount] = DefaultFadeStartM,
-                     const float (&FadeEndM)[WpoBandCount] = DefaultFadeEndM);
+                     const float (&FadeEndM)[WpoBandCount] = DefaultFadeEndM, const FVector& ShoreGradient = FVector::ZeroVector);
+void DescribeShore(TConstArrayView<UcPlanetPost> Posts, int32 SeaMm, TArray<FVector2f>& Shore);
 void Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost> Posts, double RadiusM, int32 SeaMm,
-            const FTransform& Placement, FSCDerivedMesh& Mesh);
+            const FTransform& Placement, FSCDerivedMesh& Mesh, TConstArrayView<FVector2f> Shore = {});
 }

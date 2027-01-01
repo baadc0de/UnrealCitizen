@@ -61,11 +61,15 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
     OutPlacement.Quads = Quads;
 
     const bool bSea = SeaMm.IsSet() && UcTile.height_range_mm[0] < *SeaMm && BodyRadiusM + *SeaMm * 0.001 > 1.0;
+    TArray<FVector2f> Shore;
+    if (SeaMm.IsSet() && int64(UcTile.height_range_mm[0]) < int64(*SeaMm) + 1450 &&
+        int64(UcTile.height_range_mm[1]) > int64(*SeaMm) - 16000)
+        UCPlanetSea::DescribeShore(Posts, *SeaMm, Shore);
     if (bSea && int64(UcTile.height_range_mm[1]) < int64(*SeaMm) - 1000)
     {
         OutPlacement.MinHeightM = OutPlacement.MaxHeightM = double(*SeaMm) * 0.001;
         OutMesh = FSCDerivedMesh();
-        UCPlanetSea::Append(UcTile, Posts, BodyRadiusM, *SeaMm, OutPlacement.RelativeTransform, OutMesh);
+        UCPlanetSea::Append(UcTile, Posts, BodyRadiusM, *SeaMm, OutPlacement.RelativeTransform, OutMesh, Shore);
         OutMesh.bEnableNanite = bEnableNanite;
         return true;
     }
@@ -101,6 +105,7 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
         }
     }
 
+    Tile.Shore = MoveTemp(Shore);
     if (!SCTerrainTile::Describe(Tile, OutMesh, OutError)) return false;
     if (OutPackedLayers)
     {
@@ -109,7 +114,7 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
     if (bSea)
     {
         OutPlacement.MaxHeightM = FMath::Max(OutPlacement.MaxHeightM, double(*SeaMm) * 0.001);
-        UCPlanetSea::Append(UcTile, Posts, BodyRadiusM, *SeaMm, OutPlacement.RelativeTransform, OutMesh);
+        UCPlanetSea::Append(UcTile, Posts, BodyRadiusM, *SeaMm, OutPlacement.RelativeTransform, OutMesh, Tile.Shore);
     }
     OutMesh.bEnableNanite = bEnableNanite;
     return true;

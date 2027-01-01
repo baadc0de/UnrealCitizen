@@ -3,6 +3,7 @@
 // Nothing runs when no planet is loaded; Unload/EndPlay joins workers, closes the handle, frees all tiles and restores the world.
 #pragma once
 #include "CoreMinimal.h"
+#include "Async/Future.h"
 #include "Dom/JsonObject.h"
 #include "GameFramework/Actor.h"
 #include "Planet/SCPlanetFactory.h"
@@ -19,6 +20,7 @@ class APostProcessVolume;
 class FUCPlanetOverflowLog;
 class FUCPlanetTileBuilder;
 class FSCSeaGpu;
+struct FSCSeaShorePatch;
 class FUCPlanetSeaView;
 class FSceneViewFamily;
 class UMaterialInterface;
@@ -184,6 +186,7 @@ private:
     void UpdateSunRotation(uint64 Tick);
     void UpdateSea(uint64 Tick);
     void UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Family = nullptr);
+    TSharedPtr<const FSCSeaShorePatch> UpdateShorePatch(const FVector& EyeM, double SeaRadiusM);
     FVector LocalHorizontalFromAzimuth(double AzimuthDeg) const;
     void RefreshAir();
     void ResolveGroundMaterial(FString& Detail);
@@ -257,9 +260,12 @@ private:
     float RainIntensity = 0.f;
     bool bBodyRainActive = false;
     TSharedPtr<FSCSeaGpu> SeaGpu;
+    TSharedPtr<const FSCSeaShorePatch> ShorePatch;
+    TFuture<TSharedPtr<const FSCSeaShorePatch>> PendingShorePatch;
     TSharedPtr<FUCPlanetSeaView, ESPMode::ThreadSafe> SeaView;
     uint64 LastSeaRenderFrame = 0;
     FVector RenderedSeaWind = FVector::ForwardVector;
+    FLinearColor RenderedShoreState = FLinearColor::Black;
     float SeaFadeStartM[3] = {220.f, 120.f, 60.f};
     float SeaFadeEndM[3] = {380.f, 210.f, 110.f};
     bool bSceneInstalled = false;
