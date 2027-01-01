@@ -155,6 +155,8 @@ public:
     void BeginActionBlend() { ActionBlendPose = Pose; }
     /** World-joint motion in leader component space, with the action's first sample as the origin. */
     FTransform ActionRootDelta(const FSCPlayerClip& Clip, float Seconds) const;
+    /** Difference in height between the kit's two foot joints, with the action root pinned. */
+    TOptional<double> ActionFootLead(const FSCPlayerClip& Clip, float Seconds) const;
     /** Where the head looks in an action's pose, in leader component space (the camera joint, against its rest). */
     FVector ActionLook(const FSCPlayerClip& Clip, float Seconds, float RootRotationReference = -1.f) const;
     const TArray<FTransform>& GetPose() const { return Pose; }
@@ -176,6 +178,8 @@ public:
     void LocomotionSpeeds(const FString& WeaponChildId, bool bFirstPerson, float& Slow, float& Fast) const;
     /** Character facing in component space (the root-motion joint's native +Y). */
     FVector Forward() const { return ForwardCS; }
+    /** Blended travel direction of the locomotion examples, in pose component space. */
+    FVector FootTravelDirection() const { return FootTravel.GetSafeNormal2D(); }
     int32 Bone(const FString& Name) const;
     const TArray<int32>& PitchChain() const { return SpineChain; }
     FString Describe() const { return Debug; }
@@ -224,6 +228,7 @@ private:
     TMap<FString, int32> BoneIndex;
     int32 RootMotion = INDEX_NONE;
     FVector ForwardCS = FVector::ForwardVector;
+    FVector FootTravel = FVector::ZeroVector;
     TArray<FSource> Sources;
     TArray<FOneShot> OneShots; // the last one runs or fades out, the ones before it are being covered by it
     FTransform Grip = FTransform::Identity; // the last weapon's, kept while its poses fade

@@ -17,6 +17,18 @@ def smoothstep(start, end, value):
 
 
 class MidGroundTests(unittest.TestCase):
+    def test_only_dry_sand_gets_wind_ripples(self):
+        graph = (Path(__file__).resolve().parents[1] / "create_materials.py").read_text(encoding="utf-8")
+        ground = graph.split("def ground_master():", 1)[1].split("def sea_foam_texture", 1)[0]
+        self.assertEqual(ground.count("SCShoreWetBeach("), 1)
+        self.assertTrue('out_role_w, part(g, shore_film, "r")' in ground)
+        self.assertIn("Wet=shore_film", ground)
+        self.assertIn("if (ShoreOn <= 0.0", ground)
+        weight = re.search(r"float windWeight = Weights\.w \* windFade \* \(1\.0 - ShoreWet\);", MID_GROUND)
+        self.assertIsNotNone(weight)
+        self.assertIn("lerp(yGradient, xGradient, xMix) * windWeight", MID_GROUND)
+        self.assertIn("lerp(yWind, xWind, xMix) * windWeight", MID_GROUND)
+
     def test_dune_phase_uses_ground_distance_on_both_x_faces(self):
         blend = re.search(r"float xMix = smoothstep\(([\d.]+), ([\d.]+), 1\.0 - surface\.x \* surface\.x\)", MID_GROUND)
         self.assertIsNotNone(blend)

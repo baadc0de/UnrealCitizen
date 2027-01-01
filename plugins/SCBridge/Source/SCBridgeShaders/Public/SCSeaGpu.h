@@ -14,6 +14,7 @@ struct FSCSeaShorePatch
     FVector AxisY = FVector::RightVector;
     // Signed depth in metres and the exposure to open water.
     TArray<FVector2f> DepthExposure;
+    bool bHasNearShallows = false;
     SCBRIDGESHADERS_API bool SampleDepth(TFunctionRef<bool(float, float, float&)> Depth);
     SCBRIDGESHADERS_API void BuildExposure();
     float RefreshDistanceM() const { return DepthExposure.IsEmpty() ? StepM : 48.f; }
@@ -27,6 +28,10 @@ struct FSCSeaFoamView
     double SeaRadiusM = 0.0;
     TSharedPtr<const FSCSeaShorePatch> Shore;
     float ShoreInfluence = 1.f;
+    FVector Sun = FVector::UpVector;
+    float DirectSun = 1.f;
+    float ShoreLeafPostM = 0.f;
+    FVector4f ShorePostFades = FVector4f(0.f, 1.f, 0.f, 1.f);
 };
 
 struct FSCSeaFoamFrame
@@ -48,6 +53,16 @@ struct FSCSeaFrame
     UTextureRenderTarget2DArray* Surface = nullptr;
     UTextureRenderTarget2DArray* Breaking = nullptr;
     FSCSeaFoamFrame Foam;
+    struct
+    {
+        UTextureRenderTarget2DArray* Texture = nullptr;
+        FIntVector Cell = FIntVector::ZeroValue;
+        FVector3f Offset = FVector3f::ZeroVector;
+        FVector3f AxisX = FVector3f::ForwardVector;
+        FVector3f AxisY = FVector3f::RightVector;
+        FVector4f Phases = FVector4f(0.f, 0.f, 0.f, 0.f);
+        float DirectSun = 0.f;
+    } Caustics;
 };
 
 class SCBRIDGESHADERS_API FSCSeaGpu

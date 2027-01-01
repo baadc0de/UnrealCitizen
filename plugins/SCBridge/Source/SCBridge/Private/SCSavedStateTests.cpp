@@ -283,17 +283,37 @@ bool FSCSavedInteractionsTest::RunTest(const FString&)
     USceneComponent* LadderFrame = NewObject<USceneComponent>(V, TEXT("Ladder"));
     USceneComponent* Bed = NewObject<USceneComponent>(V, TEXT("Bed"));
     UPointLightComponent* Lamp = NewObject<UPointLightComponent>(V, TEXT("Lamp"));
-    for (UActorComponent* Part : TArray<UActorComponent*>{LadderFrame, Bed, Lamp}) V->AddInstanceComponent(Part);
+    USceneComponent* Rungs = NewObject<USceneComponent>(V, TEXT("Rungs"));
+    for (UActorComponent* Part : TArray<UActorComponent*>{LadderFrame, Rungs, Bed, Lamp}) V->AddInstanceComponent(Part);
 
     FSCLadderAnchor Ladder;
     Ladder.Anchor = LadderFrame;
+    Ladder.Geometry = Rungs;
     Ladder.EntityId = TEXT("ladder-1");
+    Ladder.Rungs = {24.5f, -3.25f};
     Ladder.Data.Height = 3.5f;
     Ladder.Data.Top.RemountDelay = 0.75f;
     Ladder.Data.TopExits = FIntVector(1, 0, 1);
+    Ladder.Data.DownView = 60.f;
+    Ladder.Data.LookReturnAngle = 9.f;
+    Ladder.Data.LookReturnSpeed = 110.f;
+    Ladder.Data.SettleSpeed = 7.f;
+    Ladder.Data.bSlideable = true;
+    Ladder.Data.SlideFriction = .12f;
+    Ladder.Data.SlideMinGravity = 2.4f;
+    Ladder.Data.SlideMaxSpeed = 18.f;
+    Ladder.Data.JumpForward = FVector2D(1.3, 3.2);
+    Ladder.Data.JumpUp = FVector2D(1.4, 2.7);
+    Ladder.Data.JumpPitchCutoff = 38.f;
+    Ladder.Data.JumpYawCutoff = 74.f;
+    Ladder.Data.MiddleForward = 1.15f;
     Ladder.Data.bEndsAtHighestDeck = true;
     Ladder.Data.MidEntries.Add({TEXT("Left"), 17, 1.15f, 0.2f, 55.f, 45.f});
     Ladder.Data.Actions.Add(TEXT("ClimbUp"), {TEXT("ladder_climb_up"), 1.2f, 0.2f, 0.f});
+    auto& Slide = Ladder.Data.Actions.Add(TEXT("Slide"));
+    Slide.Clip = TEXT("ladder_slide");
+    Slide.bLoop = true;
+    Slide.SlideEnterFinished = .4f;
     V->LadderAnchors.Add(Ladder);
     FSCUsableTarget Usable;
     Usable.Interior = 0;
@@ -366,7 +386,24 @@ bool FSCSavedInteractionsTest::RunTest(const FString&)
     TestTrue(TEXT("the ladder's middle decks, and that a climb ends at the highest"),
              Loaded->LadderAnchors.Num() == 1 && Loaded->LadderAnchors[0].Data.bEndsAtHighestDeck &&
                  Loaded->LadderAnchors[0].Data.MidEntries.Num() == 1 && Loaded->LadderAnchors[0].Data.MidEntries[0].Direction == TEXT("Left") &&
-                 Loaded->LadderAnchors[0].Data.MidEntries[0].Rung == 17 && Loaded->LadderAnchors[0].Data.MidEntries[0].ApproachAngle == 55.f);
+                 Loaded->LadderAnchors[0].Data.MidEntries[0].Rung == 17 && Loaded->LadderAnchors[0].Data.MidEntries[0].ApproachAngle == 55.f &&
+                 Loaded->LadderAnchors[0].Data.MidEntries[0].FacingAngle == 45.f && Loaded->LadderAnchors[0].Data.MidEntries[0].Radius == 1.15f &&
+                 Loaded->LadderAnchors[0].Data.MidEntries[0].RadiusOffset == .2f);
+    if (Loaded->LadderAnchors.Num() == 1)
+    {
+        const auto& Saved = Loaded->LadderAnchors[0];
+        const auto* SavedSlide = Saved.Data.Actions.Find(TEXT("Slide"));
+        TestTrue(TEXT("the rung geometry and profile are saved"), Saved.Geometry.Get() == FindObject<USceneComponent>(Loaded, TEXT("Rungs")) &&
+            Saved.Geometry.IsValid() && Saved.Rungs.Pitch == 24.5f && Saved.Rungs.TopOffset == -3.25f);
+        TestTrue(TEXT("slide settings are saved"), Saved.Data.bSlideable && Saved.Data.SlideFriction == .12f &&
+            Saved.Data.SlideMinGravity == 2.4f && Saved.Data.SlideMaxSpeed == 18.f && SavedSlide &&
+            SavedSlide->Clip == Slide.Clip && SavedSlide->bLoop && SavedSlide->SlideEnterFinished == .4f);
+        TestTrue(TEXT("jump and air catch settings are saved"), Saved.Data.JumpForward == Ladder.Data.JumpForward &&
+            Saved.Data.JumpUp == Ladder.Data.JumpUp && Saved.Data.JumpPitchCutoff == 38.f &&
+            Saved.Data.JumpYawCutoff == 74.f && Saved.Data.MiddleForward == 1.15f);
+        TestTrue(TEXT("view and settling settings are saved"), Saved.Data.DownView == 60.f &&
+            Saved.Data.LookReturnAngle == 9.f && Saved.Data.LookReturnSpeed == 110.f && Saved.Data.SettleSpeed == 7.f);
+    }
     const FSCUsableTarget* LoadedUsable = LoadedBed ? Loaded->UsableTargets.Find(LoadedBed) : nullptr;
     TestTrue(TEXT("the usable on the loaded anchor"), LoadedUsable && LoadedUsable->Points.Num() == 1 && LoadedUsable->Points[0].RadiusCm == 120 &&
                                                          LoadedUsable->Points[0].Options.Num() == 1 && LoadedUsable->Points[0].Options[0].bPrimary);

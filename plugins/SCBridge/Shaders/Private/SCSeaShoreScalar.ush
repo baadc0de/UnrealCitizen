@@ -56,6 +56,15 @@ float SCShoreWave(float3 p, float seconds, float strength)
         + 0.20f * broad + 0.085f * arc + 0.030f * edge;
 }
 
+float SCShoreBreakerWave(float3 p, float seconds, float wave)
+{
+    float3 q = p * (6.2831853f / 8192.0f);
+    float t = seconds * (6.2831853f / 1024.0f);
+    float skew = sin(dot(q, float3(145, -118, 63)) + 11.0f * t);
+    float groups = sin(dot(q, float3(-219, 160, 94)) - 19.0f * t + 0.8f * skew);
+    return wave + 0.24f * skew + 0.17f * groups;
+}
+
 float SCShoreHorizontal(float depth)
 {
     // Breakers use a vertical surface over a fixed horizontal chart.
@@ -124,15 +133,56 @@ FSCShoreProfile SCShoreProfile(float depth, float slope, float height, float wav
     return profile;
 }
 
-float SCShoreSwash(float wind, float height, float slope, float strength, float wave)
+struct FSCShoreSwash
+{
+    float Rise;
+    float Speed;
+};
+
+FSCShoreSwash SCShoreSwashMotion(float wind, float height, float slope, float strength, float wave)
 {
     float age = wave - floor(wave);
-    float x = (age - 0.22f) / (age < 0.22f ? 0.22f : 0.96f);
+    float duration = age < 0.22f ? 0.22f : 0.96f;
+    float x = (age - 0.22f) / duration;
     float previous = (age + 0.78f) / 0.96f;
     float excursion = max(0.0f, 1.0f - x * x);
     float backwash = max(0.0f, 1.0f - previous * previous);
-    float film = max(excursion, backwash);
-    return SCShoreRunup(wind, height, slope, strength) * film * film;
+    float current = excursion * excursion;
+    float old = backwash * backwash;
+    // Round the join where the new tongue overtakes the last wave's backwash.
+    float sum = max(0.00001f, current + old);
+    float join = 0.90f * current * old / sum;
+    float gap = current - old;
+    float roundJoin = max(0.0f, join - max(gap, -gap));
+    float peak = SCShoreRunup(wind, height, slope, strength);
+    FSCShoreSwash swash;
+    swash.Rise = peak * (max(current, old) + 0.25f * roundJoin * roundJoin / max(0.00001f, join));
+    float ratio = clamp(gap / max(0.00001f, join), -1.0f, 1.0f);
+    float incoming = 0.5f + 0.5f * ratio;
+    float currentRate = -4.0f * x * excursion / duration;
+    float oldRate = -4.0f * previous * backwash / 0.96f;
+    float joinRate = 0.90f * (old * old * currentRate + current * current * oldRate) / (sum * sum);
+    float rate = incoming * currentRate + (1.0f - incoming) * oldRate + 0.25f * (1.0f - ratio * ratio) * joinRate;
+    swash.Speed = peak * rate / (6.4f * max(0.008f, slope));
+    return swash;
+}
+
+float SCShoreSwash(float wind, float height, float slope, float strength, float wave)
+{
+    return SCShoreSwashMotion(wind, height, slope, strength, wave).Rise;
+}
+
+float SCShoreRimWidth(float age, float speed)
+{
+    float fresh = smoothstep(0.0f, 0.06f, age) * (1.0f - smoothstep(0.18f, 0.42f, age));
+    return 0.034f + 0.116f * fresh * smoothstep(0.0f, 1.8f, speed);
+}
+
+float SCShoreSandPhase(float depth, float slope, float warp)
+{
+    // Depth follows the contours. A bounded slope correction keeps small slope changes from bending every ridge.
+    float band = clamp(0.019f + 0.37f * slope, 0.020f, 0.048f);
+    return depth / (0.091f * band) + warp;
 }
 
 float SCShoreFilmLift(float depth, float runup)
@@ -142,13 +192,13 @@ float SCShoreFilmLift(float depth, float runup)
     return (0.80f * ground + 0.20f * runup) * (1.0f - smoothstep(0.0f, 0.48f, depth));
 }
 
-float SCShoreElevation(float depth, float slope, float wind, float height, float strength, float wave, float postM = 0.0f)
+float SCShoreElevation(float depth, float slope, float wind, float height, float strength, float wave, float breakerWave, float postM = 0.0f)
 {
     float film = SCShoreFilmLift(depth, SCShoreSwash(wind, height, slope, strength, wave));
     float rock = smoothstep(0.14f, 0.29f, slope) * smoothstep(0.0f, 0.22f, depth) * (1.0f - smoothstep(0.50f, 1.2f, depth));
     float reflected = 0.23f * min(max(0.0f, depth), height) * rock * smoothstep(1.0f, 9.0f, wind)
         * sin(6.2831853f * wave + 2.4f * depth);
-    FSCShoreProfile profile = SCShoreProfile(depth, slope, height, wave, postM);
+    FSCShoreProfile profile = SCShoreProfile(depth, slope, height, breakerWave, postM);
     float breaker = profile.Height * (1.14f * profile.Shape - 0.14f) * (0.80f + 0.20f * strength)
         * smoothstep(2.0f, 9.0f, wind);
     return film + reflected + breaker;

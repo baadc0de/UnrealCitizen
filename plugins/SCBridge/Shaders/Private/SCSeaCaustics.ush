@@ -1,0 +1,40 @@
+#pragma once
+
+#define SC_CAUSTIC_SIDE 256
+#define SC_CAUSTIC_TILE_M 8.0
+static const float4 SCShoreCausticDepths = float4(0.10, 0.30, 0.80, 2.0);
+
+float2 SCShoreShortSlope(float2 uv, float seconds)
+{
+    // Integer spatial and temporal harmonics close the tile and the clock loop.
+    float3 phase = 6.2831853 * (float3(dot(uv, float2(31, 16)), dot(uv, float2(-17, 26)),
+        dot(uv, float2(9, -38))) + (seconds / 1024.0) * float3(-2593, 2069, 3011));
+    float2 warp = sin(6.2831853 * float2(dot(uv, float2(4, -7)), dot(uv, float2(9, 3)))
+        + 6.2831853 * (seconds / 1024.0) * float2(395, -491));
+    float2 smaller = sin(6.2831853 * float2(dot(uv, float2(-12, 18)), dot(uv, float2(17, 13)))
+        + 6.2831853 * (seconds / 1024.0) * float2(-845, 669));
+    float3 slope = cos(phase + float3(2.4 * warp.x + 0.77 * smaller.x,
+        2.2 * warp.y + 0.75 * smaller.y, 1.4 * (warp.x - warp.y)));
+    return slope.x * float2(0.259, 0.134) + slope.y * float2(-0.140, 0.211)
+        + slope.z * float2(0.040, -0.165);
+}
+
+float4 SCShoreCausticMip(Texture2DArray map, SamplerState mapSampler, float2 uv, int level)
+{
+    if (level == 0) return map.SampleLevel(mapSampler, float3(uv, 0), 0);
+    // Two smaller levels have a one-texel periodic border.
+    int side = SC_CAUSTIC_SIDE;
+    return map.SampleLevel(mapSampler, float3((frac(uv) * (side >> level) + 1.0) / side, level), 0);
+}
+
+float SCShoreRayLight(Texture2DArray map, SamplerState mapSampler, float2 uv, float depth, float pixelM)
+{
+    float lod = clamp(log2(max(pixelM, SC_CAUSTIC_TILE_M / SC_CAUSTIC_SIDE) * SC_CAUSTIC_SIDE / SC_CAUSTIC_TILE_M), 0.0, 2.0);
+    int lo = min(1, (int)lod);
+    float4 rays = SCShoreCausticMip(map, mapSampler, uv, lo);
+    [branch] if (lod > lo + 0.01)
+        rays = lerp(rays, SCShoreCausticMip(map, mapSampler, uv, lo + 1), lod - lo);
+    if (depth <= 0.30) return lerp(rays.x, rays.y, saturate((depth - 0.10) / 0.20));
+    if (depth <= 0.80) return lerp(rays.y, rays.z, saturate((depth - 0.30) / 0.50));
+    return lerp(rays.z, rays.w, saturate((depth - 0.80) / 1.20));
+}
