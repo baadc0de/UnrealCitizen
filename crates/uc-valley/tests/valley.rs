@@ -18,6 +18,16 @@ const KEY: &[u8] = include_bytes!("fixtures/key.json");
 const KIT: &[u8] = include_bytes!("fixtures/kit_min/kit.json");
 const FIXTURE: &[u8] = include_bytes!("fixtures/valley_min/env.ucpack");
 
+#[test]
+fn scoped_v2_kit() {
+    let mut kit: serde_json::Value = serde_json::from_slice(KIT).unwrap();
+    kit["version"] = 2.into();
+    let bytes = serde_json::to_vec(&kit).unwrap();
+    assert!(Valley::parse(KEY, &bytes).is_ok());
+    kit.as_object_mut().unwrap().remove("key");
+    assert!(Valley::parse(KEY, &serde_json::to_vec(&kit).unwrap()).is_err());
+}
+
 fn walker(mut bundle: Bundle, digest: uc_pack::Digest, feet_mm: [i64; 3]) -> sim::Sim {
     let actor = serde_json::from_str(include_str!("../../uc-pack/fixtures/actor.json")).unwrap();
     bundle

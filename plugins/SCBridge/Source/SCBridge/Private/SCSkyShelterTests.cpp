@@ -33,6 +33,8 @@
 #include "Materials/MaterialExpressionFunctionInput.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
+#include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionSubstrate.h"
 #include "Materials/MaterialExpressionSubstrateEngineTypes.h"
 #include "Materials/MaterialFunction.h"
@@ -524,6 +526,8 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
         TestTrue(TEXT("MF_SC_WeatherSurface is non-empty"), FnExprs.Num() >= 10);
         TMap<FName, FGuid> LiveInIds, LiveOutIds;
         bool bHasCustomCode = false;
+        bool bFiltersGroundCover = false;
+        const UMaterialExpressionCustom* WeatherCode = nullptr;
         int32 WiredOutputs = 0;
         for (const UMaterialExpression* E : FnExprs)
         {
@@ -536,14 +540,68 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
             }
             if (const auto* Custom = Cast<UMaterialExpressionCustom>(E);
                 Custom && Custom->Code.Contains(TEXT("Drying")) && Custom->Code.Contains(TEXT("noise2p")))
+            {
                 bHasCustomCode = true;
+                WeatherCode = Custom;
+                bFiltersGroundCover = Custom->Code.Contains(TEXT("groundSnowCoverage")) &&
+                    Custom->Code.Contains(TEXT("unresolvedVariance"));
+            }
         }
         TestTrue(TEXT("MF_SC_WeatherSurface custom HLSL is populated"), bHasCustomCode);
+        TestTrue(TEXT("The saved weather function filters ground cover after thresholding"), bFiltersGroundCover);
+        if (TestNotNull(TEXT("the saved weather shader"), WeatherCode))
+        {
+            const FString& Code = WeatherCode->Code;
+            const int32 DryGate = Code.Find(TEXT("|| Exterior <= 0.001 ||"));
+            TestTrue(TEXT("DirtExterior zero returns before sampling shelter, even on a ship"),
+                DryGate >= 0 && DryGate < Code.Find(TEXT("return Albedo;")) && !Code.Contains(TEXT("float surfaceGate")));
+            TestTrue(TEXT("hull filtering caps the extrapolation and uses fixed-height taps on steep faces"),
+                Code.Contains(TEXT("min(1.0, 0.5 / max(length(delta), 0.5))")) &&
+                Code.Contains(TEXT("float tilt = smoothstep(0.35, 0.65, slope);")) &&
+                Code.Contains(TEXT("dot(faceDelta * texelCm, gradient) * tilt")) &&
+                Code.Contains(TEXT("depthOpen(planeDepth, h, topOff, bias)), planeBlend")) &&
+                Code.Contains(TEXT("continuous * exposedFace")));
+            TestTrue(TEXT("weather evaluates the visible face and returns the original normal convention"),
+                Code.Contains(TEXT("float side = Parameters.TwoSidedSign;")) &&
+                Code.Contains(TEXT("normalize(Parameters.TangentToWorld[2]) * side")) &&
+                Code.Contains(TEXT("normalize(lerp(nW, snowN, OutSnowBlend)) * side")) &&
+                Code.Contains(TEXT("normalize(lerp(wetN, snowN, OutSnowBlend)) * side")));
+            TestTrue(TEXT("ground shelter grid uses integer world-tile gradients on both axes"),
+                Code.Contains(TEXT("round(windAlong * (65536.0 / spacing.x))")) &&
+                Code.Contains(TEXT("round(windAcross * (65536.0 / spacing.y))")));
+        }
+        const auto GridPhase = [](FVector2D Position, FVector2D Axis, double Spacing) {
+            const double Coarse = FSCSkyShelterBasis::OriginGridCm;
+            const FVector2D Periods(FMath::RoundToDouble(Axis.X * Coarse / Spacing), FMath::RoundToDouble(Axis.Y * Coarse / Spacing));
+            const double Grid = FVector2D::DotProduct(Position / Coarse, Periods);
+            return Grid - FMath::FloorToDouble(Grid + 0.5);
+        };
+        const FVector2D Position(-130., 77.);
+        const FVector2D TileShift(FSCSkyShelterBasis::OriginGridCm, -FSCSkyShelterBasis::OriginGridCm);
+        TestNearlyEqual(TEXT("wind-aligned shelter samples keep phase when both origin cells change"),
+            GridPhase(Position, {0.91, 0.41}, 66.), GridPhase(Position + TileShift, {0.91, 0.41}, 66.), 1e-10);
+        const auto SampleRoof = [](double Degrees, double Bias) {
+            const double Radians = FMath::DegreesToRadians(Degrees);
+            const double Slope = FMath::Cos(Radians);
+            const double Tilt = FMath::SmoothStep(0.35, 0.65, Slope);
+            const double Rise = FSCSkyShelter::TexelCm * 0.5 * Tilt * FMath::Sin(Radians) / FMath::Max(0.30, Slope);
+            // Highest offset a face 40 cm under the roof could contribute to any tap.
+            return FMath::SmoothStep(-Bias - 4.0, -Bias + 2.0, -40.0 + Rise);
+        };
+        TestEqual(TEXT("a vertical (1,0,0) wall 40 cm below a roof gets no slope correction"), SampleRoof(90., 8.), 0.);
+        TestEqual(TEXT("70-degree wall 40 cm below a roof blocks snow at every tap"), SampleRoof(70., 12.), 0.);
+        TestEqual(TEXT("the 70-degree wall also blocks rain at every tap with its full wetting bias"), SampleRoof(70., 28.), 0.);
+        for (const double Winding : {-1., 1.})
+        {
+            const auto Slope = [Winding](double Side) { return Winding * Side; };
+            TestEqual(TEXT("visible tops take snow under either winding"), FMath::SmoothStep(0.08, 0.71, Slope(Winding)), 1.);
+            TestEqual(TEXT("visible undersides never take snow under either winding"), FMath::SmoothStep(0.08, 0.71, Slope(-Winding)), 0.);
+        }
         for (const TCHAR* InName : {TEXT("Albedo"), TEXT("Roughness"), TEXT("Normal"), TEXT("Exterior"), TEXT("Ship")})
             TestTrue(FString::Printf(TEXT("MF_SC_WeatherSurface has input %ls"), InName), LiveInIds.Contains(InName));
-        for (const TCHAR* OutName : {TEXT("Albedo"), TEXT("Roughness"), TEXT("Normal")})
+        for (const TCHAR* OutName : {TEXT("Albedo"), TEXT("Roughness"), TEXT("Normal"), TEXT("Snow")})
             TestTrue(FString::Printf(TEXT("MF_SC_WeatherSurface has output %ls"), OutName), LiveOutIds.Contains(OutName));
-        TestEqual(TEXT("all 3 MF_SC_WeatherSurface outputs are wired"), WiredOutputs, 3);
+        TestEqual(TEXT("all MF_SC_WeatherSurface outputs are wired"), WiredOutputs, 4);
 
         struct FMasterExpect { const TCHAR* Name; bool bHasAlbedo; };
         constexpr FMasterExpect Masters[] = {
@@ -563,12 +621,15 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
             const UMaterialEditorOnlyData* Ed = Mat->GetEditorOnlyData();
             const UMaterialExpressionMaterialFunctionCall* Call = nullptr;
             const UMaterialExpressionSubstrateSlabBSDF* Slab = nullptr;
+            const UMaterialExpressionSubstrateConvertToDecal* Decal = nullptr;
             for (const UMaterialExpression* E : Ed->ExpressionCollection.Expressions)
             {
                 if (const auto* C = Cast<UMaterialExpressionMaterialFunctionCall>(E); C && C->MaterialFunction == WeatherFn)
                     Call = C;
                 if (const auto* S = Cast<UMaterialExpressionSubstrateSlabBSDF>(E))
                     Slab = S;
+                if (const auto* D = Cast<UMaterialExpressionSubstrateConvertToDecal>(E))
+                    Decal = D;
             }
             if (!TestNotNull(FString::Printf(TEXT("%ls calls MF_SC_WeatherSurface"), M.Name), Call)) continue;
             int32 ConnectedInputs = 0;
@@ -585,7 +646,17 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
                 const FGuid* Live = LiveOutIds.Find(FO.ExpressionOutput ? FO.ExpressionOutput->OutputName : NAME_None);
                 if (Live && *Live == FO.ExpressionOutputId) ++MatchedOutputs;
             }
-            TestEqual(FString::Printf(TEXT("%ls has all 3 weather outputs bound to live GUIDs"), M.Name), MatchedOutputs, 3);
+            TestEqual(FString::Printf(TEXT("%ls has all weather outputs bound to live GUIDs"), M.Name), MatchedOutputs, 4);
+            if (FStringView(M.Name).StartsWith(TEXT("M_SC_MeshDecal")) && TestNotNull(TEXT("mesh decal conversion"), Decal))
+            {
+                const auto* Multiply = Cast<UMaterialExpressionMultiply>(Decal->Coverage.Expression);
+                const auto* Invert = Multiply ? Cast<UMaterialExpressionOneMinus>(Multiply->B.Expression) : nullptr;
+                const int32 SnowIndex = Call->FunctionOutputs.IndexOfByPredicate([](const FFunctionExpressionOutput& Out) {
+                    return Out.ExpressionOutput && Out.ExpressionOutput->OutputName == TEXT("Snow");
+                });
+                TestTrue(FString::Printf(TEXT("%ls Coverage fades through one minus the saved Snow output"), M.Name),
+                    SnowIndex != INDEX_NONE && Invert && Invert->Input.Expression == Call && Invert->Input.OutputIndex == SnowIndex);
+            }
             if (TestNotNull(FString::Printf(TEXT("%ls has Substrate slab"), M.Name), Slab))
             {
                 TestTrue(FString::Printf(TEXT("%ls slab Roughness reads weather call"), M.Name), Slab->Roughness.Expression == Call);
@@ -593,6 +664,31 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
                 if (M.bHasAlbedo)
                     TestTrue(FString::Printf(TEXT("%ls slab Albedo reads weather call"), M.Name), Slab->DiffuseAlbedo.Expression == Call);
             }
+        }
+    }
+    auto* Fog = LoadObject<UMaterial>(nullptr, TEXT("/SCBridge/Materials/M_SC_FogVolume.M_SC_FogVolume"));
+    if (TestNotNull(TEXT("the saved fog master"), Fog))
+    {
+        const UMaterialExpressionCustom* Veil = nullptr;
+        for (const UMaterialExpression* E : Fog->GetEditorOnlyData()->ExpressionCollection.Expressions)
+            if (const auto* Custom = Cast<UMaterialExpressionCustom>(E); Custom && Custom->Code.Contains(TEXT("if (SnowVeil > 0.5)")))
+                Veil = Custom;
+        if (TestNotNull(TEXT("fog master includes the snow veil"), Veil))
+        {
+            for (const FVector2D Wave : {FVector2D(10, 3), FVector2D(-3, 15), FVector2D(18, -40)})
+            {
+                const FString Term = FString::Printf(TEXT("dot(q, float2(%d, %d))"), int32(Wave.X), int32(Wave.Y));
+                TestTrue(TEXT("veil bank uses a whole number of periods per coarse cell"), Veil->Code.Contains(Term));
+                const FVector2D Before(-130., 77.);
+                const auto Phase = [Wave](FVector2D At) {
+                    return FMath::Sin(2. * UE_DOUBLE_PI * FVector2D::DotProduct(At, Wave) / FSCSkyShelterBasis::OriginGridCm);
+                };
+                TestNearlyEqual(TEXT("veil phase is invariant at a coarse X rebase"), Phase(Before),
+                    Phase(Before + FVector2D(FSCSkyShelterBasis::OriginGridCm, 0.)), 1e-10);
+                TestNearlyEqual(TEXT("veil phase is invariant at a coarse Y rebase"), Phase(Before),
+                    Phase(Before + FVector2D(0., FSCSkyShelterBasis::OriginGridCm)), 1e-10);
+            }
+            TestTrue(TEXT("veil waves use the same coarse cell as the shelter"), Veil->Code.Contains(TEXT("/ 65536.0")));
         }
     }
 #endif

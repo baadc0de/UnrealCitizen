@@ -108,7 +108,7 @@ FAtlas Split(const FSCCoverage& Coverage, uint8 Limit)
 
 int32 Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
     const TMap<FTriangleID, int32>& Faces, const TMap<FTriangleID, int32>& Owners,
-    TConstArrayView<FIntPoint> Tags, const SCTreeSkeleton::FTree& Tree, bool bStalkOnly, bool bLegacy, bool& bUnsafe)
+    TConstArrayView<FIntPoint> Tags, const SCTreeSkeleton::FTree* Tree, bool bStalkOnly, bool bLegacy, bool& bUnsafe)
 {
     FStaticMeshAttributes Attr(Mesh);
     auto UVs = Attr.GetVertexInstanceUVs();
@@ -141,9 +141,10 @@ int32 Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
         }
         return V;
     };
-    if (bStalkOnly && !bLegacy)
+    if (!bLegacy && (bStalkOnly || !Tree))
     {
-        // A blade can cross a source face edge. All its connected triangles follow the same stalk weights.
+        // The cutter shares vertices across each blade and separates the atlas islands.
+        // Multiple cards can use the same atlas in a single source node.
         Connected.SetNumUninitialized(Mesh.Vertices().GetArraySize());
         for (int32 I = 0; I < Connected.Num(); ++I) Connected[I] = I;
         for (const FTriangleID Id : Mesh.GetPolygonGroupTriangles(Group))
@@ -171,7 +172,6 @@ int32 Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
         const int32 Island = bLegacy ? LegacyOwner((A + B + C) / 3.) : Owners.FindRef(Id);
         const int32 Tag = Faces.FindRef(Id);
         if (!Island || !Tags.IsValidIndex(Tag)) continue;
-        // A connected part can contain overlapping cards. Keep each source face's UV-to-mesh chart.
         const int32 Region = Connected.IsEmpty() ? Tag : Find(Mesh.GetVertexInstanceVertex(V[0]).GetValue());
         FChart& Chart = Charts.FindOrAdd({Region, Island});
         Chart.Triangles.Add(Id);
@@ -198,8 +198,8 @@ int32 Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
         if (FVector::DotProduct(Z, FVector(Normals[V[0]])) < 0) Z = -Z;
         const FVector Centre = OnCard(Island.Centre);
         const int32 Part = Chart.Part;
-        const FVector Base = Tree.Bones[0].Pivot;
-        const FVector PartFoot = Tree.Parts.IsValidIndex(Part) ? Tree.Parts[Part].Foot : Base;
+        const FVector Base = Tree ? Tree->Bones[0].Pivot : FVector::ZeroVector;
+        const FVector PartFoot = !Tree ? Centre : Tree->Parts.IsValidIndex(Part) ? Tree->Parts[Part].Foot : Base;
         const FVector Foot = Island.bAttached ? OnCard(Island.Foot) : PartFoot - Z * FVector::DotProduct(PartFoot - P, Z);
         const FVector X = (Centre - Foot).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, Dv.GetSafeNormal());
         const FVector Y = FVector::CrossProduct(Z, X).GetSafeNormal();
@@ -215,7 +215,7 @@ int32 Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
             }
         Residual = FMath::Max(Residual, Error);
         if (Error > .05) { bUnsafe = true; continue; }
-        const auto StalkWeights = bStalkOnly ? SCTreeBoneGeometry::RootWeights(Tree, Foot.Z) : SCTreeSkeleton::FWeights{};
+        const auto StalkWeights = bStalkOnly ? SCTreeBoneGeometry::RootWeights(*Tree, Foot.Z) : SCTreeSkeleton::FWeights{};
         const uint32 Seed = HashCombineFast(GetTypeHash(FIntPoint(Part, Pair.Key.Y)),
             GetTypeHash(FIntVector(FMath::RoundToInt(Foot.X * .25), FMath::RoundToInt(Foot.Y * .25),
                 FMath::RoundToInt(Foot.Z * .25)))) & 31;
@@ -269,6 +269,62 @@ bool FSCLeafWindAtlasTest::RunTest(const FString&)
     TestEqual(TEXT("twig stays attached to its card"), Atlas.Labels[12 * 48 + 24], 0);
     if (Atlas.Islands.Num() == 3)
         TestTrue(TEXT("each blade has a hinge at its stalk"), Atlas.Islands[1].bAttached && Atlas.Islands[2].bAttached);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLeafWindPatchCardTest, "SCBridge.Viewer.LeafWindPatchCard",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCLeafWindPatchCardTest::RunTest(const FString&)
+{
+    FMeshDescription Mesh;
+    FStaticMeshAttributes Attr(Mesh);
+    Attr.Register();
+    auto UVs = Attr.GetVertexInstanceUVs();
+    UVs.SetNumChannels(4);
+    const FPolygonGroupID Group = Mesh.CreatePolygonGroup();
+    TMap<FTriangleID, int32> Faces, Owners;
+    FVertexInstanceID Cards[2][4];
+    for (int32 Card = 0; Card < 2; ++Card)
+    {
+        for (int32 Corner = 0; Corner < 4; ++Corner)
+        {
+            const FVector2f UV(Corner % 2, Corner / 2);
+            const FVertexID Vertex = Mesh.CreateVertex();
+            Attr.GetVertexPositions()[Vertex] = FVector3f(Card * 100 + UV.X * 8, UV.Y * 8, Card * 10);
+            const FVertexInstanceID Instance = Mesh.CreateVertexInstance(Vertex);
+            Cards[Card][Corner] = Instance;
+            Attr.GetVertexInstanceNormals()[Instance] = FVector3f::UpVector;
+            UVs.Set(Instance, 0, UV);
+        }
+        const auto& V = Cards[Card];
+        for (const FTriangleID Id : {Mesh.CreateTriangle(Group, {V[0], V[1], V[2]}),
+                                     Mesh.CreateTriangle(Group, {V[1], V[3], V[2]})})
+        {
+            Faces.Add(Id, 0);
+            Owners.Add(Id, 1);
+        }
+    }
+    SCLeafWind::FAtlas Atlas;
+    Atlas.Separated.Width = Atlas.Separated.Height = 8;
+    Atlas.Islands.AddDefaulted();
+    Atlas.Islands.Add({{4, 4}, {2, 4}, {4, 4}, true});
+    const FIntPoint Tags[] = {{0, 0}};
+    bool bUnsafe = false;
+    TestEqual(TEXT("both cards turn even when they share an atlas and source node"),
+        SCLeafWind::Apply(Mesh, Group, Atlas, Faces, Owners, Tags, nullptr, false, false, bUnsafe), 2);
+    for (int32 Card = 0; Card < 2; ++Card)
+    {
+        const float Code = UVs.Get(Cards[Card][0], 3).X;
+        for (const auto V : Cards[Card])
+        {
+            const FVector3f X = Attr.GetVertexInstanceTangents()[V], Z = Attr.GetVertexInstanceNormals()[V];
+            const FVector2f Offset = UVs.Get(V, 2);
+            const FVector3f Pivot = Attr.GetVertexPositions()[Mesh.GetVertexInstanceVertex(V)] -
+                X * Offset.X - FVector3f::CrossProduct(Z, X) * Offset.Y - Z * UVs.Get(V, 3).Y;
+            TestTrue(TEXT("every corner reconstructs the card's hinge"), Pivot.Equals({Card * 100.f + 2, 4, Card * 10.f}, .001f));
+            TestTrue(TEXT("every corner has the same active wind phase"), Code > 0 && UVs.Get(V, 3).X == Code);
+        }
+    }
     return true;
 }
 #endif

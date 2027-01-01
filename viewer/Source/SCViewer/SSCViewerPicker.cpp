@@ -17,6 +17,7 @@
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SSlider.h"
+#include "Widgets/Layout/SUniformGridPanel.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
@@ -475,19 +476,20 @@ TArray<FSCCatalogEntry> SSCViewerPicker::OwnPlaces(bool bOutdoors)
     FSCCatalogEntry& Outdoors = Places.AddDefaulted_GetRef();
     Outdoors.Id = FSCOutdoors::Id;
     Outdoors.Label = LOCTEXT("Outdoors", "Outdoors").ToString();
-    Outdoors.Detail = LOCTEXT("OutdoorsDetail", "Open ground and a sun you can move, not from the game").ToString();
+    Outdoors.Detail = LOCTEXT("OutdoorsDetail", "Open ground with sun and weather you can change, not from the game").ToString();
     return Places;
 }
 
 TSharedRef<SWidget> SSCViewerPicker::MakeWeatherRow(TFunction<void(ESCSkyWeather)> Select)
 {
-    auto Row = SNew(SHorizontalBox);
+    auto Row = SNew(SUniformGridPanel).SlotPadding(FMargin(2, 0)); // two rows of three: six names do not fit beside each other
     const FText Labels[] = {LOCTEXT("Clear", "Clear"), LOCTEXT("Broken", "Broken cloud"),
-        LOCTEXT("Deck", "Closed deck"), LOCTEXT("Storm", "Storm")};
+        LOCTEXT("Deck", "Closed deck"), LOCTEXT("Storm", "Storm"),
+        LOCTEXT("Snow", "Snow"), LOCTEXT("Blizzard", "Blizzard")};
     for (uint8 I = 0; I < UE_ARRAY_COUNT(Labels); ++I)
     {
         const auto Weather = ESCSkyWeather(I);
-        Row->AddSlot().FillWidth(1).Padding(2, 0)
+        Row->AddSlot(I % 3, I / 3)
         [
             SNew(SButton).ButtonStyle(&FlatButton()).HAlign(HAlign_Center)
             .OnClicked_Lambda([Select, Weather] { Select(Weather); return FReply::Handled(); })

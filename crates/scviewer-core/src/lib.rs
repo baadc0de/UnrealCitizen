@@ -68,6 +68,10 @@ pub use cache::{
     DEFAULT_CACHE_CAP_BYTES, EXPORTER_DIRTY, EXPORTER_REVISION, EXPORTER_VERSION, MissReason, PIN_SINCE_ENV,
     cache_cap_bytes, layout_dir as cache_layout_dir,
 };
+/// What a stored biome patch (`Session::export_biome_patch_mem`) depends on besides its request and the archive's build.
+pub fn biome_patch_version() -> String {
+    format!("{CACHE_FORMAT_VERSION}:{EXPORTER_VERSION}:patch={}", env!("SCVIEWER_BIOME_PATCH_SOURCES"))
+}
 use index::{BrowserIndex, Loaded, normalize};
 pub use index::{DirEntry, EntityHit};
 use once_cell::unsync::OnceCell;

@@ -757,6 +757,41 @@ private:
             V->SetEnvironment(Str(B, TEXT("folder")));
             Respond(Done, Ok());
         });
+        Bind(TEXT("/outdoors"), [this](auto& B, auto& Done) {
+            USCViewerSubsystem* V = Viewer();
+            if (!V) return Respond(Done, Error(TEXT("no viewer")));
+            if (!FSCOutdoors::IsOpen()) return Respond(Done, Error(TEXT("Outdoors is not released")));
+            TOptional<FString> Biome;
+            if (B->HasField(TEXT("biome")))
+            {
+                Biome = FSCOutdoors::ParseBiome(Str(B, TEXT("biome")));
+                if (!Biome) return Respond(Done, Error(TEXT("Choose plain or forest")));
+            }
+            TOptional<ESCSkyWeather> Weather;
+            if (B->HasField(TEXT("weather")))
+            {
+                Weather = FSCOutdoors::ParseWeather(Str(B, TEXT("weather")));
+                if (!Weather) return Respond(Done, Error(TEXT("Choose clear, broken, deck or storm")));
+            }
+            double Hour = 0;
+            const bool bHour = B->HasField(TEXT("hour"));
+            if (bHour && (!B->TryGetNumberField(TEXT("hour"), Hour) || !FMath::IsFinite(Hour) || Hour < 0 || Hour >= 24))
+                return Respond(Done, Error(TEXT("Hour must be in [0, 24)")));
+            if (Biome) V->SetOutdoorsBiome(*Biome);
+            if (Weather) V->SetWeather(*Weather, USCViewerSettings::Get()->bLowCloudQuality, false);
+            if (bHour)
+            {
+                const FRotator Rotation = FSCOutdoors::SunAtHour(Hour);
+                V->SetSun(float(Rotation.Pitch), float(Rotation.Yaw), false);
+            }
+            FObj O = Ok();
+            O->SetStringField(TEXT("biome"), V->GetOutdoorsBiome());
+            O->SetStringField(TEXT("active_biome"), V->GetActiveOutdoorsBiome());
+            O->SetBoolField(TEXT("loading"), V->IsEnvironmentLoading());
+            O->SetNumberField(TEXT("progress"), V->GetEnvironmentProgress());
+            O->SetStringField(TEXT("phase"), V->GetEnvironmentPhaseText());
+            Respond(Done, O);
+        });
         // Outdoors sun and weather. cloud_time holds the wind at an authored time for captures.
         Bind(TEXT("/sky"), [this](auto& B, auto& Done) {
             USCViewerSubsystem* V = Viewer();
@@ -766,10 +801,13 @@ private:
             bool bLow = S->bLowCloudQuality;
             TOptional<double> CloudTime;
             const bool bSave = Flag(B, TEXT("save"), true);
+            bool bInstant = false;
+            if (B->HasField(TEXT("instant")) && !B->TryGetBoolField(TEXT("instant"), bInstant))
+                return Respond(Done, Error(TEXT("instant requires a boolean")));
             if (B->HasField(TEXT("weather")))
             {
                 const auto Choice = FSCOutdoors::ParseWeather(Str(B, TEXT("weather")));
-                if (!Choice) return Respond(Done, Error(TEXT("weather: clear, broken, deck or storm")));
+                if (!Choice) return Respond(Done, Error(TEXT("weather: clear, broken, deck, storm, snow or blizzard")));
                 Weather = *Choice;
             }
             if (B->HasField(TEXT("low_cloud_quality")) && !B->TryGetBoolField(TEXT("low_cloud_quality"), bLow))
@@ -783,8 +821,8 @@ private:
             }
             if (B->HasField(TEXT("sun_height")) || B->HasField(TEXT("sun_heading")))
                 V->SetSun(float(Num(B, TEXT("sun_height"), S->SunHeight)), float(Num(B, TEXT("sun_heading"), S->SunHeading)), bSave);
-            if (B->HasField(TEXT("weather")) || B->HasField(TEXT("low_cloud_quality")) || CloudTime.IsSet())
-                V->SetWeather(Weather, bLow, bSave, CloudTime);
+            if (B->HasField(TEXT("weather")) || B->HasField(TEXT("low_cloud_quality")) || CloudTime.IsSet() || bInstant)
+                V->SetWeather(Weather, bLow, bSave, CloudTime, bInstant);
             FObj O = Ok();
             O->SetBoolField(TEXT("outdoors"), V->IsOutdoors());
             O->SetNumberField(TEXT("sun_height"), S->SunHeight);

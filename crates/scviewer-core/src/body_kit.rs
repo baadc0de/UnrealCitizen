@@ -117,7 +117,7 @@ impl Library {
                 guid,
                 "uniqueClimateAssetsGUIDs",
                 &mut kit.missing,
-            ) && let Some(species) = species(guid.clone(), &mut record, None)
+            ) && let Some(species) = species(guid.clone(), &mut record, None, false)
             {
                 kit.species.push(species);
             }
@@ -132,7 +132,7 @@ impl Library {
                 value,
                 missing: &mut missing,
             };
-            if let Some(mut plant) = species(guid.clone(), &mut record, None)
+            if let Some(mut plant) = species(guid.clone(), &mut record, None, false)
                 && info.fits_dry_ground(&plant)
             {
                 plant.variants.retain(|v| v.spawn_on_water == Some(false));

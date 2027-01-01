@@ -136,6 +136,9 @@ public:
     /** A body's whole-biome kit package. Cancel through Progress. */
     virtual UE::Tasks::TTask<FSCExportResult> ExportKit(const FString& Socpak,
                                                        TSharedRef<FSCExportProgress, ESPMode::ThreadSafe> Progress) = 0;
+    /** A climate key as JSON, returning a scoped kit and its baked viewer patch. */
+    virtual UE::Tasks::TTask<FSCExportResult> ExportBiomePatch(const FString& KeyJson,
+        TSharedRef<FSCExportProgress, ESPMode::ThreadSafe> Progress) = 0;
     /** JSON array of object-container paths matching every term of Query. */
     virtual UE::Tasks::TTask<FSCTextResult> SearchEnvironments(const FString& Query, int32 Limit) = 0;
     /** The viewer's pick lists, chosen from game data (FSCViewerCatalog::Parse reads the JSON). */
