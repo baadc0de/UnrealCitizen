@@ -35,6 +35,8 @@ struct SCBRIDGE_API FSCSkyState
     FVector Up = FVector::UpVector;
     /** The world's origin above the ground of the body, metres. */
     double AltitudeM = 0;
+    /** The ground at the camera above the air's bottom sphere, metres (docs/07-sky-and-weather.md section 8). */
+    double GroundAboveBottomM = 0;
     FSCSkyCloudState Clouds;
     /** Weather parameters requested from the sky (shelter capture, wetness, rain, snow); dry weathers leave defaults zeroed. */
     FSCSkyWeatherState Weather;

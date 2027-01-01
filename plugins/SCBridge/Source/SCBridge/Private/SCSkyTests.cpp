@@ -84,6 +84,15 @@ bool FSCSkyInstallTest::RunTest(const FString&)
         Sky.Apply(State);
         const double RadiusCm = double(Sky.GetAir()->GetComponent()->BottomRadius) * 1e5;
         TestTrue(TEXT("the body's centre is below, by its radius and the altitude"), Sky.GetAir()->GetActorLocation().Equals(FVector(-RadiusCm - 10000, 0, 0), 1));
+        TestEqual(TEXT("ground horizon height defaults to the bottom sphere"), Sky.GetAir()->GetComponent()->GroundHorizonHeight, 0.f, 1e-6f);
+        State.GroundAboveBottomM = 200;
+        Sky.Apply(State);
+        TestTrue(TEXT("the body's centre accounts for ground above bottom sphere and altitude"), Sky.GetAir()->GetActorLocation().Equals(FVector(-RadiusCm - 30000, 0, 0), 1));
+        TestEqual(TEXT("ground horizon height follows ground above bottom sphere"), Sky.GetAir()->GetComponent()->GroundHorizonHeight, 0.2f, 1e-5f);
+        State.GroundAboveBottomM = -50;
+        Sky.Apply(State);
+        TestEqual(TEXT("negative ground height clamps to zero"), Sky.GetAir()->GetComponent()->GroundHorizonHeight, 0.f, 1e-6f);
+        TestTrue(TEXT("negative ground height does not pull the bottom sphere up"), Sky.GetAir()->GetActorLocation().Equals(FVector(-RadiusCm - 10000, 0, 0), 1));
         State.bOn = false;
         Sky.Apply(State);
         TestFalse(TEXT("off: no sun"), Sky.GetSun()->GetLightComponent()->IsVisible());
@@ -98,6 +107,7 @@ bool FSCSkyInstallTest::RunTest(const FString&)
         Sun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
         Sun->GetLightComponent()->SetIntensity(5000);
         Sun->SetActorRotation(FRotator(-30, 10, 0));
+        Air->GetComponent()->SetGroundHorizonHeight(0.25f);
         const FRotator Before = Sun->GetActorRotation();
         TestFalse(TEXT("this sun is kept out of rooms"), ReachesRooms(*Sun));
         FSCSky Sky;
@@ -108,10 +118,12 @@ bool FSCSkyInstallTest::RunTest(const FString&)
         TestTrue(TEXT("and shines into rooms"), ReachesRooms(*Sun));
         Sky.Apply(FSCSkyState());
         TestEqual(TEXT("a prepared sky gains no cloud layer"), Level.Clouds(), 0);
+        TestEqual(TEXT("the ground's height over the bottom sphere is the state's"), Air->GetComponent()->GroundHorizonHeight, 0.f, 1e-6f);
         TestFalse(TEXT("it turns"), Sun->GetActorRotation().Equals(Before, 1));
         Sky.Remove();
         TestEqual(TEXT("a level keeps its own"), Level.Skies(), One);
         TestTrue(TEXT("as they were"), Sun->GetActorRotation().Equals(Before, 1e-3) && !SkyLight->GetLightComponent()->bRealTimeCapture);
+        TestEqual(TEXT("the ground's height over the bottom sphere too"), Air->GetComponent()->GroundHorizonHeight, 0.25f, 1e-5f);
         const FLightingChannels& C = Sun->GetLightComponent()->LightingChannels;
         TestTrue(TEXT("the sun's channels too"), C.bChannel0 && !C.bChannel1 && !C.bChannel2);
 
@@ -350,6 +362,13 @@ bool FSCOutdoorsTest::RunTest(const FString&)
         FHitResult Hit;
         TestTrue(TEXT("the ground carries"), Test.World->LineTraceSingleByChannel(Hit, FVector(5000, 700, 300), FVector(5000, 700, -300), ECC_Pawn));
         TestEqual(TEXT("at the floor's height"), Hit.ImpactPoint.Z, -5.0, 0.01);
+        Place.SetSun(30, 0);
+        if (const ASkyAtmosphere* Air = Place.GetSky().GetAir(); TestNotNull(TEXT("air"), Air))
+        {
+            const double RadiusCm = double(Air->GetComponent()->BottomRadius) * 1e5;
+            TestEqual(TEXT("the horizon is the ground's, 1.8 m above the bottom sphere"), Air->GetComponent()->GroundHorizonHeight, 0.0018f, 1e-6f);
+            TestEqual(TEXT("the lowest square lies 1 m above the bottom sphere"), Air->GetActorLocation().Z, -RadiusCm - 185.0, 0.1);
+        }
         auto* Exposure = Ground->FindComponentByClass<UPostProcessComponent>();
         if (!TestNotNull(TEXT("Outdoors owns the weather exposure"), Exposure)) return false;
         Place.SetWeather(ESCSkyWeather::Storm, false);

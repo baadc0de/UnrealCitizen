@@ -9,6 +9,10 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
+#include "SCViewerEngineFeatures.h"
+#if !defined(SCVIEWER_ENGINE_PLANET_SUN) || SCVIEWER_ENGINE_PLANET_SUN < 1
+#error "SCBridge needs the SCViewer fork of UE 6 (scripts/engine_pin.json) with the sun through the air (docs/07-sky-and-weather.md E1, E3): SCVIEWER_ENGINE_PLANET_SUN 1"
+#endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCSky, Log, All);
 
@@ -198,9 +202,11 @@ void FSCSky::Install(UWorld& World, const FVector* BodyCamera)
     if (Air.IsValid())
     {
         Keep(Air.Get(), Air->GetComponent());
-        PutBack.Add([C = MakeWeakObjectPtr(Air->GetComponent()), Mode = Air->GetComponent()->TransformMode] {
+        PutBack.Add([C = MakeWeakObjectPtr(Air->GetComponent()), Mode = Air->GetComponent()->TransformMode,
+                     Horizon = Air->GetComponent()->GroundHorizonHeight] {
             if (!C.IsValid()) return;
             C->TransformMode = Mode;
+            C->SetGroundHorizonHeight(Horizon);
             C->MarkRenderStateDirty();
         });
     }
@@ -230,10 +236,13 @@ void FSCSky::Apply(const FSCSkyState& State)
     if (ASkyLight* A = SkyLight.Get()) Show(A, A->GetLightComponent(), State.bOn);
     if (ASkyAtmosphere* A = Air.Get())
     {
-        Show(A, A->GetComponent(), State.bOn);
-        const double RadiusCm = double(A->GetComponent()->BottomRadius) * 1e5 + State.AltitudeM * 100;
+        USkyAtmosphereComponent* C = A->GetComponent();
+        Show(A, C, State.bOn);
+        const double GroundM = FMath::IsFinite(State.GroundAboveBottomM) ? FMath::Max(0.0, State.GroundAboveBottomM) : 0.0;
+        const double RadiusCm = double(C->BottomRadius) * 1e5 + (GroundM + State.AltitudeM) * 100;
         const FVector Centre = State.Up.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector) * -RadiusCm;
         if (!A->GetActorLocation().Equals(Centre, 0.01)) A->SetActorLocation(Centre);
+        C->SetGroundHorizonHeight(float(GroundM * 1e-3));
     }
     ApplyClouds(State);
     ApplyRays(State);
