@@ -1598,17 +1598,15 @@ typedef struct UcPlanetTile {
  UC_CAP_PLANET: one tile post, a plain output array element fixed for the major. `position_mm`: in the tile's
  radial frame, binary32, centred at the middle post. `height_mm`: above the reference sphere. `record`: the
  painted surface shares — soil, scree, rock, sand, cover, litter, moisture, warmth, each 0..255 of the post (the
- four layers sum to 255). `rock_tint`: the landscape's warm tint in sRGB steps of the rock's red channel.
- `limestone`: 255 for limestone, zero otherwise. Positions are in millimetres. Row-major in the tile;
- the four border corners stay zero.
+ four layers sum to 255). `rock_tint`: the landscape's warm tint in sRGB steps of the rock's red channel. All
+ millimetres. Row-major in the tile; the four border corners stay zero.
  */
 typedef struct UCSIM_ALIGNED(8) UcPlanetPost {
   float position_mm[3];
   int32_t height_mm;
   uint8_t record[8];
   int8_t rock_tint;
-  uint8_t limestone;
-  uint8_t reserved[6];
+  uint8_t reserved[7];
 } UcPlanetPost;
 
 /*

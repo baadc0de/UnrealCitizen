@@ -98,8 +98,8 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
     {
         const UcPlanetPost& P = Posts[K];
         Tile.Positions[K] = FVector3f(P.position_mm[0] * 0.1f, P.position_mm[1] * 0.1f, P.position_mm[2] * 0.1f);
-        // RGB stores soil, scree and rock. The shader recovers sand from their sum, freeing alpha for limestone.
-        Tile.Weights[K] = FColor(P.record[0], P.record[1], P.record[2], P.limestone);
+        // Layer weights: R=soil, G=scree, B=rock, A=sand; UV1: living cover, litter; UV2: moisture, warmth.
+        Tile.Weights[K] = FColor(P.record[0], P.record[1], P.record[2], P.record[3]);
         Tile.Cover[K] = FVector2f(float(P.record[4]) / 255.f, float(P.record[5]) / 255.f);
         Tile.Climate[K] = FVector2f(float(P.record[6]) / 255.f, float(P.record[7]) / 255.f);
         if (OutPackedLayers)

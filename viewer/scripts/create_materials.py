@@ -1944,7 +1944,7 @@ def ground_array(name, source, compression=None, srgb=None):
     return texture
 
 
-def planet_mid_ground(g, world, distance, up, world_normal, z, dzx, dzy, weights, climate, mask, limestone):
+def planet_mid_ground(g, world, distance, up, world_normal, weights):
     f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
     f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
     path = TEX + "/T_SC_GroundReliefDefault"
@@ -1961,11 +1961,11 @@ def planet_mid_ground(g, world, distance, up, world_normal, z, dzx, dzy, weights
                          unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE), "")
     dx, dy = [g.op(cls, translated, names=("",)) for cls in
               (unreal.MaterialExpressionDDX, unreal.MaterialExpressionDDY)]
-    return g.custom(MID_GROUND, f1, outputs=(("OutGradient", f3), ("OutRoughness", f1),
+    sun = (g.node(unreal.MaterialExpressionSkyAtmosphereLightDirection), "")
+    return g.custom(MID_GROUND, f1, outputs=(("OutGradient", f3),
                                             ("OutWeights", unreal.CustomMaterialOutputType.CMOT_FLOAT4)),
-                    Position=world, DX=dx, DY=dy, Distance=distance, Up=up, Normal=world_normal,
-                    Height=z, HeightDX=dzx, HeightDY=dzy, Weights=weights, Climate=climate, Cover=part(g, mask, "r"),
-                    Limestone=limestone, Relief=relief, RockDetail=rock)
+                    Position=world, DX=dx, DY=dy, Distance=distance, Up=up, Normal=world_normal, Sun=sun,
+                    Weights=weights, Relief=relief, RockDetail=rock)
 
 
 def shore_primitive_vector(g, name, index):
@@ -2011,9 +2011,7 @@ def ground_master():
     def planet_value(planet, valley):
         return ground_choice("PlanetGround", planet, valley)
 
-    vertex_rgb = (vertex, "RGB")
-    sand = g.custom("return saturate(1.0 - dot(Layers, 1.0));", f1, Layers=vertex_rgb)
-    vertex_weights = planet_value(join(vertex_rgb, sand), join(vertex_rgb, (vertex, "A")))
+    vertex_weights = join((vertex, "RGB"), (vertex, "A"))
     wrap = planet_value(g.scalar("GroundWrapM", 0.0, "Planet"), g.const(0.0))
     macro_length = planet_value(g.scalar("GroundMacroM", 235.0, "Planet"), g.const(235.0))
     offset = join(g.primitive_scalar("GroundOffsetX", 0, 0.0, "Planet"),
@@ -2124,8 +2122,7 @@ def ground_master():
     colour = g.lerp(colour, cover, g.mul(g.mul(use_cover, part(g, mask, "r")), cover_fade))
     colour = g.mul(colour, g.lerp(g.const(1.0), g.const(0.65), forest_bed))
     climate = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=2), "")
-    mid = planet_mid_ground(g, world, distance, planet_up, world_normal, planet_z, dzx, dzy,
-                            out_role_w, climate, mask, (vertex, "A"))
+    mid = planet_mid_ground(g, world, distance, planet_up, world_normal, out_role_w)
     palette = {name.replace("_", " ").title().replace(" ", ""): g.const3(PALETTE[name])
                for name in ("soil", "scree", "rock", "sand", "dry_cover", "wet_cover", "litter", "snow")}
     weights = ground_choice("GroundPaletteOnly", out_role_w, (mid[0], "OutWeights"))
@@ -2143,7 +2140,6 @@ def ground_master():
         """, f3, N=out_normal, Boost=g.lerp(g.const(1.0), g.const(1.6), forest_bed))
     gradient = g.transform((mid[0], "OutGradient"), "WORLD", "TANGENT")
     albedo = planet_value(g.mul(albedo, mid), albedo)
-    rough = planet_value(g.saturate(g.sub(rough, (mid[0], "OutRoughness"))), rough)
     normal = planet_value(g.custom("return normalize(N - float3(G.xy, 0));", f3, N=normal, G=gradient), normal)
 
     def orbit_map(parameter, fallback, sampler):

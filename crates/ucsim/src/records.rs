@@ -1123,9 +1123,8 @@ pub struct UcPlanetTile {
 /// UC_CAP_PLANET: one tile post, a plain output array element fixed for the major. `position_mm`: in the tile's
 /// radial frame, binary32, centred at the middle post. `height_mm`: above the reference sphere. `record`: the
 /// painted surface shares — soil, scree, rock, sand, cover, litter, moisture, warmth, each 0..255 of the post (the
-/// four layers sum to 255). `rock_tint`: the landscape's warm tint in sRGB steps of the rock's red channel.
-/// `limestone`: 255 for limestone, zero otherwise. Positions are in millimetres. Row-major in the tile;
-/// the four border corners stay zero.
+/// four layers sum to 255). `rock_tint`: the landscape's warm tint in sRGB steps of the rock's red channel. All
+/// millimetres. Row-major in the tile; the four border corners stay zero.
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UcPlanetPost {
@@ -1133,8 +1132,7 @@ pub struct UcPlanetPost {
     pub height_mm: i32,
     pub record: [u8; 8],
     pub rock_tint: i8,
-    pub limestone: u8,
-    pub reserved: [u8; 6],
+    pub reserved: [u8; 7],
 }
 
 /// UC_CAP_PLANET: one orbit map texel, a plain output array element fixed for the major, row-major over the face.
