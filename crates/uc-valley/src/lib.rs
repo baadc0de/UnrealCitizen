@@ -3,6 +3,8 @@
 
 mod integer;
 mod kit;
+mod land_shape;
+mod patch;
 mod placement;
 mod rotation;
 mod scatter;
@@ -22,6 +24,8 @@ use placement::{Instance, Placement};
 use terrain::{FULL, SMALL, Spec, Terrain};
 
 pub use terrain::Grid;
+pub use patch::PatchTerrain;
+pub use uc_planet::erode::Landscape;
 
 pub struct Valley {
     key: Key,
@@ -149,9 +153,10 @@ impl Valley {
     /// Render inputs for the viewer. It needs no rules pack or contact proxies.
     pub fn bake_patch(
         &self,
+        patch: &PatchTerrain,
         progress: impl FnMut(f32, &str) -> Result<()>,
     ) -> Result<BTreeMap<&'static str, Vec<u8>>> {
-        let (manifest, mut files, _) = self.bake_files(FULL, false, progress)?;
+        let (manifest, mut files, _) = self.bake_files(FULL, Some(patch), progress)?;
         manifest.write(&mut files)?;
         Ok(files)
     }
@@ -165,7 +170,7 @@ impl Valley {
             grid.name()
         );
         let mut placement = Placement::new(terrain, &self.kit);
-        let instances = placement.tile(grid, ix, iy)?;
+        let instances = placement.tile(grid, ix, iy, None)?;
         self.contact_tile(&placement.terrain, grid, ix, iy, instances)
     }
 
@@ -190,7 +195,7 @@ impl Valley {
             !scenario_id.trim().is_empty(),
             "the valley needs a scenario id"
         );
-        let (mut manifest, mut files, objects) = self.bake_files(specs, true, |_, _| Ok(()))?;
+        let (mut manifest, mut files, objects) = self.bake_files(specs, None, |_, _| Ok(()))?;
         let bundle = bundle(format!("{scenario_id}.valley"), self.kit.gravity_um_s2, objects);
         let pack = bundle.encode()?;
         let pack_digest = blake3::Hash::from_bytes(pack[pack.len() - 32..].try_into()?);
@@ -202,14 +207,14 @@ impl Valley {
     fn bake_files(
         &self,
         specs: [Spec; 2],
-        with_contact: bool,
+        patch: Option<&PatchTerrain>,
         mut progress: impl FnMut(f32, &str) -> Result<()>,
     ) -> Result<(Manifest, BTreeMap<&'static str, Vec<u8>>, Vec<Object>)> {
         progress(0.0, "Baking terrain")?;
-        let mut terrain = if with_contact {
-            Terrain::new(&self.key, &self.kit, specs)
-        } else {
-            Terrain::viewer_patch(&self.key, &self.kit)
+        let with_contact = patch.is_none();
+        let mut terrain = match patch {
+            Some(patch) => Terrain::viewer_patch(&self.key, &self.kit, patch),
+            None => Terrain::new(&self.key, &self.kit, specs),
         };
         let grids = [Grid::Core, Grid::Ring, Grid::Far];
         for (index, grid) in grids.into_iter().enumerate() {
@@ -246,6 +251,7 @@ impl Valley {
         let mut objects = Vec::new();
         let mut contact = Vec::new();
         let mut instances = Vec::new();
+        let mut crown_templates = Vec::new();
         let mut tiles = Vec::new();
         let mut triangles = 0;
         let grids = placement.terrain.grids();
@@ -261,7 +267,8 @@ impl Valley {
                     if !placement.terrain.has_tile(grid, ix, iy) {
                         continue;
                     }
-                    let placed = placement.tile(grid, ix, iy)?;
+                    let crowns = (!with_contact && grid != Grid::Core).then_some(&mut crown_templates);
+                    let placed = placement.tile(grid, ix, iy, crowns)?;
                     let row = TileRow { grid, ix, iy, first: instances.len() / 32, count: placed.len() };
                     for &item in &placed {
                         item.append(&mut instances);
@@ -286,6 +293,14 @@ impl Valley {
         }
         if with_contact {
             files.insert("contact.bin", contact);
+        } else {
+            let [ring, far] = placement::bake_canopy(&placement.terrain, || progress(1.0, "Painting distant canopy"))?;
+            files.insert("canopy_ring.bin", ring);
+            files.insert("canopy_far.bin", far);
+            let crowns = placement.bake_crowns(&crown_templates, || progress(1.0, "Scattering distant crowns"))?;
+            if !crowns.is_empty() {
+                files.insert("crowns.bin", crowns);
+            }
         }
         files.insert("instances.bin", instances);
         let manifest = Manifest {
@@ -368,6 +383,40 @@ pub fn witness() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewer_tile_repeats_height_paint_and_instances() {
+        let valley = Valley::parse(
+            include_bytes!("../tests/fixtures/key.json"),
+            include_bytes!("../tests/fixtures/kit_min/kit.json"),
+        ).unwrap();
+        let bake = || {
+            let patch = PatchTerrain::small(Landscape::Fluvial, valley.key.seed);
+            let terrain = Terrain::viewer_patch(&valley.key, &valley.kit, &patch);
+            let grid = Grid::Ring;
+            let spec = terrain.spec(grid);
+            let [ix, iy] = [4, 5];
+            let mut out = Vec::new();
+            for y in iy * spec.tile_quads..=(iy + 1) * spec.tile_quads {
+                for x in ix * spec.tile_quads..=(ix + 1) * spec.tile_quads {
+                    out.extend(terrain.height(grid, x, y).to_le_bytes());
+                    out.extend(terrain.weights(grid, x, y));
+                }
+            }
+            let mut placement = Placement::new(terrain, &valley.kit);
+            for instance in placement.tile(grid, ix, iy, None).unwrap() {
+                instance.append(&mut out);
+            }
+            out
+        };
+        let first = bake();
+        assert!(first.len() > 65 * 65 * 8, "the tile should contain instances");
+        assert_eq!(first, bake());
+        assert_eq!(
+            blake3::hash(&first).to_hex().as_str(),
+            "c7a7d1c2b1d912cf4f346dfd7d8ed7ffa847635b119d93cc133b2749f14922f2",
+        );
+    }
 
     #[test]
     fn same_level_crowns_drop_both_blocking_logs() {

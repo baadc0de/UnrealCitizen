@@ -26,6 +26,7 @@ import unreal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from planet_ground import FACE, FACE_FRAME, FACE_GRADIENTS, GROUND_SAMPLE, NEAR_COLOUR, PALETTE, ROCK_AXES, WRAP
+from planet_mid_ground import MID_GROUND
 from planet_sea import SEA_CONSTANTS, SEA_FOAM_INCLUDE, SEA_INCLUDE, SEA_SHORE_INCLUDE, SEA_SURFACE, SEA_WPO
 from sea_foam import foam_png
 
@@ -1663,9 +1664,8 @@ TileNoise noise;
 float fine = noise.value(UV / 3.2, (int)round(Wrap / 3.2));
 float medium = noise.value((UV + 53) / 32, (int)round(Wrap / 32));
 float broad = noise.value(UV / Macro, (int)round(Wrap / Macro));
-return float2(0.84 + 0.16 * medium + 0.16 * broad,
-              0.17 * fine + 0.24 * medium + 0.18 * broad - 0.295);"""
-
+return float4(0.84 + 0.16 * medium + 0.16 * broad,
+              0.17 * fine + 0.24 * medium + 0.18 * broad - 0.295, medium, broad);"""
 
 def part(g, value, channel):
     return g.op(unreal.MaterialExpressionComponentMask, value, names=("",), **{c: c == channel for c in "rgba"})
@@ -1943,6 +1943,30 @@ def ground_array(name, source, compression=None, srgb=None):
     return texture
 
 
+def planet_mid_ground(g, world, distance, up, world_normal, weights):
+    f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
+    f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
+    path = TEX + "/T_SC_GroundReliefDefault"
+    fallback = unreal.load_asset(path) if eal.does_asset_exist(path) else None
+    if not fallback:
+        fallback = tools.create_asset("T_SC_GroundReliefDefault", TEX, unreal.VolumeTexture, unreal.VolumeTextureFactory())
+        fallback.set_editor_property("srgb", False)
+        eal.save_loaded_asset(fallback)
+    relief = (g.node(unreal.MaterialExpressionTextureObjectParameter, parameter_name="GroundRelief",
+                     texture=fallback, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR, group="Planet"), "")
+    rock = (g.node(unreal.MaterialExpressionTextureObjectParameter, parameter_name="GroundRockDetail",
+                   texture=g.grey_linear, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR, group="Planet"), "")
+    translated = (g.node(unreal.MaterialExpressionWorldPosition, world_position_shader_offset=
+                         unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE), "")
+    dx, dy = [g.op(cls, translated, names=("",)) for cls in
+              (unreal.MaterialExpressionDDX, unreal.MaterialExpressionDDY)]
+    sun = (g.node(unreal.MaterialExpressionSkyAtmosphereLightDirection), "")
+    return g.custom(MID_GROUND, f1, outputs=(("OutGradient", f3),
+                                            ("OutWeights", unreal.CustomMaterialOutputType.CMOT_FLOAT4)),
+                    Position=world, DX=dx, DY=dy, Distance=distance, Up=up, Normal=world_normal, Sun=sun,
+                    Weights=weights, Relief=relief, RockDetail=rock)
+
+
 def shore_primitive_vector(g, name, index):
     parts = [g.primitive_scalar(name + channel, index + i, 0.0, "Sea") for i, channel in enumerate("XYZ")]
     append = unreal.MaterialExpressionAppendVector
@@ -1986,6 +2010,7 @@ def ground_master():
     def planet_value(planet, valley):
         return ground_choice("PlanetGround", planet, valley)
 
+    vertex_weights = join((vertex, "RGB"), (vertex, "A"))
     wrap = planet_value(g.scalar("GroundWrapM", 0.0, "Planet"), g.const(0.0))
     macro_length = planet_value(g.scalar("GroundMacroM", 235.0, "Planet"), g.const(235.0))
     offset = join(g.primitive_scalar("GroundOffsetX", 0, 0.0, "Planet"),
@@ -2003,7 +2028,7 @@ def ground_master():
     dx, dy = gradients(uv0)
     detail = g.custom("return 1.0 - smoothstep(5000.0, 30000.0, D);", f1, D=distance)
     grain = g.custom("return lerp(0.32, 1.0, 1.0 - smoothstep(4000.0, 35000.0, D));", f1, D=distance)
-    macro = g.custom(GROUND_MACRO, f2, UV=uv, Wrap=wrap, Macro=macro_length)
+    macro = g.custom(GROUND_MACRO, f4, UV=uv, Wrap=wrap, Macro=macro_length)
 
     planet_up = g.normalize(world)
     up = planet_value(planet_up, g.const3((0.0, 0.0, 1.0)))
@@ -2058,7 +2083,7 @@ def ground_master():
         outputs=(("OutNormal", f3), ("OutRoleW", f4)),
         UV0=uv0, UV=uv, RawUV=raw_uv, DX=dx, DY=dy, Z=z, DZX=dzx, DZY=dzy,
         Wrap=wrap, D=distance, Detail=detail, Grain=grain, Breakup=part(g, macro, "g"),
-        VertexW=join((vertex, "RGB"), (vertex, "A")),
+        VertexW=vertex_weights,
         WorldNormal=world_normal, Up=up, RockAxesW=rock_weights,
         Atlas=atlas_tex,
         AtlasSlot=g.primitive_scalar("GroundAtlasSlot", 3, 0.0, "Layers"),
@@ -2096,19 +2121,43 @@ def ground_master():
     colour = g.lerp(colour, cover, g.mul(g.mul(use_cover, part(g, mask, "r")), cover_fade))
     colour = g.mul(colour, g.lerp(g.const(1.0), g.const(0.65), forest_bed))
     climate = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=2), "")
+    mid = planet_mid_ground(g, world, distance, planet_up, world_normal, out_role_w)
     palette = {name.replace("_", " ").title().replace(" ", ""): g.const3(PALETTE[name])
                for name in ("soil", "scree", "rock", "sand", "dry_cover", "wet_cover", "litter", "snow")}
-    near = g.custom(NEAR_COLOUR, f3, Weights=out_role_w, Cover=mask, Climate=climate, **palette)
+    weights = ground_choice("GroundPaletteOnly", out_role_w, (mid[0], "OutWeights"))
+    near = g.custom(NEAR_COLOUR, f3, Weights=weights, Painted=out_role_w, Cover=mask,
+                    Climate=climate, **palette)
     colour = g.mul(planet_value(near, colour), part(g, macro, "r"))
     albedo = g.lerp(colour, g.custom(OVERLAY, f3, A=out_light, B=colour), grain)
     # The game adds the picture's roughness to the layer's, both as GGX alpha, the square of ours.
     fine = g.gloss_to_roughness(g.lerp(g.const(0.0), out_smooth, detail))
     rough = g.sqrt(g.saturate(g.add(g.mul(fine, fine), g.scalar("Roughness", 0.8, "Ground"))))
     rough = g.lerp(rough, g.const(1.0), forest_bed)
+    # The woodland floor fills the gaps between distant trees and the woods beyond them.
+    use_canopy = planet_value(g.const(0.0), g.scalar("UseCanopyWeights", 0.0, "Ground"))
+    canopy = g.mul(use_canopy, part(g, climate, "r"))
+    far_ground = g.custom("""
+        float DistanceM = DistanceCm * 0.01;
+        return smoothstep(90000.0, 230400.0, min(DistanceM * DistanceM, dot(UV, UV)));
+        """, f1, DistanceCm=distance, UV=uv)
+    has_colour = g.scalar("UseCrownColour", 0.0, "Ground")
+    mean_crown = g.lerp(cover, g.vector("MeanCrownColour", (0.0, 0.0, 0.0), "Ground"), has_colour)
+    groups = part(g, macro, "b")
+    canopy_mix = g.custom("""
+        float Broken = Field + (Groups - 0.5) * 0.24 * saturate(Field * 6.0);
+        return Far * smoothstep(0.015, 0.58, Broken);
+        """, f1, Field=canopy, Groups=groups, Far=far_ground)
+    shade = g.lerp(g.const(0.48), g.const(0.71), groups)
+    albedo = g.lerp(albedo, g.mul(mean_crown, shade), canopy_mix)
+    rough = g.lerp(rough, g.const(0.96), canopy_mix)
     normal = g.custom("""
         float2 xy = N.xy * Boost;
         return float3(xy, sqrt(max(1e-6, 1.0 - min(dot(xy, xy), 0.9999))));
         """, f3, N=out_normal, Boost=g.lerp(g.const(1.0), g.const(1.6), forest_bed))
+    normal = g.lerp(normal, g.const3((0.0, 0.0, 1.0)), g.mul(canopy_mix, g.const(0.6)))
+    gradient = g.transform((mid[0], "OutGradient"), "WORLD", "TANGENT")
+    albedo = planet_value(g.mul(albedo, mid), albedo)
+    normal = planet_value(g.custom("return N - float3(G.xy, 0);", f3, N=normal, G=gradient), normal)
 
     def orbit_map(parameter, fallback, sampler):
         node = g.node(unreal.MaterialExpressionTextureSampleParameter2DArray, parameter_name=parameter,
@@ -2126,12 +2175,12 @@ def ground_master():
     fade = g.custom("return smoothstep(Start, End, D * 0.01);", f1, D=distance,
                     Start=g.scalar("BodyFadeStartM", 150000.0, "Planet"), End=g.scalar("BodyFadeEndM", 300000.0, "Planet"))
     albedo = ground_choice("PlanetBody", g.lerp(albedo, body_albedo, fade), albedo)
-    normal = ground_choice("PlanetBody", g.normalize(g.lerp(normal, body_normal, fade)), normal)
+    normal = ground_choice("PlanetBody", g.normalize(g.lerp(normal, body_normal, fade)),
+                           planet_value(g.normalize(normal), normal))
     albedo = ground_choice("GroundPaletteOnly", g.mul(near, part(g, macro, "r")), albedo)
     rough = ground_choice("GroundPaletteOnly", g.const(0.76), rough)
     normal = ground_choice("GroundPaletteOnly", g.const3((0.0, 0.0, 1.0)), normal)
     albedo, rough, normal = g.weather(g.conserve(albedo, f0), rough, normal, exterior_gated=False)
-    shore_layers = join((vertex, "RGB"), (vertex, "A"))
     shore_cpd = SEA_CONSTANTS["ground_shore_cpd"]
 
     shore = g.custom("""
@@ -2160,7 +2209,7 @@ def ground_master():
         float3 saturatedSand = Dry * lerp(1.0, SCShoreWetTint, wet);
         return lerp(lerp(saturatedSand, sediment, edge), 0.61, rim);
         """, f3, outputs=(("OutRough", f1), ("OutNormal", f3)), Dry=albedo, Rough=rough, Normal=normal, Distance=distance,
-        Local=local, Dx=dx, Dy=dy, Layers=shore_layers, BiasM=g.const(SEA_CONSTANTS["surface_bias_m"]),
+        Local=local, Dx=dx, Dy=dy, Layers=vertex_weights, BiasM=g.const(SEA_CONSTANTS["surface_bias_m"]),
         TileCell=shore_primitive_vector(g, "ShoreTileCell", shore_cpd + 1),
         TileOffset=shore_primitive_vector(g, "ShoreTileOffset", shore_cpd + 4),
         TileX=shore_primitive_vector(g, "ShoreTileAxisX", shore_cpd + 7),
@@ -2174,7 +2223,9 @@ def ground_master():
     albedo = planet_value(shore, albedo)
     rough = planet_value((shore[0], "OutRough"), rough)
     normal = planet_value((shore[0], "OutNormal"), normal)
-    g.slab(albedo, f0, None, rough, normal)
+    # Suppress the bright grazing glints where the distant mesh smooths the forest's ridges.
+    specular = g.mul(f0, g.lerp(g.const(1.0), g.const(0.025), g.mul(use_canopy, far_ground)))
+    g.slab(albedo, specular, None, rough, normal)
     return g.save()
 
 
