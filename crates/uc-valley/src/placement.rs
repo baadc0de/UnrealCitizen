@@ -230,6 +230,53 @@ impl<'a> Placement<'a> {
         Ok(instances)
     }
 
+    pub fn crown_template(&self, item: Instance) -> Option<(Instance, i64)> {
+        let mesh = &self.kit.meshes[item.mesh as usize];
+        let scale = i64::from(item.scale);
+        let height = i64::from(mesh.max_mm[2]) - i64::from(mesh.min_mm[2]);
+        (item.flags & 6 == 0 && height >= 6_000 && height * scale >= 6_000 * 10_000)
+            .then(|| (item, (2 * i64::from(mesh.crown_mm)).max(height / 2).min(height) * scale / 10_000))
+    }
+
+    /// Scatter the distant draw instances on one lattice across both grids.
+    pub fn bake_crowns(
+        &self,
+        templates: &[(Instance, i64)],
+        mut progress: impl FnMut() -> Result<()>,
+    ) -> Result<Vec<u8>> {
+        const EDGE: i32 = 18_000;
+        const RADIUS: i32 = 3_460_000;
+        let mut bytes = Vec::new();
+        if templates.is_empty() {
+            return Ok(bytes);
+        }
+        let seed = self.terrain.key.seed;
+        let extent = (RADIUS + EDGE - 1) / EDGE;
+        for iy in -extent..extent {
+            if iy % 16 == 0 { progress()?; }
+            for ix in -extent..extent {
+                let cell = Cell { level: 5, ix, iy };
+                let [ox, oy] = cell.offset(seed, EDGE);
+                let point = [ix * EDGE + ox, iy * EDGE + oy];
+                let radius = distance_from_clearing(point);
+                if !(650_000..i64::from(RADIUS)).contains(&radius) { continue; }
+                let Some(grid) = self.terrain.grid_at(point) else { continue };
+                let (z, gradient) = self.terrain.sample(grid, point);
+                let field = ForestSite::at(&self.terrain, point, z, gradient, slope_mdeg(gradient)).paint(radius);
+                let index = draw(cell.bits(seed, 2), templates.len() as i64) as usize;
+                let (mut tree, crown_mm) = templates[index];
+                let growth = ONE + mul(220_000, ramp(800_000, 2_800_000, radius));
+                if draw(cell.bits(seed, 3), ONE) >= crown_density(field, radius, mul(crown_mm, growth)) { continue; }
+                tree.position = [point[0], point[1], z];
+                tree.scale = mul(i64::from(tree.scale), growth).min(i64::from(u16::MAX)) as u16;
+                tree.flags = 0;
+                tree.wind = [0; 2];
+                tree.append(&mut bytes);
+            }
+        }
+        Ok(bytes)
+    }
+
     fn site(&self, cell: Cell, offset_salt: u32) -> Option<Site> {
         let edge = EDGES[cell.level as usize];
         let xy = [cell.ix * edge, cell.iy * edge];
@@ -775,6 +822,12 @@ impl ForestSite {
     }
 }
 
+fn crown_density(field: i64, radius: i64, crown_mm: i64) -> i64 {
+    // At 1080p and a 90 degree horizontal field of view, 960 pixels span one focal length.
+    let limit = crown_mm * 320;
+    mul(field, ramp(limit, limit - 650_000, radius))
+}
+
 /// Bake one canopy field on the far lattice. Both grids sample it at their join.
 pub(crate) fn bake_canopy(terrain: &Terrain<'_>, mut progress: impl FnMut() -> Result<()>) -> Result<[Vec<u8>; 2]> {
     let far = terrain.spec(Grid::Far);
@@ -940,5 +993,16 @@ mod tests {
         assert_eq!(floor.paint(3_500_000), 0);
         assert_eq!(ForestSite { crest: ONE, ..floor }.paint(2_000_000), 0);
         assert_eq!(ForestSite { habitat: 0, ..floor }.paint(2_000_000), 0);
+    }
+
+    #[test]
+    fn distant_tree_band_keeps_tall_trees_in_the_woodland_field() {
+        let floor = ForestSite { habitat: ONE, grove: ONE / 2, rise: 0, shelter: ONE, crest: 0 };
+        let coverage = |radius| crown_density(floor.paint(radius), radius, 10_000);
+        assert_eq!(coverage(450_000), 0);
+        assert!(coverage(1_100_000) > coverage(850_000));
+        assert!(coverage(2_000_000) > coverage(3_100_000));
+        assert_eq!(crown_density(ONE, 2_000_000, 6_000), 0);
+        assert_eq!(coverage(3_500_000), 0);
     }
 }

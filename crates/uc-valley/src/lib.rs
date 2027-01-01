@@ -251,6 +251,7 @@ impl Valley {
         let mut objects = Vec::new();
         let mut contact = Vec::new();
         let mut instances = Vec::new();
+        let mut crown_templates = Vec::new();
         let mut tiles = Vec::new();
         let mut triangles = 0;
         let grids = placement.terrain.grids();
@@ -270,6 +271,9 @@ impl Valley {
                     let row = TileRow { grid, ix, iy, first: instances.len() / 32, count: placed.len() };
                     for &item in &placed {
                         item.append(&mut instances);
+                    }
+                    if !with_contact && grid != Grid::Core {
+                        crown_templates.extend(placed.iter().filter_map(|&item| placement.crown_template(item)));
                     }
                     if with_contact {
                         let tile = self.contact_tile(&placement.terrain, grid, ix, iy, placed)?;
@@ -295,6 +299,10 @@ impl Valley {
             let [ring, far] = placement::bake_canopy(&placement.terrain, || progress(1.0, "Painting distant canopy"))?;
             files.insert("canopy_ring.bin", ring);
             files.insert("canopy_far.bin", far);
+            let crowns = placement.bake_crowns(&crown_templates, || progress(1.0, "Scattering distant crowns"))?;
+            if !crowns.is_empty() {
+                files.insert("crowns.bin", crowns);
+            }
         }
         files.insert("instances.bin", instances);
         let manifest = Manifest {

@@ -1666,60 +1666,6 @@ float broad = noise.value(UV / Macro, (int)round(Wrap / Macro));
 return float4(0.84 + 0.16 * medium + 0.16 * broad,
               0.17 * fine + 0.24 * medium + 0.18 * broad - 0.295, medium, broad);"""
 
-GROUND_CROWNS = """
-OutSlope = 0;
-if (Field <= 0.015 || Far <= 0.0) return 0;
-
-float Footprint = sqrt(length(DX) * length(DY));
-float Detail = 1.0 - smoothstep(3.0, 5.0, Footprint);
-float Density = smoothstep(0.015, 0.57, Field + (Groups - 0.5) * 0.24 * saturate(Field * 6.0));
-float2 Warp = float2(Groups - 0.5, Land - 0.5) * 9.0;
-float2 Cell = mul(float2x2(0.8, 0.6, -0.6, 0.8), UV + Warp) * 0.1;
-int2 Origin = (int2)floor(Cell + 0.5);
-float2 P = Cell - Origin;
-float Best = -1e6;
-float2 Rim = 0;
-uint Chosen = 0;
-
-[branch] if (Detail > 0.0)
-{
-    [unroll] for (int I = 0; I < 9; ++I)
-    {
-        int2 Offset = int2(I % 3, I / 3) - 1;
-        uint2 Coord = (uint2)(Origin + Offset);
-        uint H = (Coord.x * 1597334677u) ^ (Coord.y * 3812015801u);
-        H = (H ^ (H >> 16)) * 0x7feb352du;
-        H = (H ^ (H >> 15)) * 0x846ca68bu;
-        H ^= H >> 16;
-        float2 Jitter = float2(H & 255u, (H >> 8) & 255u) * (0.89 / 255.0) - 0.445;
-        float Radius = lerp(0.42, 0.73, ((H >> 16) & 255u) / 255.0);
-        float2 Delta = P - Offset - Jitter;
-        float InvRadius2 = rcp(Radius * Radius);
-        float2 Metric = (H & 65536u) != 0u ? float2(0.83, 1.20) : float2(1.20, 0.83);
-        float Cap = 1.0 - dot(Delta, Delta * Metric) * InvRadius2;
-        if (Cap > Best)
-        {
-            Best = Cap;
-            Rim = Delta * Metric * InvRadius2;
-            Chosen = H;
-        }
-    }
-
-    // The derivative of the crown height supplies the facet that faces the light.
-    OutSlope = mul(Rim, float2x2(0.8, 0.6, -0.6, 0.8)) * (0.64 * sqrt(saturate(Best)) * Detail);
-}
-
-float Rank = ((Chosen >> 24) + 0.5) / 256.0;
-float Presence = smoothstep(Rank - 0.09, Rank + 0.09, Density);
-float Shade = lerp(0.28, 0.86, smoothstep(0.0, 0.62, Best));
-float ColourRank = ((Chosen ^ (Chosen >> 11)) & 255u) / 256.0 + 0.5 / 256.0;
-float3 Colour = Mean;
-[branch] if (Detail > 0.0 && HasPalette > 0.5)
-    Colour = Texture2DSampleLevel(Palette, PaletteSampler, float2(ColourRank, 0.5), 0).rgb;
-return float4(lerp(Mean * 0.64, Colour * Shade, Detail), Far * lerp(Density, Presence, Detail));
-"""
-
-
 def part(g, value, channel):
     return g.op(unreal.MaterialExpressionComponentMask, value, names=("",), **{c: c == channel for c in "rgba"})
 
@@ -2137,30 +2083,28 @@ def ground_master():
     fine = g.gloss_to_roughness(g.lerp(g.const(0.0), out_smooth, detail))
     rough = g.sqrt(g.saturate(g.add(g.mul(fine, fine), g.scalar("Roughness", 0.8, "Ground"))))
     rough = g.lerp(rough, g.const(1.0), forest_bed)
-    # The density field chooses where crowns grow. Their relief and colour resolve only when the crowns have pixels.
+    # The woodland floor fills the gaps between distant trees and the woods beyond them.
     use_canopy = planet_value(g.const(0.0), g.scalar("UseCanopyWeights", 0.0, "Ground"))
     canopy = g.mul(use_canopy, part(g, climate, "r"))
     far_ground = g.custom("""
         float DistanceM = DistanceCm * 0.01;
         return smoothstep(90000.0, 230400.0, min(DistanceM * DistanceM, dot(UV, UV)));
         """, f1, DistanceCm=distance, UV=uv)
-    has_palette = g.scalar("UseCrownPalette", 0.0, "Ground")
-    crown_palette = g.node(unreal.MaterialExpressionTextureObjectParameter, parameter_name="CrownPalette",
-                           texture=g.white, sampler_type=ST.SAMPLERTYPE_COLOR, group="Ground")
-    mean_crown = g.lerp(cover, g.vector("MeanCrownColour", (0.0, 0.0, 0.0), "Ground"), has_palette)
-    crown_dx, crown_dy = gradients(uv)
-    crowns = g.custom(GROUND_CROWNS, f4, outputs=(("OutSlope", f2),), UV=uv, DX=crown_dx, DY=crown_dy,
-                      Field=canopy, Groups=part(g, macro, "b"), Land=part(g, macro, "a"), Far=far_ground, HasPalette=has_palette,
-                      Mean=mean_crown, Palette=(crown_palette, ""))
-    canopy_mix = part(g, crowns, "a")
-    albedo = g.lerp(albedo, g.op(unreal.MaterialExpressionComponentMask, crowns, names=("",), r=True, g=True, b=True, a=False), canopy_mix)
+    has_colour = g.scalar("UseCrownColour", 0.0, "Ground")
+    mean_crown = g.lerp(cover, g.vector("MeanCrownColour", (0.0, 0.0, 0.0), "Ground"), has_colour)
+    groups = part(g, macro, "b")
+    canopy_mix = g.custom("""
+        float Broken = Field + (Groups - 0.5) * 0.24 * saturate(Field * 6.0);
+        return Far * smoothstep(0.015, 0.58, Broken);
+        """, f1, Field=canopy, Groups=groups, Far=far_ground)
+    shade = g.lerp(g.const(0.48), g.const(0.71), groups)
+    albedo = g.lerp(albedo, g.mul(mean_crown, shade), canopy_mix)
     rough = g.lerp(rough, g.const(0.96), canopy_mix)
     normal = g.custom("""
         float2 xy = N.xy * Boost;
         return float3(xy, sqrt(max(1e-6, 1.0 - min(dot(xy, xy), 0.9999))));
         """, f3, N=out_normal, Boost=g.lerp(g.const(1.0), g.const(1.6), forest_bed))
-    crown_normal = g.custom("return normalize(float3(Slope, 1.0));", f3, Slope=(crowns[0], "OutSlope"))
-    normal = g.lerp(normal, crown_normal, canopy_mix)
+    normal = g.lerp(normal, g.const3((0.0, 0.0, 1.0)), g.mul(canopy_mix, g.const(0.6)))
 
     def orbit_map(parameter, fallback, sampler):
         node = g.node(unreal.MaterialExpressionTextureSampleParameter2DArray, parameter_name=parameter,

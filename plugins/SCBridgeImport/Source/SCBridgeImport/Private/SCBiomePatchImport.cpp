@@ -52,6 +52,7 @@ FAutoConsoleCommand FailNextBiomeCommand(TEXT("sc.Test.FailNextBiome"), TEXT("Us
 
 constexpr int32 InstanceBytes = 32;
 constexpr uint16 ContactFlag = 1, CoverFlag = 2, RockFlag = 4;
+constexpr int32 DistantCrownGroup = 8;
 constexpr int32 GroundCentreStepMm = 1280;
 constexpr double TickBudget = 0.008;
 
@@ -337,7 +338,7 @@ struct FBuild
     FSCPackageBytes UncachedTar;
     FSCMaterialDesc Ground;
     SCGroundArrays::FRuntimeData Arrays;
-    FSCDecodedTexture CrownPalette;
+    bool bHasCrownColour = false;
     FLinearColor MeanCrown = FLinearColor::Black;
     FGrid Grids[3];
     TArray<FIntVector> Tiles;
@@ -416,7 +417,7 @@ struct FBuild
             }
     }
 
-    void PrepareCrownPalette(int32 StandingHeightMm)
+    void PrepareCrownColour(int32 StandingHeightMm)
     {
         struct FCrownShare { double Area = 0., Health = 0., Season = 0.; };
         TMap<FName, FCrownShare> Shares;
@@ -439,7 +440,6 @@ struct FBuild
             }
         }
         Shares.KeySort(FNameLexicalLess());
-        TArray<TPair<double, FLinearColor>> Colours;
         double Total = 0.;
         FLinearColor Sum(0, 0, 0);
         for (const auto& [Material, Share] : Shares)
@@ -449,22 +449,11 @@ struct FBuild
             if (Colour.GetLuminance() <= 0.f) continue;
             Total += Share.Area;
             Sum += Colour * Share.Area;
-            Colours.Emplace(Total, Colour);
         }
-        if (Colours.IsEmpty()) return;
-        MeanCrown = Sum / Total;
-        CrownPalette.Width = 256;
-        CrownPalette.Height = 1;
-        CrownPalette.bSRGB = true;
-        auto& Pixels = CrownPalette.Mips.AddDefaulted_GetRef();
-        Pixels.SetNumUninitialized(CrownPalette.Width * sizeof(FColor));
-        int32 Index = 0;
-        for (int32 I = 0; I < CrownPalette.Width; ++I)
+        if (Total > 0.)
         {
-            const double Target = (I + .5) * Total / CrownPalette.Width;
-            while (Colours[Index].Key < Target) ++Index;
-            const FColor Colour = Colours[Index].Value.ToFColorSRGB();
-            FMemory::Memcpy(Pixels.GetData() + I * sizeof(FColor), &Colour, sizeof(FColor));
+            MeanCrown = Sum / Total;
+            bHasCrownColour = true;
         }
     }
 
@@ -551,8 +540,17 @@ struct FBuild
                 if (Tag != 0 && !bLitter) Living[Mesh] = true;
             }
         }
+        if (!ReadScatterFile(TEXT("instances.bin"), StandingHeightMm, false)) return false;
+        if (Source->Exists(TEXT("crowns.bin")) && !ReadScatterFile(TEXT("crowns.bin"), StandingHeightMm, true)) return false;
+        if (!Grids[2].Canopy.IsEmpty()) PrepareCrownColour(StandingHeightMm);
+        Error.Reset();
+        return true;
+    }
+
+    bool ReadScatterFile(const TCHAR* Path, int32 StandingHeightMm, bool bDistantCrown)
+    {
         TArray<uint8> Bytes;
-        if (!Source->ReadBytes(TEXT("instances.bin"), Bytes, Error)) return false;
+        if (!Source->ReadBytes(Path, Bytes, Error)) return false;
         if (Bytes.Num() % InstanceBytes != 0) return false;
         FMemoryReader Reader(Bytes);
         for (; !Reader.AtEnd(); ++Instances)
@@ -563,16 +561,15 @@ struct FBuild
             int16 Qx = 0, Qy = 0, Qz = 0, Qw = 0;
             Reader << Mesh << Flags << X << Y << Z << Qx << Qy << Qz << Qw << Scale << Health << Season << PhaseX << PhaseY;
             if (!Meshes.IsValidIndex(Mesh) || Scale == 0) return false;
-            FScatter& Group = Scatter.FindOrAdd({Mesh, Flags & CoverFlag});
             const double Size = Scale / 10000.0;
+            if (bDistantCrown && (Flags != 0 || !Living[Mesh] || Size * Meshes[Mesh].HeightMm < 6000.)) return false;
+            FScatter& Group = Scatter.FindOrAdd({Mesh, bDistantCrown ? DistantCrownGroup : Flags & CoverFlag});
             const FTransform& Transform = Group.Transforms.Emplace_GetRef(FQuat(Qx, Qy, Qz, Qw).GetNormalized(), FVector(X, Y, Z) / 10., FVector(Size));
             if ((Flags & ContactFlag) && !(Flags & CoverFlag) && ((Flags & RockFlag) || Size * Meshes[Mesh].HeightMm >= StandingHeightMm))
                 Group.Blockers.Add(Transform);
             const float Custom[] = {Health / 255.f, Season / 255.f, PhaseX / 65535.f, PhaseY / 65535.f};
             Group.CustomData.Append(Custom, UE_ARRAY_COUNT(Custom));
         }
-        if (!Grids[2].Canopy.IsEmpty()) PrepareCrownPalette(StandingHeightMm);
-        Error.Reset();
         return true;
     }
 };
@@ -850,15 +847,10 @@ private:
         }
         GroundMaterial->SetScalarParameterValue(TEXT("UseCoverWeights"), 1.f);
         GroundMaterial->SetScalarParameterValue(TEXT("UseCanopyWeights"), 1.f);
-        if (!Data->CrownPalette.Mips.IsEmpty())
+        if (Data->bHasCrownColour)
         {
-            auto* Texture = FSCTextureImporter::Create(MoveTemp(Data->CrownPalette), Place.Get());
-            if (Texture)
-            {
-                GroundMaterial->SetTextureParameterValue(TEXT("CrownPalette"), Texture);
-                GroundMaterial->SetVectorParameterValue(TEXT("MeanCrownColour"), Data->MeanCrown);
-                GroundMaterial->SetScalarParameterValue(TEXT("UseCrownPalette"), 1.f);
-            }
+            GroundMaterial->SetVectorParameterValue(TEXT("MeanCrownColour"), Data->MeanCrown);
+            GroundMaterial->SetScalarParameterValue(TEXT("UseCrownColour"), 1.f);
         }
         GroundMaterial->SetScalarParameterValue(TEXT("CoreHalfM"), Data->Grids[0].HalfMm() / 1000.f);
         Atlas.BindMaterial(*GroundMaterial.Get());
@@ -925,7 +917,13 @@ private:
                 }
                 Component->SetMaterial(I, Material);
             }
-            const bool bWind = Data->Living[Key.X];
+            const bool bDistantCrown = Key.Y == DistantCrownGroup;
+            if (bDistantCrown)
+            {
+                Component->SetCastShadow(false);
+                Component->SetVisibleInRayTracing(false);
+            }
+            const bool bWind = !bDistantCrown && Data->Living[Key.X];
             Component->SetEvaluateWorldPositionOffset(bWind);
             if (bWind) Component->SetWorldPositionOffsetDisableDistance(Key.Y ? SCPlantWind::CoverDistanceCm : 10000);
             const FTransform Local = Original->GetComponentTransform().GetRelativeTransform(Place->GetActorTransform());

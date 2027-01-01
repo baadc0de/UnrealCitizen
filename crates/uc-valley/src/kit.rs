@@ -38,6 +38,10 @@ pub(crate) struct Mesh {
     pub id: String,
     pub stem_mm: i32,
     pub crown_mm: i32,
+    #[serde(default)]
+    pub min_mm: Point,
+    #[serde(default)]
+    pub max_mm: Point,
     pub points_mm: Vec<Point>,
     pub triangles: Vec<[usize; 3]>,
 }
