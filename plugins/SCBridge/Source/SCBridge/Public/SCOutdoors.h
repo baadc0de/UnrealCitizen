@@ -59,4 +59,5 @@ private:
     TWeakObjectPtr<AActor> Ground;
     double LastWeatherTimeSec = -1.0;
     float ExposureBias = 0.f;
+    bool bSnowExposureTransition = false;
 };

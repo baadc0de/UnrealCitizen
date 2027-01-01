@@ -189,8 +189,11 @@ void FSCOutdoors::AdvanceWeather(double DeltaSec, bool bInstant)
     const float Day = FMath::SmoothStep(-0.09f, 0.26f, float(SkyState.ToSun.Z));
     const float BaseEV = bSnow ? 0.f : WeatherExposureBias[uint8(Weather)];
     const float Desired = BaseEV + FMath::Lerp(FMath::Min(0.05f, SnowEV), SnowEV, Day);
-    ExposureBias = Surface.bLow ? 0.f : bInstant ? Desired :
+    const bool bHasSnow = bSnow || Surface.SnowAmount > 0.f;
+    const bool bEase = !bInstant && (bHasSnow || bSnowExposureTransition);
+    ExposureBias = Surface.bLow ? 0.f : !bEase ? Desired :
         FMath::FInterpConstantTo(ExposureBias, Desired, float(DeltaSec), 2.f);
+    bSnowExposureTransition = !Surface.bLow && (bHasSnow || !FMath::IsNearlyEqual(ExposureBias, Desired));
     Surface.bNeedsShelter = bRaining || Surface.Wetness > 0.001f || Surface.RainIntensity > 0.001f ||
                             Surface.SnowIntensity > 0.001f || Surface.SnowAmount > 0.001f;
     if (Surface.bNeedsShelter || FSCSkyShelter::GetWetnessOverride().Get(0.f) > 0.001f ||
@@ -241,4 +244,5 @@ void FSCOutdoors::Leave()
     SkyState = {};
     LastWeatherTimeSec = -1.0;
     ExposureBias = 0.f;
+    bSnowExposureTransition = false;
 }

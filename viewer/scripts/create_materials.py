@@ -2578,9 +2578,10 @@ struct SCWetUtil
         float2 t = uv * 512.0 - 0.5;
         float2 center = floor(t + 0.5);
         float slope = dot(face, up);
-        float centerOpen = slope < 0.5 ? sampleOpen(tex, samp, uv, h, topOff, bias) : 1.0;
-        if (slope < 0.5 && centerOpen <= 0.001) return 0.0;
-        float2 gradient = slope > 0.001 ? -float2(dot(face, right), dot(face, forward)) / max(0.30, slope) : 0.0;
+        // Walls use a fixed-height bilinear check. Broaden the tent on rising faces.
+        float tilt = smoothstep(0.35, 0.65, slope);
+        float2 gradient = -float2(dot(face, right), dot(face, forward)) * (tilt / max(0.30, slope));
+        float radius = 1.0 + 0.5 * tilt;
         float texelCm = rcp(512.0 * invWidth);
         float open = 0.0, sum = 0.0;
         [unroll] for (int y = -1; y <= 1; ++y)
@@ -2589,7 +2590,7 @@ struct SCWetUtil
             {
                 float2 at = center + float2(x, y);
                 float2 delta = at - t;
-                float2 w = saturate(1.0 - abs(delta) / 1.5);
+                float2 w = saturate(1.0 - abs(delta) / radius);
                 // Neighboring taps soften the edge without extending the face under a roof.
                 float2 faceDelta = delta * min(1.0, 0.5 / max(length(delta), 0.5));
                 float slopeH = h + dot(faceDelta * texelCm, gradient);

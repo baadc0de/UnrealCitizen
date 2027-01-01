@@ -555,9 +555,10 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
             const int32 DryGate = Code.Find(TEXT("|| Exterior <= 0.001 ||"));
             TestTrue(TEXT("DirtExterior zero returns before sampling shelter, even on a ship"),
                 DryGate >= 0 && DryGate < Code.Find(TEXT("return Albedo;")) && !Code.Contains(TEXT("float surfaceGate")));
-            TestTrue(TEXT("hull filtering caps the extrapolation and checks the roof above steep faces"),
+            TestTrue(TEXT("hull filtering caps the extrapolation and uses fixed-height taps on steep faces"),
                 Code.Contains(TEXT("min(1.0, 0.5 / max(length(delta), 0.5))")) &&
-                Code.Contains(TEXT("if (slope < 0.5 && centerOpen <= 0.001) return 0.0;")));
+                Code.Contains(TEXT("float tilt = smoothstep(0.35, 0.65, slope);")) &&
+                Code.Contains(TEXT("tilt / max(0.30, slope)")));
             TestTrue(TEXT("weather evaluates the visible face and returns the original normal convention"),
                 Code.Contains(TEXT("float side = Parameters.TwoSidedSign;")) &&
                 Code.Contains(TEXT("normalize(Parameters.TangentToWorld[2]) * side")) &&
@@ -579,14 +580,15 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
             GridPhase(Position, {0.91, 0.41}, 66.), GridPhase(Position + TileShift, {0.91, 0.41}, 66.), 1e-10);
         const auto SampleRoof = [](double Degrees, double Bias) {
             const double Radians = FMath::DegreesToRadians(Degrees);
-            const double Rise = FSCSkyShelter::TexelCm * 0.5 * (Degrees < 90.0 ? FMath::Tan(Radians) : 0.0);
+            const double Slope = FMath::Cos(Radians);
+            const double Tilt = FMath::SmoothStep(0.35, 0.65, Slope);
+            const double Rise = FSCSkyShelter::TexelCm * 0.5 * Tilt * FMath::Sin(Radians) / FMath::Max(0.30, Slope);
             // Highest offset a face 40 cm under the roof could contribute to any tap.
             return FMath::SmoothStep(-Bias - 4.0, -Bias + 2.0, -40.0 + Rise);
         };
         TestEqual(TEXT("a vertical (1,0,0) wall 40 cm below a roof gets no slope correction"), SampleRoof(90., 8.), 0.);
         TestEqual(TEXT("70-degree wall 40 cm below a roof blocks snow at every tap"), SampleRoof(70., 12.), 0.);
-        TestEqual(TEXT("the center tap also blocks rain on the 70-degree wall with its full wetting bias"),
-            FMath::SmoothStep(-32., -26., -40.), 0.);
+        TestEqual(TEXT("the 70-degree wall also blocks rain at every tap with its full wetting bias"), SampleRoof(70., 28.), 0.);
         for (const double Winding : {-1., 1.})
         {
             const auto Slope = [Winding](double Side) { return Winding * Side; };
