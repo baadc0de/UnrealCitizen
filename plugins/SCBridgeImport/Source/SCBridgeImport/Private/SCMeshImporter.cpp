@@ -167,8 +167,9 @@ void CutLeaves(const FSCPackageSource& Source, TConstArrayView<const FSCMaterial
             {
                 int32 Cut;
                 const bool bStalkOnly = LeafTurn == FSCMeshImporter::ELeafTurn::Stalk || LeafTurn == FSCMeshImporter::ELeafTurn::LegacyStalk;
-                if (!Tree || LeafWindTags.IsEmpty() || !bVegetation || LeafTurn == FSCMeshImporter::ELeafTurn::None ||
-                    (bStalkOnly && bRootBend))
+                const bool bPatch = LeafTurn == FSCMeshImporter::ELeafTurn::Patch;
+                if ((!Tree && !bPatch) || LeafWindTags.IsEmpty() || !bVegetation || LeafTurn == FSCMeshImporter::ELeafTurn::None ||
+                    ((bStalkOnly || bPatch) && bRootBend))
                     Cut = SCLeafOutline::Cut(Out.Description, Slot, Image->Fine, Mask->Limit, Error,
                         &Image->Coarse, Out.TriangleNodes, LeafCache, Image->Hash);
                 else
@@ -182,7 +183,7 @@ void CutLeaves(const FSCPackageSource& Source, TConstArrayView<const FSCMaterial
                     if (Cut != INDEX_NONE)
                     {
                         const int32 Blades = SCLeafWind::Apply(Out.Description, Group, Atlas, Out.TriangleNodes, Owners, LeafWindTags,
-                            *Tree, bStalkOnly, bLegacy, Out.bUnsafeLeafTurn);
+                            Tree, bStalkOnly, bLegacy, Out.bUnsafeLeafTurn);
                         if (Blades)
                         {
                             Out.RigidLeafSlots.Add(Slot);
@@ -731,13 +732,14 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
         Out.bHasTangents = true;
     }
     if (Tree && !SCTreeBoneGeometry::Prepare(Out, MaskedSlots, *Tree, TreeBudget, SprayBudget, Error)) return false;
+    const bool bPatchPlant = Out.bPlant && LeafTurn == ELeafTurn::Patch;
     if (Out.bPlant && CVarCutLeaves.GetValueOnAnyThread() != 0)
     {
         // The cutter copies one tag per face. Carry both the rig node and part through that tag for the proof.
         TArray<FIntPoint> Tags;
-        if (Tree)
+        if (Tree || bPatchPlant)
             for (auto& Pair : Out.TriangleNodes)
-                Pair.Value = Tags.Add({Pair.Value, Tree->RenderParts.FindRef(Pair.Key)});
+                Pair.Value = Tags.Add({Pair.Value, Tree ? Tree->RenderParts.FindRef(Pair.Key) : INDEX_NONE});
         CutLeaves(Source, Sidecars, MaskedSlots, Out, LeafCache, Tags, Tree, LeafTurn);
         if (Tree)
         {
@@ -749,6 +751,28 @@ bool FSCMeshImporter::Derive(const FSCPackageSource& Source, const FString& Path
                 Pair.Value = Tag.X;
             }
         }
+        else if (bPatchPlant)
+            for (auto& Pair : Out.TriangleNodes) Pair.Value = Tags.IsValidIndex(Pair.Value) ? Tags[Pair.Value].X : INDEX_NONE;
+    }
+    if (bPatchPlant)
+    {
+        // A common height curve keeps the feet anchored even when a mesh's authored flexibility is uniform.
+        FStaticMeshAttributes PatchAttrs(Out.Description);
+        const auto PatchPositions = PatchAttrs.GetVertexPositions();
+        auto PatchUVs = PatchAttrs.GetVertexInstanceUVs();
+        FBox Bounds(ForceInit);
+        for (const FVertexID Vertex : Out.Description.Vertices().GetElementIDs()) Bounds += FVector(PatchPositions[Vertex]);
+        const double Height = FMath::Max(Bounds.GetSize().Z, 1.0);
+        for (const FPolygonGroupID Group : Out.Description.PolygonGroups().GetElementIDs())
+            if (!Out.RigidLeafSlots.Contains(Group.GetValue()))
+                for (const FTriangleID Face : Out.Description.GetPolygonGroupTriangles(Group))
+                    for (const FVertexInstanceID Corner : Out.Description.GetTriangleVertexInstances(Face))
+                    {
+                        const float Flex = float(FMath::Clamp((PatchPositions[Out.Description.GetVertexInstanceVertex(Corner)].Z - Bounds.Min.Z) / Height, 0.0, 1.0));
+                        PatchUVs.Set(Corner, 2, FVector2f(Flex, 0.f));
+                        const FVector2f Detail = PatchUVs.Get(Corner, 3);
+                        PatchUVs.Set(Corner, 3, FVector2f(FMath::Min(Detail.X, Flex), Detail.Y));
+                    }
     }
     if (Tree) SCTreeBoneGeometry::ReadWeights(Out, *Tree, SprayBudget > 0 && !Tree->Parts.IsEmpty());
     Out.bHasGeometry = Out.Description.Triangles().Num() > 0;

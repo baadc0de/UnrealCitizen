@@ -130,7 +130,7 @@ pub(crate) struct Limit {
 pub(crate) fn read(key: &[u8], kit: &[u8]) -> Result<(Key, Kit)> {
     let key: Key = serde_json::from_slice(key).context("reading the valley key")?;
     let kit: Kit = serde_json::from_slice(kit).context("reading the climate kit")?;
-    ensure!(kit.version == 1, "unsupported kit version {}", kit.version);
+    ensure!(matches!(kit.version, 1 | 2), "unsupported kit version {}", kit.version);
     ensure!(kit.key == key, "kit key differs from the valley key");
     ensure!(
         key.soil < 64 && key.region < 64,

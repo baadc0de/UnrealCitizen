@@ -1,32 +1,38 @@
-// WP-W10 PR 1: pack 1..32 ground layers into 3 UTexture2DArrays for M_SC_Ground (SCGroundArrays.h).
+// Decode and pack the ground layers for prep and runtime places.
 #include "SCGroundArrays.h"
 #include "Engine/Texture2DArray.h"
-#include "Materials/MaterialInstanceConstantBuildData.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/SecureHash.h"
 #include "PixelFormat.h"
+#if WITH_EDITOR
+#include "Materials/MaterialInstanceConstantBuildData.h"
 #include "RenderCooker/TextureBuildData.h"
+#endif
 #include "SCBridgeClient.h"
 #include "SCPackageSource.h"
 #include "SCTextureImporter.h"
+#include "TextureResource.h"
 #include "UObject/Package.h"
 
 namespace
 {
-bool DecodeToBgra8(const FSCDecodedTexture& D, TArray64<uint8>& OutBgra, int32& OutW, int32& OutH, FString& Error)
+bool DecodeToBgra8(const FSCDecodedTexture& D, int32 MaxEdge, TArray64<uint8>& OutBgra, int32& OutW, int32& OutH, FString& Error)
 {
-    OutW = FMath::Max(1, D.Width >> D.SkipMips);
-    OutH = FMath::Max(1, D.Height >> D.SkipMips);
+    int32 Mip = D.SkipMips;
+    const int32 Count = D.IsBlocks() ? D.MipCount : D.Mips.Num();
+    while (Mip + 1 < Count && (FMath::Max(D.Width, D.Height) >> Mip) > MaxEdge) ++Mip;
+    OutW = FMath::Max(1, D.Width >> Mip);
+    OutH = FMath::Max(1, D.Height >> Mip);
     const int64 Expected = int64(OutW) * OutH * 4;
     if (!D.IsBlocks())
     {
-        if (!D.Mips.IsValidIndex(D.SkipMips) || D.Mips[D.SkipMips].Num() != Expected)
+        if (!D.Mips.IsValidIndex(Mip) || D.Mips[Mip].Num() != Expected)
         {
             Error = TEXT("unexpected uncompressed mip 0 size");
             return false;
         }
         OutBgra.SetNumUninitialized(Expected);
-        FMemory::Memcpy(OutBgra.GetData(), D.Mips[D.SkipMips].GetData(), Expected);
+        FMemory::Memcpy(OutBgra.GetData(), D.Mips[Mip].GetData(), Expected);
         return true;
     }
 
@@ -48,9 +54,9 @@ bool DecodeToBgra8(const FSCDecodedTexture& D, TArray64<uint8>& OutBgra, int32& 
         return false;
     }
     int64 Offset = D.DataOffset;
-    for (int32 I = 0; I < D.SkipMips; ++I)
+    for (int32 I = 0; I < Mip; ++I)
         Offset += int64(GPixelFormats[Fmt].Get2DTextureMipSizeInBytes(uint32(D.Width), uint32(D.Height), uint32(I)));
-    const int64 MipBytes = int64(GPixelFormats[Fmt].Get2DTextureMipSizeInBytes(uint32(D.Width), uint32(D.Height), uint32(D.SkipMips)));
+    const int64 MipBytes = int64(GPixelFormats[Fmt].Get2DTextureMipSizeInBytes(uint32(D.Width), uint32(D.Height), uint32(Mip)));
     if (Offset + MipBytes > D.Dds.Num())
     {
         Error = TEXT("truncated DDS mip 0");
@@ -101,6 +107,7 @@ void ResampleBgra8(const uint8* Src, int32 SrcW, int32 SrcH, uint8* Dst, int32 D
     }
 }
 
+#if WITH_EDITOR
 UTexture2DArray* MakeArrayAsset(UObject* Outer, const FString& PackageRoot, const FString& Name,
                                 const TArray64<uint8>& Pixels, int32 Edge, int32 Slices,
                                 bool bSRGB, TextureCompressionSettings Compression)
@@ -131,26 +138,17 @@ UTexture2DArray* MakeArrayAsset(UObject* Outer, const FString& PackageRoot, cons
     Tex->PostEditChange();
     return Tex;
 }
-} // namespace
+#endif
 
-void FSCBuiltGroundArrays::ApplyToDynamic(UMaterialInstanceDynamic& MID) const
+struct FGroundPixels
 {
-    if (Color) MID.SetTextureParameterValue(TEXT("GroundColorArray"), Color);
-    if (Normal) MID.SetTextureParameterValue(TEXT("GroundNormalArray"), Normal);
-    if (SmoothHeight) MID.SetTextureParameterValue(TEXT("GroundSmoothHeightArray"), SmoothHeight);
-}
+    TArray64<uint8> Color, Normal, SmoothHeight;
+    int32 Edge = 0;
+    FString SourceKeyPrefix;
+};
 
-void FSCBuiltGroundArrays::ApplyToConstant(FMaterialInstanceConstantBuildData& Edit) const
+bool Pack(const FSCPackageSource& Package, TConstArrayView<FSCGroundLayerDesc> Layers, bool bRuntime, FGroundPixels& Out, FString& Error)
 {
-    if (Color) Edit.SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("GroundColorArray")), Color);
-    if (Normal) Edit.SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("GroundNormalArray")), Normal);
-    if (SmoothHeight) Edit.SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("GroundSmoothHeightArray")), SmoothHeight);
-}
-
-bool SCGroundArrays::Build(const FSCPackageSource& Package, TConstArrayView<FSCGroundLayerDesc> Layers, UObject* Outer,
-                           const FString& PackageRoot, FSCBuiltGroundArrays& Out, FString& Error)
-{
-    Out = FSCBuiltGroundArrays();
     if (Layers.IsEmpty() || Layers.Num() > 32)
     {
         Error = FString::Printf(TEXT("ground arrays need 1 to 32 layers, got %d"), Layers.Num());
@@ -187,7 +185,7 @@ bool SCGroundArrays::Build(const FSCPackageSource& Package, TConstArrayView<FSCG
             return false;
         }
         FRawImage Img;
-        if (!DecodeToBgra8(D, Img.Bgra, Img.W, Img.H, Error))
+        if (!DecodeToBgra8(D, bRuntime ? 1024 : MAX_int32, Img.Bgra, Img.W, Img.H, Error))
         {
             Error = Key.Path + TEXT(": ") + Error;
             return false;
@@ -197,12 +195,12 @@ bool SCGroundArrays::Build(const FSCPackageSource& Package, TConstArrayView<FSCG
     }
 
     int32 Edge = 4;
-    const int32 Clamped = FMath::Clamp(MaxEdge > 0 ? MaxEdge : 1024, 4, 2048);
+    const int32 Clamped = FMath::Clamp(MaxEdge > 0 ? MaxEdge : 1024, 4, bRuntime ? 1024 : 2048);
     while (Edge < Clamped) Edge <<= 1;
 
     const int32 Slices = Layers.Num();
     const int64 SliceBytes = int64(Edge) * Edge * 4;
-    TArray64<uint8> ColorPx, NormalPx, SmoothHeightPx;
+    auto& [ColorPx, NormalPx, SmoothHeightPx, OutEdge, SourceKeyPrefix] = Out;
     ColorPx.SetNumUninitialized(SliceBytes * Slices);
     NormalPx.SetNumUninitialized(SliceBytes * Slices);
     SmoothHeightPx.SetNumUninitialized(SliceBytes * Slices);
@@ -244,10 +242,103 @@ bool SCGroundArrays::Build(const FSCPackageSource& Package, TConstArrayView<FSCG
         }
     }
 
+    OutEdge = Edge;
+    if (!bRuntime) SourceKeyPrefix = TEXT("GroundArrays_") + FMD5::HashAnsiString(*KeyConcat).Left(12);
+    return true;
+}
+
+UTexture2DArray* Upload(UObject& Outer, const TArray<TArray64<uint8>>& Mips, int32 Edge, int32 Slices, bool bColor)
+{
+    auto* Texture = NewObject<UTexture2DArray>(&Outer, NAME_None, RF_Transient);
+    auto* Platform = new FTexturePlatformData;
+    Texture->SetPlatformData(Platform);
+    Platform->SizeX = Platform->SizeY = Edge;
+    Platform->SetNumSlices(Slices);
+    Platform->PixelFormat = PF_B8G8R8A8;
+    Texture->bNotOfflineProcessed = true;
+    Texture->NeverStream = true;
+    Texture->SRGB = bColor;
+    Texture->AddressX = Texture->AddressY = TA_Wrap;
+    Texture->AddressZ = TA_Clamp;
+    for (const auto& Bytes : Mips)
+    {
+        auto* Mip = new FTexture2DMipMap(Edge, Edge, Slices);
+        Platform->Mips.Add(Mip);
+        Mip->BulkData.Lock(LOCK_READ_WRITE);
+        FMemory::Memcpy(Mip->BulkData.Realloc(Bytes.Num()), Bytes.GetData(), Bytes.Num());
+        Mip->BulkData.Unlock();
+        Edge >>= 1;
+    }
+    Texture->UpdateResource();
+    return Texture;
+}
+} // namespace
+
+void FSCBuiltGroundArrays::ApplyToDynamic(UMaterialInstanceDynamic& MID) const
+{
+    if (Color) MID.SetTextureParameterValue(TEXT("GroundColorArray"), Color);
+    if (Normal) MID.SetTextureParameterValue(TEXT("GroundNormalArray"), Normal);
+    if (SmoothHeight) MID.SetTextureParameterValue(TEXT("GroundSmoothHeightArray"), SmoothHeight);
+}
+
+bool SCGroundArrays::PrepareRuntime(const FSCPackageSource& Package, TConstArrayView<FSCGroundLayerDesc> Layers, FRuntimeData& Out, FString& Error)
+{
+    FGroundPixels Pixels;
+    if (!Pack(Package, Layers, true, Pixels, Error)) return false;
+    Out = {};
+    Out.Edge = Pixels.Edge;
+    Out.Slices = Layers.Num();
+    const int64 SliceBytes = int64(Out.Edge) * Out.Edge * 4;
+    TArray64<uint8>* Arrays[] = {&Pixels.Color, &Pixels.Normal, &Pixels.SmoothHeight};
+    for (int32 Array = 0; Array < UE_ARRAY_COUNT(Arrays); ++Array)
+    {
+        auto& Mips = Out.Mips[Array];
+        Mips.SetNum(FMath::FloorLog2(Out.Edge) + 1);
+        Mips[0] = MoveTemp(*Arrays[Array]);
+        for (int32 Slice = 0; Slice < Out.Slices; ++Slice)
+        {
+            FSCDecodedTexture Texture;
+            Texture.Width = Texture.Height = Out.Edge;
+            Texture.bSRGB = Array == 0;
+            Texture.Mips.AddDefaulted_GetRef().Append(Mips[0].GetData() + Slice * SliceBytes, SliceBytes);
+            FSCTextureImporter::BuildMips(Texture);
+            for (int32 Mip = 1; Mip < Mips.Num(); ++Mip) Mips[Mip].Append(Texture.Mips[Mip]);
+        }
+    }
+    return true;
+}
+
+FSCBuiltGroundArrays SCGroundArrays::InstallRuntime(const FRuntimeData& Data, UObject& Outer)
+{
+    check(IsInGameThread());
+    FSCBuiltGroundArrays Arrays;
+    Arrays.Edge = Data.Edge;
+    Arrays.Color = Upload(Outer, Data.Mips[0], Data.Edge, Data.Slices, true);
+    Arrays.Normal = Upload(Outer, Data.Mips[1], Data.Edge, Data.Slices, false);
+    Arrays.SmoothHeight = Upload(Outer, Data.Mips[2], Data.Edge, Data.Slices, false);
+    return Arrays;
+}
+
+#if WITH_EDITOR
+void FSCBuiltGroundArrays::ApplyToConstant(FMaterialInstanceConstantBuildData& Edit) const
+{
+    if (Color) Edit.SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("GroundColorArray")), Color);
+    if (Normal) Edit.SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("GroundNormalArray")), Normal);
+    if (SmoothHeight) Edit.SetTextureParameterValueEditorOnly(FMaterialParameterInfo(TEXT("GroundSmoothHeightArray")), SmoothHeight);
+}
+
+bool SCGroundArrays::Build(const FSCPackageSource& Package, TConstArrayView<FSCGroundLayerDesc> Layers, UObject* Outer,
+                           const FString& PackageRoot, FSCBuiltGroundArrays& Out, FString& Error)
+{
+    Out = {};
+    FGroundPixels Pixels;
+    if (!Pack(Package, Layers, false, Pixels, Error)) return false;
+    const int32 Edge = Pixels.Edge, Slices = Layers.Num();
     Out.Edge = Edge;
-    Out.SourceKeyPrefix = TEXT("GroundArrays_") + FMD5::HashAnsiString(*KeyConcat).Left(12);
-    Out.Color = MakeArrayAsset(Outer, PackageRoot, TEXT("T_SC_GroundColorArray"), ColorPx, Edge, Slices, true, TC_Default);
-    Out.Normal = MakeArrayAsset(Outer, PackageRoot, TEXT("T_SC_GroundNormalArray"), NormalPx, Edge, Slices, false, TC_Normalmap);
-    Out.SmoothHeight = MakeArrayAsset(Outer, PackageRoot, TEXT("T_SC_GroundSmoothHeightArray"), SmoothHeightPx, Edge, Slices, false, TC_Normalmap);
+    Out.SourceKeyPrefix = MoveTemp(Pixels.SourceKeyPrefix);
+    Out.Color = MakeArrayAsset(Outer, PackageRoot, TEXT("T_SC_GroundColorArray"), Pixels.Color, Edge, Slices, true, TC_Default);
+    Out.Normal = MakeArrayAsset(Outer, PackageRoot, TEXT("T_SC_GroundNormalArray"), Pixels.Normal, Edge, Slices, false, TC_Normalmap);
+    Out.SmoothHeight = MakeArrayAsset(Outer, PackageRoot, TEXT("T_SC_GroundSmoothHeightArray"), Pixels.SmoothHeight, Edge, Slices, false, TC_Normalmap);
     return Out.Color && Out.Normal && Out.SmoothHeight;
 }
+#endif

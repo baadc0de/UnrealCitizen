@@ -277,6 +277,7 @@ mod tests {
             max_mm: [80, 80, height],
             stem_mm: 0,
             crown_mm: 80,
+            render_triangles: 0,
             points_mm: Vec::new(),
             triangles: Vec::new(),
         };

@@ -1416,6 +1416,7 @@ dependencies = [
  "uc-pack",
  "uc-protocol",
  "uc-rules",
+ "uc-valley",
  "uc-world-walk",
  "ucsim",
 ]

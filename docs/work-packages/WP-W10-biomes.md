@@ -152,20 +152,44 @@ shrubs/boulders (600–1,200 m), cover/grass/aquatic (80 m / 30 m, unshadowed) �
 ## 6. Outdoors as many places
 
 A viewer place becomes **`(biome, weather, hour)`** in `FSCOutdoors` + `FSCSky` (Picker UI + `/outdoors` and `/sky` RPC), keeping today's
-zero-import plain `M_SC_Outdoors` ground as the instant default. On first selection of a biome, the viewer calls a new `sc_export_kit`
-entry point in `scbridge-ffi` / `ISCArchive` to export that biome's kit from the user's own Star Citizen LIVE 5.0 install (no game data
-ships), runs `uc-valley`'s ~2 km patch generator (flat 72 m ship pad + biome hills + 4 km far ring), renders ground via the reworked
+zero-import plain `M_SC_Outdoors` ground as the instant default. The viewer calls `sc_export_biome_patch` / `ISCArchive::ExportBiomePatch`
+for the selected climate from the user's installation. The v2 kit and the files from `uc-valley`'s ~2 km patch generator (flat pad
+to 72 m from the centre, biome hills and a far ring to 4 km) share a tar. The viewer renders ground via the reworked
 `M_SC_Ground` arrays, and caches Nanite plant/rock meshes through `SCRuntimeMesh`.
 
-**First three biomes:** (1) **Forest (temperate, soil 3)** — proven in `valley_meadow`, showcases dense canopy, wind, god rays and rain;
+**First three biomes:** (1) **Forest** — the current preset samples the overlap of authored canopies and their allowed soils and regions;
 (2) **Desert (arid sand, soil 1)** — exercises the sand texture set, dune micro-relief, yucca/scrub and harsh sun; (3) **Arctic (snow)**
 — exercises the newly exported snow layers, bright-albedo exposure and snow weather before the planet needs them.
 **Weather fit:** `clear`, `broken`, `deck` and `storm` clouds work everywhere; biome presets pair `WP-Y6`'s `storm` (rain + wet surfaces:
 forest, grassland, swamp, coast), `snow` / `blizzard` (arctic, alpine, high mountain; `T < 1 °C`), a new **dust/sand haze** preset (warm
 Mie lift + low visibility, no rain — desert, arid prairie), and **low mist** (swamp, coast; `docs/07` §8).
-**Time to first picture & disk:** first pick takes **~15–25 s** (kit export 4–8 s + 2 km bake <0.5 s + parallel `SCRuntimeMesh` build of
-35–85 meshes 10–15 s, progress shown over plain ground); cached reloads take **<1.5 s**. Standalone kit disk is **~300–350 MB**,
-deduplicated in cache to **~550–650 MB** for the first 3 biomes and **~0.9–1.1 GB** (incl. processed Nanite meshes) for all 9.
+**Time to first picture & disk** targets are **~15–25 s** while the plain ground shows progress and **<1.5 s** for a cached reload.
+The cache budget is **~550–650 MB** for the first 3 biomes and **~0.9–1.1 GB** for all 9, including processed Nanite meshes.
+
+### 6.1 What the viewer can build
+
+| Step | Works at runtime | What it needs | Cost measured |
+|---|---|---|---|
+| Static Nanite build | Yes | The viewer's `SCMeshBuilder` builds and installs static meshes in Win64 game targets. Forest plants use triangle Nanite at authored LOD 2. Each connected cut leaf has one hinge and moves with the bend at that hinge. | 26.82 s total worker build time for 85 cold meshes |
+| Skinned Nanite build | Encoder only | `NaniteBuilder` takes bone indices and weights. The valley path needs `USkeletalMesh::Build`, the imported LOD model and the skeletal builder to produce the instancing bone map, fallback and render buffers. A packaged viewer has no equivalent of that pipeline. | No runtime asset build |
+| Assembly parts | Encoder only | `BuildAssemblyPart` accepts prepared geometry and `Build` accepts assembly nodes. The skeletal assembly path needs per-part geometry, material remaps and a common bone map and reference pose. The runtime static wrapper uses individual meshes. | No assembly build |
+| Wind tracks | Playback and blend | The transform provider can allocate and blend tracks at runtime from cooked clips. The valley writes animation data with the editor's animation controller and compresses the clips during prep. | No runtime clip bake |
+| Instanced skinned components | Yes with ready assets | `UInstancedSkinnedMeshComponent` needs an installed skinned render asset and provider data. The forest uses instanced static components with the shared wind collection. | 65 static scatter groups in the forest witness |
+| Ground texture arrays | Yes | The importer reads the selected DDS mips, packs smoothness and height, and uploads three transient mipmapped arrays. `M_SC_Ground` reads them with the tile layer atlas. The viewer uses BGRA8 arrays up to 1024². | 0.39 s to prepare three 1024² arrays of four layers on the cold visit |
+| Scatter | Yes | `uc-valley` emits transforms and per-instance data for the core and ring. The importer groups them by kit mesh, material and cover. | 21 ms to read and group 105,963 instances on the cold visit |
+
+The kit uses authored LOD 2, filters non-cover quad impostors, and drops one texture mip. Full-resolution grass coverage masks
+add 1 MiB, for a 97.6 MiB export.
+The viewer instances the kit's contact shapes for rocks and trunks. Cover and plants shorter than the archive's standing capsule
+are passable. Leaving a biome destroys its terrain and scatter and schedules a full purge of their transient assets.
+The Win64 game target builds the forest's plant and rock render meshes on workers and installs their Nanite data before showing
+the patch. Reopening the forest restores the meshes from the processed cache.
+The cooked Win64 Development viewer on the shared RTX 4090 opened the forest in 47.11 s with an empty processed cache.
+The 245.68 MiB cache opened in 1.44 s on a second visit and 1.27 s on a fresh launch, measured from the start of patch
+preparation. From process launch to the ready forest took 54.04 s cold and 8.09 s with the cache. From the second visit's
+RPC request to the ready poll took 2.09 s. Both cached visits restored 85 meshes and built zero.
+At eye height, 1920×1080 and 5 m/s wind, GPU time over 300 frames was 11.69 ms median and 13.75 ms p95, with 3,564 MiB
+peak process video memory. WP-W6 specifies a 16.7 ms p95 load-test target on the RTX 4090.
 
 ## 7. The work
 

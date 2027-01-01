@@ -171,6 +171,9 @@
         @{ Match = '^UCPLANET_PAINT skipped: canonical piece library is absent$'; Kind = 'gate'; Test = 'uc-planet::cost planet_paint_cost'
            Gate = 'the canonical planet piece library and an idle machine'
            Run = '& scripts/cost.ps1 -Filter planet_paint_cost' }
+        @{ Match = '^FOREST_RUNTIME skipped: no Star Citizen archive$'; Kind = 'gate'; Test = 'SCBridge.RuntimeMesh.Forest'
+           Gate = 'the Win64 Development viewer with the cooked Viewer map and a locally installed Star Citizen archive'
+           Run = '& scripts/ue_tests.ps1 -Project viewer -NoRebuild -Filter SCBridge.RuntimeMesh.Forest -RequireWitness -GameClient "<staged SCViewer.exe>"' }
         # Ordinary log lines, not test exits.
         # SCBridge.Look.QualityCapAtEpic calls ApplyMaxQuality() without ray tracing on purpose and then checks both
         # quality levels (SCQualityCapTests.cpp): this line is that call's expected output, an exercised assertion.
