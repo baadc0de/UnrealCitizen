@@ -1,5 +1,11 @@
 //! Ground layers and climate colours shared by tiles and the orbit maps.
 
+#[path = "paint/fields.rs"]
+mod fields;
+
+use fields::Local;
+pub use fields::{Biome, LandFields, RockKind, SoilKind};
+
 use super::{Planet, PostAddr, TILE_SIDE, Tile, climate, lattice};
 use crate::{
     BakeError, Progress,
@@ -10,7 +16,7 @@ use crate::{
 use std::sync::LazyLock;
 
 /// Version of the surface paint rule (`WP-W9` §5.1, stored orbit maps' key). Moves whenever painted records move.
-pub const PAINT_VERSION: u32 = 2;
+pub const PAINT_VERSION: u32 = 3;
 
 const SHORE_MM: i64 = 6_000;
 const BANK_MM: i64 = 65_000;
@@ -26,14 +32,10 @@ const ROCK_TINT: [i8; 8] = [4, -11, 12, -9, 8, 15, -3, 0];
 const PATCH_SMALL: u32 = 15; // 32 m cells in the body frame (2^-10 m)
 const PATCH_LARGE: u32 = 17; // 128 m cells in the body frame
 const PREVIEW_GRAIN: u32 = 13; // 8 m cells for the example's fine albedo variation
-const WARMTH_LOW: i64 = -1200; // centidegrees Celsius
-const WARMTH_HIGH: i64 = 3200;
 
-/// Byte shares for soil, scree, rock and sand, followed by cover, litter, moisture and warmth. The four layers sum
-/// to 255. Cover and litter are shares of the whole ground on the same 0..255 scale, not fractions of the soil
-/// layer: the living cover, and the dry litter standing in its place, both inside the soil share (cover + litter ≤
-/// soil). Moisture runs 0 dry to 255 soaked. Warmth is the adjusted temperature — the air's, moved by the sun side
-/// and by steep ground — on a byte ramp: 0 at −12 °C, 255 at 32 °C.
+/// Soil, scree, rock and sand sum to 255, with at most three active at a painted post.
+/// Cover and litter are shares of the whole ground within soil. Moisture runs 0 dry to 255 soaked.
+/// Warmth encodes the frost response in the atlas's existing 75..120 ramp.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct SurfaceRecord {
@@ -73,73 +75,129 @@ pub struct PaintInput {
     pub patch: i8,
 }
 
-fn ramp(x: i64, lo: i64, hi: i64) -> i64 {
-    let t = (x - lo).clamp(0, hi - lo) * 255 / (hi - lo);
+const fn ramp(x: i64, lo: i64, hi: i64) -> i64 {
+    let t = if x <= lo {
+        0
+    } else if x >= hi {
+        255
+    } else {
+        (x - lo) * 255 / (hi - lo)
+    };
     (t * t * (765 - 2 * t) + 32_512) / 65_025
 }
 
 /// Apply the same whole-number surface rule at any mesh or map resolution.
 pub fn record(fields: &super::SurfaceFields, input: PaintInput) -> SurfaceRecord {
-    let [base, middle, high] = fields.heights_mm.map(i64::from);
-    let altitude = high - i64::from(input.sea_mm);
-    let wet_bank = fields
-        .bed_distance_mm
-        .map_or(0, |d| 255 - ramp(d.into(), 0, BANK_MM));
-    let low_bank = wet_bank * (255 - ramp(fields.over_river_mm.into(), 2_000, DRAIN_MM)) / 255;
-    let shape = (((high - middle) * 255 / RIB_MM).clamp(-255, 255)
-        + ((middle - base) * 160 / RANGE_MM).clamp(-160, 160))
-    .clamp(-255, 255);
-    let (hollow, crest) = ((-shape).max(0), shape.max(0));
+    paint_layers(fields, &Local::new(fields, input))
+}
+
+fn paint_layers(fields: &super::SurfaceFields, local: &Local) -> SurfaceRecord {
+    let (hollow, crest, slope) = (local.hollow, local.crest, local.slope);
     let wall = i64::from(fields.wall_q16.min(65_536)) * 255 / 65_536;
-    let slope = i64::from(fields.slope_q16) * 1000 / 65_536;
-    let sun = i64::from(input.sun_side) - 128;
-    let sand = (255 - ramp(altitude, 0, SHORE_MM)).max(low_bank * 118 / 255);
+    let moisture = local.moisture();
+    let temp = i64::from(local.land.temperature_centi);
+    let depth = i64::from(local.land.soil_depth_mm);
+    let beach = (255 - ramp(local.altitude(), 0, SHORE_MM))
+        * (255 - ramp(fields.coast_m.into(), 2_500, 7_000))
+        / 255;
+    let dry_sand = (255 - ramp(moisture, 32, 99)) * ramp(temp, 550, 1700) / 255
+        * (255 - ramp(slope, 160, 620))
+        / 255;
+    let sand = beach.max(dry_sand * (255 - local.bank) / 255);
     let bedrock = fields
         .landscape
         .and_then(|id| BEDROCK.get(usize::from(id)))
         .copied()
         .unwrap_or(0);
-    let onset = ROCK_START + bedrock + hollow * 250 / 255 - crest * 125 / 255 - wall * 50 / 255;
+    let onset = ROCK_START + bedrock - i64::from(fields.rock_bias) + hollow * 250 / 255
+        - crest * 125 / 255
+        - wall * 50 / 255
+        + (depth - 900) / 14;
     let rock =
         (255 - sand) * ramp(slope, onset, onset + ROCK_RAMP) / 255 * (255 - hollow / 3) / 255;
     let scree = (255 - sand - rock) * ramp(wall, 74, 195) / 255 * ramp(slope, 230, 460) / 255
         * (255 - ramp(slope, onset - 75, onset + 55))
+        / 255
+        * (255 - ramp(sand, 16, 105))
         / 255;
-    let soil = 255 - sand - rock - scree;
-    let moisture = (57 + i64::from(input.rain) * 2 + low_bank / 3 + hollow / 5
-        - crest / 6
-        - sun / 2
-        - slope / 28
-        + i64::from(input.patch))
-    .clamp(0, 255);
-    let adjusted = i64::from(input.temperature_centi) + sun * 8 + (slope / 12).min(160);
-    let warmth = ((adjusted - WARMTH_LOW) * 255 / (WARMTH_HIGH - WARMTH_LOW)).clamp(0, 255);
-    let growth = ramp(moisture, 43, 175) * ramp(adjusted, -700, 460) / 255;
-    let cover = soil * growth / 255;
-    let litter = (soil - cover) * ramp(moisture, 17, 114) / 255;
+    let mut layers = [255 - sand - rock - scree, scree, rock, sand];
+    // Both layers reach zero where they exchange the last slot.
+    let mut floor = layers[0];
+    let mut most = 0;
+    for i in 1..layers.len() {
+        floor = floor.min(layers[i]);
+        if layers[i] > layers[most] {
+            most = i;
+        }
+    }
+    if floor > 0 {
+        let sum = 255 - 4 * floor;
+        layers = layers.map(|value| (value - floor) * 255 / sum);
+        layers[most] += 255 - layers.iter().sum::<i64>();
+    }
+    let growth = ramp(moisture, 43, 175) * ramp(temp, -700, 460) / 255;
+    let growth = growth * (120 + ramp(depth, 150, 1000) * 135 / 255) / 255;
+    let cover = layers[0] * growth / 255;
+    let litter = (layers[0] - cover) * ramp(moisture, 17, 114) / 255;
     SurfaceRecord {
-        layers: [soil as u8, scree as u8, rock as u8, sand as u8],
+        layers: layers.map(|value| value as u8),
         cover: cover as u8,
         litter: litter as u8,
         moisture: moisture as u8,
-        warmth: warmth as u8,
+        warmth: FROST_RAMP[usize::from(local.land.permanent_ice)],
     }
 }
+
+// Invert the snow ramp already read by the ground material. The rock and wetness
+// multipliers remain part of that material, so its vertex record needs no new slot.
+const FROST_RAMP: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut ice = 0;
+    let mut code = 120;
+    while ice < 256 {
+        while code > 75
+            && (255 - ramp(code, 75, 120)).abs_diff(ice)
+                >= (255 - ramp(code - 1, 75, 120)).abs_diff(ice)
+        {
+            code -= 1;
+        }
+        table[ice as usize] = code as u8;
+        ice += 1;
+    }
+    table
+};
 
 /// The sun's latitude and the position-stable dry and wet patches for a painting.
 pub struct Painter {
     sun: [f64; 2],
+    incidence: [i32; 257],
     patches: [Noise; 2],
     grain: Noise,
 }
 
 impl Painter {
     pub fn new(sun_latitude_rad: f64) -> Self {
+        let sun = [
+            libm::cos(sun_latitude_rad).abs(),
+            libm::sin(sun_latitude_rad),
+        ];
+        let incidence = std::array::from_fn(|i| {
+            let z = i as f64 / 128.0 - 1.0;
+            let a = libm::sqrt(1.0 - z * z) * sun[0];
+            let b = z * sun[1];
+            let mean = if b >= a {
+                b
+            } else if b <= -a {
+                0.0
+            } else {
+                let t = -b / a;
+                (a * libm::sqrt(1.0 - t * t) + b * libm::acos(t)) / std::f64::consts::PI
+            };
+            libm::round(mean * 510.0 * 256.0) as i32
+        });
         Self {
-            sun: [
-                libm::cos(sun_latitude_rad).abs(),
-                libm::sin(sun_latitude_rad),
-            ],
+            sun,
+            incidence,
             patches: [
                 Noise::new(0x56A1, PATCH_SMALL),
                 Noise::new(0xC318, PATCH_LARGE),
@@ -173,22 +231,14 @@ impl Painter {
         colour(sample, false).map(|c| c * contrast)
     }
 
-    fn sun_side(&self, up_z: f64, normal_z: f64) -> u8 {
-        let mean = |z: f64| {
-            let a = libm::sqrt((1.0 - z * z).max(0.0)) * self.sun[0];
-            let b = z * self.sun[1];
-            if b >= a {
-                b
-            } else if b <= -a {
-                0.0
-            } else {
-                let t = -b / a;
-                (a * libm::sqrt(1.0 - t * t) + b * libm::acos(t)) / std::f64::consts::PI
-            }
+    fn sun_side(&self, up_z: i32, normal_z: i32) -> u8 {
+        let mean = |z: i32| {
+            let t = (z + 32_768).clamp(0, 65_535);
+            let i = (t >> 8) as usize;
+            let a = self.incidence[i];
+            a + (((self.incidence[i + 1] - a) * (t & 255)) >> 8)
         };
-        (128.0 + 510.0 * (mean(normal_z) - mean(up_z)))
-            .round()
-            .clamp(0.0, 255.0) as u8
+        (128 + ((mean(normal_z) - mean(up_z) + 128) >> 8)).clamp(0, 255) as u8
     }
 
     fn surface(
@@ -196,26 +246,27 @@ impl Painter {
         planet: &Planet,
         direction: [f64; 3],
         fields: &super::SurfaceFields,
-    ) -> SurfaceRecord {
+    ) -> (SurfaceRecord, LandFields) {
         let place = lattice::place(direction, planet.body.radius_m);
         let sea_mm = planet.body.sea_mm;
-        let z = f64::from(fields.normal_q15[2]) / 32767.0;
+        let latitude = place[2] * 64 / i64::from(planet.body.radius_m);
         let patch = (19 * self.patches[0].sample_at::<PATCH_SMALL>(place)
             + 42 * self.patches[1].sample_at::<PATCH_LARGE>(place))
             >> 22;
-        record(
+        let local = Local::new(
             fields,
             PaintInput {
                 sea_mm,
-                rain: planet.rain(place),
+                rain: fields.rain,
                 temperature_centi: climate::temperature(
-                    climate::latitude(place),
+                    latitude,
                     i64::from(fields.heights_mm[2]) - i64::from(sea_mm),
                 ),
-                sun_side: self.sun_side(direction[2], z),
+                sun_side: self.sun_side((latitude >> 1) as i32, i32::from(fields.normal_q15[2])),
                 patch: patch as i8,
             },
-        )
+        );
+        (paint_layers(fields, &local), local.land)
     }
 }
 
@@ -256,7 +307,7 @@ impl Planet {
                 .map(|(index, fields)| {
                     tile.address(index)
                         .map_or_else(SurfaceRecord::default, |a| {
-                            painter.surface(self, a.direction(), fields)
+                            painter.surface(self, a.direction(), fields).0
                         })
                 })
                 .collect(),
@@ -265,6 +316,16 @@ impl Planet {
 
     /// Sample the fixed-detail surface at one lattice address.
     pub fn paint_post(&self, at: PostAddr, painter: &Painter) -> Option<PaintTexel> {
+        self.paint_post_with_land(at, painter)
+            .map(|(texel, _)| texel)
+    }
+
+    /// Sample the paint and land fields (including rock and soil kind) at the same post.
+    pub fn paint_post_with_land(
+        &self,
+        at: PostAddr,
+        painter: &Painter,
+    ) -> Option<(PaintTexel, LandFields)> {
         let (body, face, level, i, j) = at.parts();
         if body != self.body.id || face >= 6 || level > self.k || i > 1 << level || j > 1 << level {
             return None;
@@ -272,15 +333,24 @@ impl Planet {
         Some(self.paint_at(at, painter, self.slope_arc()))
     }
 
-    fn paint_at(&self, at: PostAddr, painter: &Painter, arc: (f64, f64)) -> PaintTexel {
+    fn paint_at(
+        &self,
+        at: PostAddr,
+        painter: &Painter,
+        arc: (f64, f64),
+    ) -> (PaintTexel, LandFields) {
         let direction = at.direction();
         let fields = self.surface_at(at, direction, arc);
-        PaintTexel {
-            record: painter.surface(self, direction, &fields),
-            normal_q15: fields.normal_q15,
-            height_mm: fields.heights_mm[2],
-            rock_tint: rock_tint(fields.landscape),
-        }
+        let (record, land) = painter.surface(self, direction, &fields);
+        (
+            PaintTexel {
+                record,
+                normal_q15: fields.normal_q15,
+                height_mm: fields.heights_mm[2],
+                rock_tint: rock_tint(fields.landscape),
+            },
+            land,
+        )
     }
 
     /// Paint four quarter-texel points per cell of an equiangular cube face.
@@ -328,7 +398,7 @@ impl Planet {
                                     4 * i as u32 + x,
                                     4 * j as u32 + y,
                                 );
-                                self.paint_at(at, painter, arc)
+                                self.paint_at(at, painter, arc).0
                             });
                             average(samples)
                         })
@@ -441,8 +511,8 @@ pub fn colour(sample: PaintTexel, from_orbit: bool) -> [f64; 3] {
                 - palette.layers[0][i])
                 * cover
             + (palette.litter[i] - palette.layers[0][i]) * litter;
-        let orbit = base * 0.33
-            + (palette.orbit_dry[i] + (palette.orbit_wet[i] - palette.orbit_dry[i]) * wet) * 0.67;
+        let orbit = near * 0.7
+            + (palette.orbit_dry[i] + (palette.orbit_wet[i] - palette.orbit_dry[i]) * wet) * 0.3;
         let ground = if from_orbit { orbit } else { near };
         ground + (palette.snow[i] - ground) * snow
     })

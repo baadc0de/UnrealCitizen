@@ -15,8 +15,7 @@ pub mod paint;
 mod tile;
 pub use tile::{SurfaceFields, TILE_SIDE, Tile};
 
-/// Version of the ground generator and the surface rule that paints it (WP-W9 §5.1: the stored maps' key, pull
-/// request G). Moves whenever a bake's bits move.
+/// Version of the ground shape (WP-W9 §5.1). Surface paint and cache layout have their own versions.
 pub const GENERATOR_VERSION: u32 = 2;
 pub(crate) const CORPUS_RADIUS_M: u32 = 10_000;
 /// The corpus body's seed (WP-W9 §5.1 "A test door"): what `Planet::test_body()` bakes.
@@ -174,6 +173,11 @@ impl Planet {
     /// Digest of the height, strength and river texels, their ghosts, and the rain grid.
     pub fn map_digest(&self) -> [u8; 32] {
         self.ground.map_digest()
+    }
+
+    /// Digest of the stored rock, sediment and coast distance cells, in face order.
+    pub fn land_map_digest(&self) -> [u8; 32] {
+        *blake3::hash(self.ground.land_map()).as_bytes()
     }
 
     /// Strength of the map texel at the shifted post position, in Q6.
