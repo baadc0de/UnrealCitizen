@@ -93,9 +93,9 @@ fn main() {
     }
     let sources = exporter_identity::sources_digest(Path::new(env!("CARGO_MANIFEST_DIR")))
         .unwrap_or_else(|e| panic!("a source listed in CACHED_BYTES_SOURCES cannot be read: {e}"));
-    // The same for the biome patch, which the viewer stores itself. Cargo watches each folder with all that is in it.
-    for folder in exporter_identity::BIOME_PATCH_FOLDERS {
-        println!("cargo:rerun-if-changed={folder}");
+    // Watch the same paths used by the biome digest, including additions inside directories.
+    for path in exporter_identity::BIOME_PATCH_INPUTS {
+        println!("cargo:rerun-if-changed={path}");
     }
     let patch = exporter_identity::biome_patch_sources(Path::new(env!("CARGO_MANIFEST_DIR")))
         .and_then(|names| {
