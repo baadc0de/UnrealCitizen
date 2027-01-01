@@ -191,6 +191,7 @@ const FROST_RAMP: [u8; 256] = {
 
 /// The sun's latitude and the position-stable dry and wet patches for a painting.
 pub struct Painter {
+    sun_lat_q22: i32,
     sun: [f64; 2],
     incidence: [i32; 257],
     patches: [Noise; 2],
@@ -199,10 +200,14 @@ pub struct Painter {
 
 impl Painter {
     pub fn new(sun_latitude_rad: f64) -> Self {
-        let sun = [
-            libm::cos(sun_latitude_rad).abs(),
+        const Q22: f64 = (1u32 << 22) as f64;
+        let latitude = libm::atan2(
             libm::sin(sun_latitude_rad),
-        ];
+            libm::cos(sun_latitude_rad).abs(),
+        );
+        let sun_lat_q22 = libm::round(latitude * Q22) as i32;
+        let latitude = f64::from(sun_lat_q22) / Q22;
+        let sun = [libm::cos(latitude).abs(), libm::sin(latitude)];
         let incidence = std::array::from_fn(|i| {
             let z = i as f64 / 128.0 - 1.0;
             let a = libm::sqrt(1.0 - z * z) * sun[0];
@@ -218,6 +223,7 @@ impl Painter {
             libm::round(mean * 510.0 * 256.0) as i32
         });
         Self {
+            sun_lat_q22,
             sun,
             incidence,
             patches: [
@@ -236,7 +242,7 @@ impl Painter {
     /// Star latitude quantized to the C ABI's Q22 fixed-point radians (`sun_lat_q22`), so `ground_maps`
     /// (`Painter::new(0.18)`) and `ucsim` (`sun_lat_q22`) derive the exact same orbit identity digest.
     pub(crate) fn sun_lat_q22(&self) -> i32 {
-        libm::round(libm::atan2(self.sun[1], self.sun[0]) * (1u32 << 22) as f64) as i32
+        self.sun_lat_q22
     }
 
     /// Fine albedo variation for the example, faded out as the pixel grows.
@@ -448,9 +454,19 @@ pub fn rock_tint(landscape: Option<u8>) -> i8 {
 
 fn average(samples: [PaintTexel; 4]) -> PaintTexel {
     let bytes = samples.map(|p| p.record.bytes());
-    let [_, scree, rock, sand, cover, litter, moisture, warmth] =
-        std::array::from_fn(|i| (bytes.iter().map(|p| u16::from(p[i])).sum::<u16>() / 4) as u8);
-    let soil = 255 - scree - rock - sand;
+    let sums: [u16; 8] = std::array::from_fn(|i| bytes.iter().map(|p| u16::from(p[i])).sum());
+    let [_, _, _, _, cover, litter, moisture, warmth] = sums.map(|v| ((v + 2) / 4) as u8);
+    let mut layers = std::array::from_fn(|i| (sums[i] / 4) as u8);
+    let mut order = [0, 1, 2, 3];
+    // Give the residual units to the largest remainders so the shares sum to 255.
+    order.sort_unstable_by_key(|&i| (std::cmp::Reverse(sums[i] % 4), i));
+    let residual = 255 - layers.iter().sum::<u8>();
+    for i in order.into_iter().take(usize::from(residual)) {
+        layers[i] += 1;
+    }
+    let cover = cover.min(layers[0]);
+    let litter = litter.min(layers[0] - cover);
+    let rounded = |sum: i64| (sum + 2 - i64::from(sum < 0)).div_euclid(4);
     let normal = std::array::from_fn(|i| {
         samples
             .iter()
@@ -459,19 +475,79 @@ fn average(samples: [PaintTexel; 4]) -> PaintTexel {
     });
     PaintTexel {
         record: SurfaceRecord {
-            layers: [soil, scree, rock, sand],
+            layers,
             cover,
             litter,
             moisture,
             warmth,
         },
         normal_q15: super::tile::unit_q15(normal),
-        height_mm: (samples.iter().map(|p| i64::from(p.height_mm)).sum::<i64>() / 4) as i32,
-        rock_tint: (samples.iter().map(|p| i16::from(p.rock_tint)).sum::<i16>() / 4) as i8,
+        height_mm: rounded(samples.iter().map(|p| i64::from(p.height_mm)).sum()) as i32,
+        rock_tint: rounded(samples.iter().map(|p| i64::from(p.rock_tint)).sum()) as i8,
     }
 }
 
 const PALETTE_JSON: &str = include_str!("../planet_palette.json");
+
+#[cfg(test)]
+mod rounding_tests {
+    //! The orbit key and the painted texels use the same rounded inputs.
+    use super::*;
+
+    #[test]
+    fn orbit_average_rounds_four_samples() {
+        let sample = PaintTexel {
+            record: SurfaceRecord {
+                layers: [254, 1, 0, 0],
+                moisture: 3,
+                ..SurfaceRecord::default()
+            },
+            normal_q15: [0, 0, 32767],
+            height_mm: -3,
+            rock_tint: -3,
+        };
+        let single = PaintTexel {
+            record: SurfaceRecord {
+                layers: [251, 4, 0, 0],
+                moisture: 6,
+                ..sample.record
+            },
+            height_mm: -6,
+            rock_tint: -6,
+            ..sample
+        };
+        let averaged = average([sample, sample, sample, single]);
+        assert_eq!(averaged.record.layers, [253, 2, 0, 0]);
+        assert_eq!(averaged.record.moisture, 4);
+        assert_eq!(averaged.height_mm, -4);
+        assert_eq!(averaged.rock_tint, -4);
+
+        let a = PaintTexel {
+            record: SurfaceRecord {
+                layers: [0, 127, 127, 1],
+                ..sample.record
+            },
+            ..sample
+        };
+        let b = PaintTexel {
+            record: SurfaceRecord {
+                layers: [0, 128, 128, 0],
+                ..sample.record
+            },
+            ..sample
+        };
+        assert_eq!(average([a, a, b, b]).record.layers, [0, 128, 127, 0]);
+    }
+
+    #[test]
+    fn painters_with_the_same_orbit_key_use_the_same_sun() {
+        let painter = Painter::new(0.18);
+        let rounded = Painter::new(f64::from(painter.sun_lat_q22()) / f64::from(1u32 << 22));
+        assert_eq!(painter.sun_lat_q22(), rounded.sun_lat_q22());
+        assert_eq!(painter.sun_bits(), rounded.sun_bits());
+        assert_eq!(painter.incidence, rounded.incidence);
+    }
+}
 
 /// BLAKE3 digest of the shared planet colour table (`crates/uc-planet/planet_palette.json`).
 pub fn palette_digest() -> [u8; 32] {
