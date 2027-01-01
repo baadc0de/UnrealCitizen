@@ -5,14 +5,32 @@
 class UTextureRenderTarget2DArray;
 namespace SCSeaSpectrum { struct FSeaState; }
 
+struct FSCSeaFoamView
+{
+    FVector CameraM = FVector::ZeroVector;
+    FVector Wind = FVector::ForwardVector;
+    double SeaRadiusM = 0.0;
+};
+
+struct FSCSeaFoamFrame
+{
+    UTextureRenderTarget2DArray* Texture = nullptr;
+    FIntVector AnchorCell = FIntVector::ZeroValue;
+    FVector3f AnchorOffset = FVector3f::ZeroVector;
+    FVector3f Along = FVector3f::ForwardVector;
+    FVector3f Across = FVector3f::RightVector;
+    FVector4f Origins = FVector4f(0.f);
+    float DriftM = 0.f;
+    float MeanCover = 0.f;
+};
+
 struct FSCSeaFrame
 {
     UTextureRenderTarget2DArray* Displacement = nullptr;
     UTextureRenderTarget2DArray* PreviousDisplacement = nullptr;
     UTextureRenderTarget2DArray* Surface = nullptr;
     UTextureRenderTarget2DArray* Breaking = nullptr;
-    int32 FoamSlot = 0;
-    float FoamTime = 0.f;
+    FSCSeaFoamFrame Foam;
 };
 
 class SCBRIDGESHADERS_API FSCSeaGpu
@@ -22,8 +40,10 @@ public:
     ~FSCSeaGpu();
 
     // Called on the game thread before the view is submitted. The render command owns the graph.
-    FSCSeaFrame Update(UObject& Owner, uint64 Seed, uint64 Tick, const SCSeaSpectrum::FSeaState& State);
-    void InvalidateHistory();
+    FSCSeaFrame Update(UObject& Owner, uint64 Seed, uint64 Tick, const SCSeaSpectrum::FSeaState& State,
+                       const FSCSeaFoamView& View = {});
+    void Invalidate();
+    void InvalidateFoam();
     static bool IsSupported();
 
 private:

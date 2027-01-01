@@ -565,14 +565,17 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick)
     if (!Lens || !TileBuilder ||
         !TileBuilder->HasSeaInView(Lens->GetComponentTransform(), Lens->FieldOfView, Lens->AspectRatio))
     {
-        if (SeaGpu) SeaGpu->InvalidateHistory();
+        if (SeaGpu) SeaGpu->Invalidate();
         return;
     }
 
     FSCSeaFrame Frame;
     const SCSeaSpectrum::FSeaState State(WindSpeedMps);
     if (!SeaGpu && State.Energy > 0.f) SeaGpu = MakeShared<FSCSeaGpu>();
-    if (SeaGpu) Frame = SeaGpu->Update(*this, LoadParams.Seed, Tick, State);
+    const double SeaRadiusM = LoadParams.RadiusM + LoadParams.SeaMm * 0.001;
+    const double SurfaceDistanceM = CurrentPose.PositionM.Size() - SeaRadiusM;
+    const FSCSeaFoamView FoamView{CurrentPose.PositionM, WindDirection, SurfaceDistanceM < 1800.0 ? SeaRadiusM : 0.0};
+    if (SeaGpu) Frame = SeaGpu->Update(*this, LoadParams.Seed, Tick, State, FoamView);
     const FVector PrevWind = Frame.PreviousDisplacement != Frame.Displacement ? RenderedSeaWind : WindDirection;
     UCPlanetSea::ApplySpectrum(*SeaMaterial, Frame, State, LoadParams.Seed, WindDirection, PrevWind,
                               SeaFadeStartM, SeaFadeEndM);
@@ -1045,6 +1048,8 @@ bool AUCPlanetHost::SetWind(const FUCPlanetWindParams& Params, FString& OutError
         OutError = TEXT("rain must be between 0 and 1.");
         return false;
     }
+    const float PreviousSpeed = WindSpeedMps;
+    const FVector PreviousDirection = WindDirection;
     if (Params.bReset)
     {
         bWindOverride = false;
@@ -1073,6 +1078,8 @@ bool AUCPlanetHost::SetWind(const FUCPlanetWindParams& Params, FString& OutError
         RainIntensity = Params.RainIntensity;
     }
     UpdateSea(ClockTick());
+    if (SeaGpu && (WindSpeedMps != PreviousSpeed || WindDirection != PreviousDirection))
+        SeaGpu->InvalidateFoam();
     return true;
 }
 

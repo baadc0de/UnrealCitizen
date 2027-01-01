@@ -19,6 +19,7 @@ SEA_CONSTANTS = {
     "fade_end": _constants("DefaultFadeEndM"),
 }
 SEA_INCLUDE = "/Plugin/SCBridge/Private/SCSeaPatch.ush"
+SEA_FOAM_INCLUDE = "/Plugin/SCBridge/Private/SCSeaFoam.ush"
 
 _BODY_COORDS = """
 float3 p = float3(XY, ZCell.x);
@@ -73,7 +74,8 @@ float width = base * base;
 float variance = UnresolvedSlope * smoothstep(0.04, 0.8, Depth);
 float2 tangentSlope = 0.0;
 float crestElevM = 0.0;
-float crestFoam = 0.0;
+float swellCompression = 0.0;
+FoamAlbedo = 0.75;
 TroughLight = 1.0;
 float distanceFade = 1.0 - smoothstep(750.0, 3400.0, Metres);
 float foamFade = (1.0 - smoothstep(630.0, 1800.0, Metres)) * (1.0 - smoothstep(6.0, 16.0, pixelM));
@@ -103,7 +105,6 @@ float3 visible = float3(1.0 - smoothstep(5.0, 20.0, softPixel),
                 float2 uv[3];
                 float2 slope = 0.0;
                 float3 deformation = 0.0;
-                float3 swellDeformation = 0.0;
                 float3 resolve = damp * SCSeaBreakingResolve(pixelM);
                 [unroll] for (int band = 0; band < 3; ++band)
                 {
@@ -124,12 +125,10 @@ float3 visible = float3(1.0 - smoothstep(5.0, 20.0, softPixel),
                     }
                     [branch] if (resolve[band] > 0.0)
                     {
-                        float4 fold = SCSeaFold(BreakTex, BreakTexSampler, uv[band], band, SCSeaHistorySlots);
+                        float4 fold = BreakTex.SampleLevel(BreakTexSampler, SCSeaTexel(uv[band], band), 0);
                         deformation += fold.xyz * resolve[band];
-                        if (band == 0)
-                        {
-                            swellDeformation = fold.xyz * resolve[band];
-                        }
+                        if (band == 0 && FoamMeanCover > 0.0)
+                            swellCompression += w * (1.0 - SCSeaJacobian(fold.xyz * resolve[band]));
                     }
                 }
                 // The horizontal deformation pinches the crest and stretches the trough.
@@ -151,15 +150,7 @@ float3 visible = float3(1.0 - smoothstep(5.0, 20.0, softPixel),
                     crestElevM += w * damp[0] * longH;
                 }
 
-                [branch] if (WaveWindSpeed > 4.0 && foamFade > 0.0)
-                {
-                    float2 offset = SCSeaOffset(blend.Cell[corner], WaveSeed, 0);
-                    float3 crestDeformation = lerp(swellDeformation, deformation, SCSeaFreshShortWeight);
-                    FSCSeaFoam foam = SCSeaWhitecaps(BreakTex, BreakTexSampler, DispTex, DispTexSampler,
-                        BubbleTex, BubbleTexSampler, localM + 243.0 * offset,
-                        uv, crestDeformation, resolve, pixelM, WaveWindSpeed, int(WaveFoamSlot), WaveFoamTime);
-                    crestFoam = max(crestFoam, sqrt(w) * foam.Visible);
-                }
+
             }
         }
     }
@@ -213,7 +204,18 @@ float3 visible = float3(1.0 - smoothstep(5.0, 20.0, softPixel),
 }
 
 float shoreFoam = 0.32 * (1.0 - smoothstep(0.06, 0.16 + shorePixel, abs(Depth - 0.24)));
-float openFoam = crestFoam * foamFade * smoothstep(0.05, 1.5, Depth);
+float openFoam = 0.0;
+[branch] if (FoamMeanCover > 0.0 && foamFade > 0.0 && Depth > 0.05)
+{
+    float3 fromAnchor = 256.0 * (float3(origin - int3(round(FoamAnchor))) + p - FoamOffset);
+    float2 driftingM = float2(dot(fromAnchor, FoamAlong) - FoamDrift, dot(fromAnchor, FoamAcross));
+    float swellSigma = max(0.025, 1.2 * sqrt(BandSlope.x));
+    float3 mapped = SCSeaFoamAmount(FoamMap, FoamMapSampler, driftingM, FoamOrigins,
+                                   swellCompression / swellSigma, FoamMeanCover, softPixel);
+    float2 film = SCSeaShadeFoam(BubbleTex, BubbleTexSampler, driftingM, softPixel, mapped);
+    openFoam = film.x * foamFade * smoothstep(0.05, 1.5, Depth);
+    if (openFoam > shoreFoam * distanceFade) FoamAlbedo = film.y;
+}
 float totalFoam = saturate(max(shoreFoam * distanceFade, openFoam));
 CrestThin = smoothstep(0.18, 1.35, crestElevM) * smoothstep(0.06, 0.25, length(tangentSlope)) *
             (1.0 - saturate(totalFoam * 1.15)) * smoothstep(2.0, 14.0, Depth) * crestFade;

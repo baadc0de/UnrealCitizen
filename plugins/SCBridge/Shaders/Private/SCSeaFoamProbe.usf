@@ -1,41 +1,28 @@
 #include "/Engine/Public/Platform.ush"
-#include "SCSeaPatch.ush"
+#include "SCSeaFoam.ush"
 
+Texture2DArray<float4> Map;
 Texture2DArray<float4> Breaking;
-Texture2DArray<float4> Displacement;
 Texture2D<float4> Film;
 SamplerState FieldSampler;
 RWTexture2D<float4> Result;
-float4 Offset[3];
-float Wind;
-float Clock;
-int Slot;
-float PixelM;
+float4 Origins;
+float DriftM;
+float MeanCover;
+float SwellSigma;
 
 [numthreads(8, 8, 1)]
 void FoamProbeCS(uint3 id : SV_DispatchThreadID)
 {
-    float width = Wind >= 18.0 ? 300.0 : 1000.0;
-    float2 localM = (float2(id.xy) + 0.5) * PixelM - 0.5 * width;
-    float2 uv[3];
-    float3 resolve = SCSeaBreakingResolve(PixelM);
-    float3 deformation = 0.0;
-    [unroll] for (int band = 0; band < 3; ++band)
-    {
-        uv[band] = localM / SCSeaPatchLength[band] + Offset[band].xy;
-        if (resolve[band] > 0.0)
-        {
-            float4 fold = SCSeaFold(Breaking, FieldSampler, uv[band], band, SCSeaHistorySlots);
-            deformation += fold.xyz * resolve[band] * (band == 0 ? 1.0 : SCSeaFreshShortWeight);
-        }
-    }
-    float2 patchM = localM + 243.0 * Offset[0].xy;
-    FSCSeaFoam foam = SCSeaWhitecaps(Breaking, FieldSampler, Displacement, FieldSampler, Film, FieldSampler,
-        patchM, uv, deformation, resolve, PixelM, Wind, Slot, Clock);
-    int agedSlot = (Slot + SCSeaHistorySlots - 10) % SCSeaHistorySlots;
-    float fraction = float(int(round(Clock * 60.0)) % 12) / 12.0;
-    float2 offset = SCSeaHistoryWarp(patchM, PixelM) - float2(0.06 * Wind, 0);
-    float behind = SCSeaPastFold(Breaking, FieldSampler, uv[0] + offset / SCSeaPatchLength[0],
-        agedSlot, fraction, PixelM).w * step(0.45, SCSeaSegment(patchM));
-    Result[id.xy] = float4(foam.Fresh, behind, foam.Streak, foam.White);
+    float2 localM = (float2(id.xy) + 0.5 - 256.0) * 1.6;
+    float2 driftingM = localM - float2(DriftM, 0);
+    float2 farM = driftingM + 2048.0;
+    float3 fold = Breaking.SampleLevel(FieldSampler, SCSeaTexel(farM / SCSeaPatchLength[0], 0), 0).xyz;
+    float compression = (1.0 - SCSeaJacobian(fold)) / SwellSigma;
+    float3 mapped = SCSeaFoamAmount(Map, FieldSampler, driftingM, Origins, compression, MeanCover, 1.6);
+    float3 far = SCSeaFoamAmount(Map, FieldSampler, farM, Origins, compression, MeanCover, 1.6);
+    float cover = SCSeaShadeFoam(Film, FieldSampler, driftingM, 1.6, mapped).x;
+    float farCover = SCSeaShadeFoam(Film, FieldSampler, driftingM + 2048.0, 1.6, far).x;
+    float2 coarse = Map.SampleLevel(FieldSampler, float3(frac(SCSeaFoamGrid(driftingM, 1) / SCSeaFoamSide), 1), 0).rg;
+    Result[id.xy] = float4(cover, farCover, coarse.x + coarse.y, mapped.x);
 }

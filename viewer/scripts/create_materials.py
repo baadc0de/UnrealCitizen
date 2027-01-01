@@ -26,7 +26,7 @@ import unreal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from planet_ground import FACE, FACE_FRAME, FACE_GRADIENTS, GROUND_SAMPLE, NEAR_COLOUR, PALETTE, ROCK_AXES, WRAP
-from planet_sea import SEA_CONSTANTS, SEA_INCLUDE, SEA_SURFACE, SEA_WPO
+from planet_sea import SEA_CONSTANTS, SEA_FOAM_INCLUDE, SEA_INCLUDE, SEA_SURFACE, SEA_WPO
 from sea_foam import foam_png
 
 ROOT = "/SCBridge/Materials"
@@ -2144,9 +2144,13 @@ def planet_sea_master():
     prev_wind_dir = g.vector("PrevWindDirection", (0.453, 0.731, -0.511), "Sea")
     band_slope = g.vector("WaveBandSlope", (0.0, 0.0, 0.0), "Sea")
     unresolved = g.scalar("WaveUnresolvedSlope", 0.0, "Sea")
-    wave_wind = g.scalar("WaveWindSpeed", 0.0, "Sea")
-    foam_slot = g.scalar("WaveFoamSlot", 0.0, "Sea")
-    foam_time = g.scalar("WaveFoamTime", 0.0, "Sea")
+    foam_cover = g.scalar("WaveFoamCover", 0.0, "Sea")
+    foam_drift = g.scalar("WaveFoamDrift", 0.0, "Sea")
+    foam_anchor = g.vector("WaveFoamAnchor", (0.0, 0.0, 0.0), "Sea")
+    foam_offset = g.vector("WaveFoamOffset", (0.0, 0.0, 0.0), "Sea")
+    foam_along = g.vector("WaveFoamAlong", (1.0, 0.0, 0.0), "Sea")
+    foam_across = g.vector("WaveFoamAcross", (0.0, 1.0, 0.0), "Sea")
+    foam_origins = (g.vector("WaveFoamOrigins", (0.0, 0.0, 0.0, 0.0), "Sea")[0], "RGBA")
     fade_start = g.vector("WaveFadeStartM", tuple(SEA_CONSTANTS["fade_start"]), "Sea")
     fade_end = g.vector("WaveFadeEndM", tuple(SEA_CONSTANTS["fade_end"]), "Sea")
     sun_dir = g.vector("SunDirection", (0.0, 0.0, 1.0), "Sea")
@@ -2163,6 +2167,7 @@ def planet_sea_master():
     previous_displacement = field("PrevWaveDisplacement")
     sea_surface = field("WaveSurface")
     breaking = field("WaveBreaking")
+    foam_map = field("WaveFoamMap")
     bubbles = field("WaveBubbles", sea_foam_texture())
     body = dict(XY=uv0, ZCell=uv1, CellXY=uv2, Depth=depth, Metres=metres, WaveReady=wave_ready, WaveSeed=wave_seed)
     wpo_inputs = dict(SeaWaveEnable=wave_enable, FadeStartM=fade_start, FadeEndM=fade_end,
@@ -2181,10 +2186,11 @@ def planet_sea_master():
     shelter_rel = g.sub(g.sub(world_no_wpo, origin_hi), origin_lo)
     shelter_tex = (g.node(unreal.MaterialExpressionTextureObject, texture=Graph.shelter_rt, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), "")
     surface = g.custom(SEA_SURFACE, unreal.CustomMaterialOutputType.CMOT_FLOAT4,
-                       outputs=(("CrestThin", f1), ("TroughLight", f1)),
+                       outputs=(("CrestThin", f1), ("TroughLight", f1), ("FoamAlbedo", f1)),
                        **body, WindDirection=wind_dir, BandSlope=band_slope, UnresolvedSlope=unresolved,
                        SurfaceTex=sea_surface, DispTex=displacement, BreakTex=breaking, BubbleTex=bubbles,
-                       WaveWindSpeed=wave_wind, WaveFoamSlot=foam_slot, WaveFoamTime=foam_time,
+                       FoamMap=foam_map, FoamAnchor=foam_anchor, FoamOffset=foam_offset, FoamAlong=foam_along,
+                       FoamAcross=foam_across, FoamOrigins=foam_origins, FoamDrift=foam_drift, FoamMeanCover=foam_cover,
                        TangentX=g.transform(g.const3((1, 0, 0)), "TANGENT", "WORLD"),
                        TangentY=g.transform(g.const3((0, 1, 0)), "TANGENT", "WORLD"),
                        ShelterRelPos=shelter_rel, ShelterTex=shelter_tex,
@@ -2197,7 +2203,7 @@ def planet_sea_master():
                        ShelterUp=g.collection("ShelterUp", vector=True, of=Graph.weather_collection),
                        RainIntensity=g.collection("RainIntensity", of=Graph.weather_collection),
                        WeatherTime=g.collection("WeatherTime", of=Graph.weather_collection))
-    surface[0].set_editor_property("include_file_paths", [SEA_INCLUDE])
+    surface[0].set_editor_property("include_file_paths", [SEA_FOAM_INCLUDE])
     crest_thin = (surface[0], "CrestThin")
     trough_light = (surface[0], "TroughLight")
     whitewater = part(g, surface, "a")
@@ -2210,9 +2216,9 @@ def planet_sea_master():
         shore = lerp(shore / 12.92, pow((shore + 0.055) / 1.055, 2.4), step(0.04045, shore));
         float3 openWater = float3(0.008, 0.016, 0.020) + CrestThin * float3(0.002, 0.013, 0.013);
         float3 water = lerp(shore, openWater, smoothstep(0.7, 26.0, Depth)) * TroughLight;
-        return lerp(water, float3(0.75, 0.75, 0.75), Foam);
+        return lerp(water, FoamAlbedo, Foam);
         """, f3, Depth=depth, Distance=distance, Foam=whitewater, CrestThin=crest_thin,
-        TroughLight=trough_light,
+        TroughLight=trough_light, FoamAlbedo=(surface[0], "FoamAlbedo"),
         Shallow=g.const3(PALETTE["sea_shallow"]), Sand=g.const3(PALETTE["sand"]))
 
     # Backlit thin-crest transmission against the sun (jade-emerald forward scatter, zero at night or away from sun).

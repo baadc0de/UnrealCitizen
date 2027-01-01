@@ -13,8 +13,6 @@ inline constexpr uint32 PeriodTicks = 60 * PeriodSeconds;
 inline constexpr float LengthM[CascadeCount] = {503.f, 61.f, 8.f};
 inline constexpr float BandEdges[CascadeCount + 1] = {0.f, 0.42f, 1.9f, 88.f};
 inline constexpr float Chop = 1.2f;
-inline constexpr uint32 FoamStepTicks = 12;
-inline constexpr int32 FoamHistorySlots = 25;
 inline constexpr int32 MeshCellM = 256;
 inline constexpr int32 MeshCellsPerPatch = 6;
 

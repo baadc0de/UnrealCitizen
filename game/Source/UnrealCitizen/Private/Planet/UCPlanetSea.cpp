@@ -60,6 +60,7 @@ void UCPlanetSea::ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSea
     Material.SetVectorParameterValue(TEXT("WaveFadeStartM"), FLinearColor(FadeStartM[0], FadeStartM[1], FadeStartM[2]));
     Material.SetVectorParameterValue(TEXT("WaveFadeEndM"), FLinearColor(FadeEndM[0], FadeEndM[1], FadeEndM[2]));
     Material.SetScalarParameterValue(TEXT("WaveUnresolvedSlope"), Frame.Displacement ? State.UnresolvedSlopeVariance : State.TotalSlopeVariance);
+    Material.SetScalarParameterValue(TEXT("WaveFoamCover"), Frame.Foam.MeanCover);
     if (!Frame.Displacement) return;
 
     Material.SetVectorParameterValue(TEXT("WaveBandSlope"), FLinearColor(State.BandSlopeVariance.X, State.BandSlopeVariance.Y, State.BandSlopeVariance.Z));
@@ -71,9 +72,17 @@ void UCPlanetSea::ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSea
     Material.SetTextureParameterValue(TEXT("PrevWaveDisplacement"), Frame.PreviousDisplacement);
     Material.SetTextureParameterValue(TEXT("WaveSurface"), Frame.Surface);
     Material.SetTextureParameterValue(TEXT("WaveBreaking"), Frame.Breaking);
-    Material.SetScalarParameterValue(TEXT("WaveFoamSlot"), float(Frame.FoamSlot));
-    Material.SetScalarParameterValue(TEXT("WaveFoamTime"), Frame.FoamTime);
-    Material.SetScalarParameterValue(TEXT("WaveWindSpeed"), State.WindMps);
+    if (Frame.Foam.Texture)
+    {
+        const auto& Foam = Frame.Foam;
+        Material.SetTextureParameterValue(TEXT("WaveFoamMap"), Foam.Texture);
+        Material.SetVectorParameterValue(TEXT("WaveFoamAnchor"), FLinearColor(FVector(Foam.AnchorCell)));
+        Material.SetVectorParameterValue(TEXT("WaveFoamOffset"), FLinearColor(Foam.AnchorOffset));
+        Material.SetVectorParameterValue(TEXT("WaveFoamAlong"), FLinearColor(Foam.Along));
+        Material.SetVectorParameterValue(TEXT("WaveFoamAcross"), FLinearColor(Foam.Across));
+        Material.SetVectorParameterValue(TEXT("WaveFoamOrigins"), FLinearColor(Foam.Origins));
+        Material.SetScalarParameterValue(TEXT("WaveFoamDrift"), Foam.DriftM);
+    }
 }
 
 FVector UCPlanetSea::EvaluateWave(const FVector& BodyPositionM, float DepthM, float CameraDistanceM, int32 WpoTier,

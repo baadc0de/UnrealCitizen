@@ -173,12 +173,9 @@ void ColumnsCS(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 Texture2DArray<float4> DisplacementField;
 Texture2DArray<float2> SlopeField;
 float PeakWaveNumber;
-float HeightDeviation;
-int HistorySlot;
-uint WriteCurrent;
+uint WriteSurface;
 RWTexture2DArray<float4> Breaking;
 RWTexture2DArray<float4> Surface;
-static const uint CurrentBreakingSlice = 2 * 25;
 
 float2 ChopAt(int2 texel, uint cascade)
 {
@@ -195,7 +192,6 @@ void BreakingCS(uint3 texel : SV_DispatchThreadID)
     float2 dx = derivative * (ChopAt(p + int2(1, 0), band) - ChopAt(p - int2(1, 0), band));
     float2 dy = derivative * (ChopAt(p + int2(0, 1), band) - ChopAt(p - int2(0, 1), band));
     float front = 0.0;
-    float wake = 0.0;
     if (band == 0)
     {
         int4 left = int4((p - int2(0, 2)) & int(Mask), band, 0);
@@ -204,20 +200,12 @@ void BreakingCS(uint3 texel : SV_DispatchThreadID)
             0.25 * (DisplacementField.Load(left).z + DisplacementField.Load(right).z);
         float crestSlope = 0.5 * slope.x + 0.25 * (SlopeField.Load(left).x + SlopeField.Load(right).x);
         float phase = atan2(-crestSlope / max(PeakWaveNumber, 0.0001), height) - 0.25;
-        float crest = height / max(HeightDeviation, 0.001);
         // Keep the signed phase so the current front can be placed between texels.
         front = phase;
-        // The wider historical front spreads the net between saved wave positions.
-        wake = (1.0 - smoothstep(0.14, 0.36, abs(phase))) * smoothstep(-0.02, 0.48, crest);
     }
     float3 value = float3(dx.x, 0.5 * (dx.y + dy.x), dy.y);
-    if (HistorySlot >= 0 && band < 2)
-        Breaking[uint3(p, 2 * uint(HistorySlot) + band)] = float4(value, wake);
-    if (WriteCurrent)
-    {
-        Breaking[uint3(p, CurrentBreakingSlice + band)] = float4(value, front);
-        Surface[texel] = float4(slope, 0, 0);
-    }
+    Breaking[texel] = float4(value, front);
+    if (WriteSurface) Surface[texel] = float4(slope, 0, 0);
 }
 
 Texture2DArray<float4> FineSurface;
