@@ -16,7 +16,7 @@ mod tile;
 pub use tile::{SurfaceFields, TILE_SIDE, Tile};
 
 /// Version of the ground shape (WP-W9 §5.1). Surface paint and cache layout have their own versions.
-pub const GENERATOR_VERSION: u32 = 3;
+pub const GENERATOR_VERSION: u32 = 4;
 pub(crate) const CORPUS_RADIUS_M: u32 = 10_000;
 /// The corpus body's seed (WP-W9 §5.1 "A test door"): what `Planet::test_body()` bakes.
 pub const CORPUS_SEED: u64 = 0x7C3A_91E5_0000_0001;

@@ -1277,19 +1277,20 @@ fn mouths(
     tick(progress, unit)
 }
 /// the coast without the forms of single texels, in the baked heights (mm). Knobs, necks and islets of one texel go to the sea, notches
-/// of one texel to the land; then the heights on both sides of the shore are set so that it runs between the texels where a smooth line
-/// through land and sea would, and not close around each texel. Land is only lowered beside the sea, and a filled notch keeps a lower
-/// neighbour, so no pit arises.
+/// of one texel to the land. Nearshore heights then shape beaches, headlands and bars from sediment and the land share. Keep the
+/// original profile around strong outflows, across the footprint of the shore spline.
 fn coast(
     g: &Grid,
     h: &mut [i32],
     water: &mut [u32],
-    threads: usize,
+    rocks: &[u8],
+    erosion: &Erosion,
     unit: u32,
     quarter: u32,
     progress: &dyn Progress,
 ) -> Result<(), BakeError> {
     let (w, rows) = (g.w, g.faces * g.w);
+    let threads = erosion.threads;
     let near = |c: usize| (0..8).map(move |d| g.owner_of(g.target(c, d)));
     // The eight neighbours in turn around the node.
     const ROUND: [usize; 8] = [0, 2, 1, 3, 4, 6, 5, 7];
@@ -1389,24 +1390,78 @@ fn coast(
     let old = &*h;
     let new = list(&|c| {
         let z = i64::from(old[c]);
-        if z > 0 {
-            if z >= 80_000 || near(c).all(|t| old[t] > 0) {
-                return None;
-            }
-            return Some(z.min((z * side(c).clamp(150, 1024) / 1024).max(700.min(z))) as i32);
-        }
-        let dry: Vec<i64> = near(c)
-            .map(|t| i64::from(old[t]))
-            .filter(|&x| x > 0)
-            .collect();
-        if dry.is_empty() {
+        if share[c] == 0 || z > 0 && (z >= 80_000 || near(c).all(|t| old[t] > 0)) {
             return None;
         }
-        let high = (dry.iter().sum::<i64>() / dry.len() as i64).clamp(3_000, 200_000);
-        Some(-(high * (-side(c)).clamp(150, 1536) / 1024).max(1_500) as i32)
+        let stride = g.n / RAIN_TILE;
+        let face = c / (w * w);
+        let (i, j) = (c % w - 1, c / w % w - 1);
+        let rock = rocks[(face * stride + (j / RAIN_TILE).min(stride - 1)) * stride
+            + (i / RAIN_TILE).min(stride - 1)];
+        let mut flow = water[c];
+        let (mut land, mut total, mut high) = (0, 0, z);
+        for t in near(c) {
+            flow = flow.max(water[t]);
+            let h = i64::from(old[t]);
+            high = high.max(h);
+            if h > 0 {
+                land += 1;
+                total += h;
+            }
+        }
+        let outflow = near(c)
+            .filter(|&t| g.kind[t] != 0)
+            .flat_map(near)
+            .map(|t| water[t])
+            .max()
+            .unwrap_or(0);
+        let keep = smooth(i64::from(flow.max(outflow / 2)), 3, 32);
+        let base = if z > 0 {
+            z.min((z * side(c).clamp(150, 1024) / 1024).max(700.min(z)))
+        } else if land != 0 {
+            -((total / land).clamp(3_000, 200_000) * (-side(c)).clamp(150, 1536) / 1024).max(1_500)
+        } else {
+            z
+        };
+        if keep == 65536 {
+            return Some(base as i32);
+        }
+        let grade = (high - z).max(0) * 1000 / g.cell_mm;
+        let sediment = (195 + [0, 20, -35][usize::from(rock)] + i64::from(flow.min(63))
+            - grade / 3)
+            .clamp(0, 255);
+        let resistance = 65536 - sediment * 192;
+        let shelf = if z <= 0 {
+            let shallow = 4_000 + (resistance * 9000 >> 16);
+            let depth = shallow + (2048 - i64::from(share[c])).max(0) * shallow / 1200;
+            let blend = smooth(i64::from(share[c]), 0, 960);
+            z + ((-depth - z) * blend >> 16)
+        } else {
+            base
+        };
+        let position = g.place(face, i as i64, j as i64);
+        let large = gnoise(stream(erosion.seed, 91), position, 24);
+        let inlets = gnoise(stream(erosion.seed, 92), position, 22);
+        let coves = gnoise(stream(erosion.seed, 93), position, 21);
+        let broken = (((inlets * 18_000 + coves * 9000) >> 22) * resistance) >> 16;
+        let bar = if z <= 0 && land != 0 {
+            let shallow = smooth(shelf, -24_000, -10_000) * (65536 - smooth(shelf, -8000, 0)) >> 16;
+            let shelter = smooth(large, ONE / 8, ONE / 2);
+            (((shallow * shelter >> 16) * sediment) * 16_000 >> 16) / 255
+        } else {
+            0
+        };
+        let fade = (65536 - smooth(shelf.abs(), 18_000, 55_000))
+            * smooth(i64::from(share[c]), 0, 720)
+            >> 16;
+        let shaped = shelf + (((large * 26_000 >> 22) + broken + bar) * fade >> 16);
+        Some((base + ((shaped - base) * (65536 - keep) >> 16)) as i32)
     })?;
     for (c, z) in new {
-        h[c] = z
+        h[c] = z;
+        if z <= 0 {
+            water[c] = 0;
+        }
     }
     tick(progress, unit)
 }
@@ -2689,7 +2744,9 @@ pub(super) fn build_with_progress(
     }
     st.area = vec![];
     tick(progress, u_top)?;
-    coast(&g, &mut h, &mut water, threads, u_top, q_top, progress)?;
+    coast(
+        &g, &mut h, &mut water, &rocks, &erosion, u_top, q_top, progress,
+    )?;
     let land = land_tiles(&g, &st, &h, &water, &rocks, threads, progress)?;
     let mut kl = vec![[0u8, 0, 0, 0, 0, 0, 0, 255]; len];
     for c in 0..len {
@@ -2903,6 +2960,49 @@ mod tests {
     fn bathymetry_does_not_obstruct_wind() {
         assert_eq!(wind_height(-2000 * HU as i32), wind_height(0));
         assert_eq!(wind_height(500 * HU as i32), 500);
+    }
+
+    #[test]
+    fn shoreline_varies_along_flat_land_and_holds_drainage() {
+        let n = 64;
+        let grid = Grid::new(n, 39_000);
+        let shore = n as i64 / 2;
+        let build = |seed| {
+            let mut height: Vec<i32> = (0..grid.kind.len())
+                .map(|c| {
+                    if (c % grid.w) as i64 <= shore {
+                        -35_000
+                    } else {
+                        15_000
+                    }
+                })
+                .collect();
+            let mut water = vec![0; height.len()];
+            for i in shore..n as i64 {
+                water[grid.id(0, i, shore) as usize] = 100;
+            }
+            let rocks = vec![1; grid.faces * (n / RAIN_TILE).pow(2)];
+            let erosion = Erosion { seed, threads: 1 };
+            coast(
+                &grid,
+                &mut height,
+                &mut water,
+                &rocks,
+                &erosion,
+                1,
+                1,
+                &crate::progress::NoProgress,
+            )
+            .unwrap();
+            height
+        };
+        let a = build(1);
+        let b = build(2);
+        let sample = |u, v| grid.id(0, u, v) as usize;
+        assert_eq!(a[sample(shore, shore)], b[sample(shore, shore)]);
+        assert_eq!(a[sample(shore + 4, shore + 8)], 15_000);
+        let line = (8..24).map(|j| a[sample(shore, j)]);
+        assert!(line.clone().max().unwrap() - line.min().unwrap() > 2000);
     }
 
     #[test]

@@ -238,7 +238,37 @@ fn coastal_base(rows: &[[Texel; 4]; 4], x: i64, y: i64, height: i64, face_weight
         .sum::<i64>()
         / (36 * Q * Q);
     let share = (noise::smooth16(390_000 - shore, 0, 285_000) * face_weight) >> 16;
-    height + ((smooth - height) * share >> 16)
+    let fitted = height + ((smooth - height) * share >> 16);
+    // At a steep intertidal shoulder the fitted profile can leave a narrow
+    // ridge at sea level. Wave cutting lowers this part of the shelf.
+    let fitted = if (height - fitted) > 4000 && fitted.abs() < 18_000 {
+        let cut = noise::smooth16(height - fitted, 4000, 16_000);
+        let tidal = Q - noise::smooth16(fitted.abs(), 5000, 18_000);
+        fitted - (((cut * tidal >> 16) * face_weight >> 16) * 12_500 >> 16)
+    } else {
+        fitted
+    };
+    // Outer control points can lift a detached sliver in a fully wet cell.
+    // A soft ceiling follows the dry corners and agrees across cell edges.
+    let margin = height.max(0) + height.min(0) / 4;
+    if fitted <= margin - 512 {
+        return fitted;
+    }
+    let mix = |a, b, t| a + ((b - a) * t >> 16);
+    let bit = |i: usize, j: usize| if rows[j][i].h > 0 { Q } else { 0 };
+    let dry = mix(
+        mix(bit(1, 1), bit(2, 1), corner(x)),
+        mix(bit(1, 2), bit(2, 2), corner(x)),
+        corner(y),
+    );
+    let over = fitted - margin - (dry * 256_000 >> 16);
+    let correction = if over >= 512 {
+        over
+    } else {
+        let u = (over + 512).max(0);
+        u * u / 2048
+    };
+    fitted - ((correction * face_weight) >> 16)
 }
 
 /// 0 for no river, 1 for a brook of 24 texels drained .. 255 from 2,048 texels.
@@ -1960,7 +1990,14 @@ mod pin {
         let right = [row[1..].try_into().unwrap(); 4];
         let t = Q / 32;
         let base = |rows, ti, x| {
-            let at = Spot { f: 0, ti, tj: 5, x, y: Q / 2, tangents: [0; 2] };
+            let at = Spot {
+                f: 0,
+                ti,
+                tj: 5,
+                x,
+                y: Q / 2,
+                tangents: [0; 2],
+            };
             ground.base(&at, rows, false)
         };
         let [a, b, c] = [Q - 2 * t, Q - t, Q].map(|x| base(&left, 5, x));

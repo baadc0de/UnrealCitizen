@@ -1,6 +1,8 @@
 //! Neighbour checks at the map lookup seam and the edge of a small piece.
 
-use super::{Body, Ground, NONE, PieceHit, Pieces, Q, RAIN_TILE, STARTS, Spot, Texel, maps};
+use super::{
+    Body, Ground, NONE, PieceHit, Pieces, Q, RAIN_TILE, STARTS, Spot, Texel, coastal_base, maps,
+};
 use crate::{PostAddr, SurfaceFields, lattice, paint::RockKind, progress::NoProgress};
 use std::{f64::consts::FRAC_PI_4, sync::Arc};
 
@@ -10,6 +12,21 @@ const BODY: Body = Body {
     sea_mm: 0,
     relief_q16: 65_536,
 };
+
+#[test]
+fn coastal_spline_leaves_a_fully_wet_cell_submerged() {
+    let rows = std::array::from_fn(|j| {
+        std::array::from_fn(|i| Texel {
+            h: if (1..=2).contains(&i) && (1..=2).contains(&j) {
+                -250
+            } else {
+                40_000
+            },
+            ..Texel::default()
+        })
+    });
+    assert!(coastal_base(&rows, Q / 2, Q / 2, -250, Q) < 0);
+}
 
 fn unit(p: [f64; 3]) -> [f64; 3] {
     let length = libm::sqrt(p.iter().map(|x| x * x).sum());

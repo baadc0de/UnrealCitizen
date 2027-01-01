@@ -110,7 +110,7 @@ of the lattice cell and blended by hand; no split vertices, one more texture arr
 
 | Landform | Already in `uc-planet` (`gen/v1`, `erode`) | Add to piece library / generator rules | Game mesh via scatter |
 |---|---|---|---|
-| **Shore and river mouths** | Eroded coastal control heights and fitted stream beds | A cubic spline curves the low shoreline. A shared body-frame warp bends the shore, streams and surface fields together. | Beach sand follows the shore |
+| **Shore and river mouths** | Eroded coastal control heights and fitted stream beds | Sediment and bedrock vary the shore and shelf at several scales. A cubic spline curves the shore, and the coastal profile holds around river outlets. | Beach sand follows the shore |
 | **Terraces & layered cliffs** | Stratified pieces | In exposed limestone, thin beds separate 8–30 m resistant beds. Scree buries the beds below a riser, and gullies interrupt the benches. | Rock on risers, scree below and soil on benches |
 | **Dunes** | Arid badland pieces | Rounded windward ramps and short lee faces cross the low wind. Crests vary in spacing and height and break into low tips at the field margin. | Sand with slightly different coverage on the lee face |
 | **Granite shoulders** | Alpine and glacial ridges | Round domes rise on steep granite shoulders and weather into the surrounding rock. | Exposed rock on shoulders |
@@ -120,6 +120,7 @@ of the lattice cell and blended by hand; no split vertices, one more texture arr
 
 The dune cross-section follows dry sand moving up the windward slope and settling on a steep lee face. Limestone benches use differential erosion of beds of unequal thickness.
 [NPS aeolian landforms](https://www.nps.gov/subjects/geology/aeolian-landforms.htm) and [USGS Guadalupe Mountains geology](https://npshistory.com/publications/geology/pp/215/sec6.htm).
+Resistant headlands shelter sandy beaches where sediment can accumulate. [USGS, Types of Coasts](https://pubs.usgs.gov/circ/c1075/types.html).
 
 ## 5. Plants and rocks at planet scale
 
@@ -200,7 +201,7 @@ peak process video memory. WP-W6 specifies a 16.7 ms p95 load-test target on the
 | **3. Outdoors multi-biome places** | Biome + weather + hour in `FSCOutdoors` / `FSCSky` / Picker / `/outdoors` RPC; on-demand 2 km patch import & cache for Forest, Desert, Arctic; snow & dust weather presets | Plain ground works without install; Forest/Desert/Arctic import once (~20 s), cache, reload <1.5 s | Editor tests for preset parsing, no-archive fallback, cache hit, and `/outdoors` RPC round-trip |
 | **4. Continuous biome fields in `uc-planet`** | Store rock, sediment and coast distance at 4×4 texels. Derive soil, waterlogging and ice and paint the existing atlas layers. | All nine biomes on the 1,000 km body with seed 1. Rock and soil kind queryable at any post. Cache 2 and paint 3. | `pin::biomes` checks area, 100,000 paired face posts, three weights summing to 255 and the Windows/Linux digest. `biome_maps` writes the atlas and two cut-outs. |
 | **5a. Dry biome relief in `uc-planet`** | Smooth and curve the shore, shape dunes, limestone beds and granite shoulders, and paint their exposed surfaces | Generator 3 and paint 4. Preserve downhill streams, landing sites and face-edge equality. | Coast orientation, landing coverage, release height cost, height and paint pins |
-| **5b. Wet biome relief** | Closed lakes, marsh flats, coastal islets and sea ice | Retained water levels, wet landforms and ice surface tag | Lake retention, ice tag and edge continuity |
+| **5b. Wet biome relief** | Multiscale shores, closed lakes, marsh flats, coastal islets and sea ice | Generator 4, retained water levels, wet landforms and ice surface tag | Shore variation, lake retention, ice tag and edge continuity |
 | **6. Planet scatter & WP-W11 handoff** | Move scatter into `uc-planet::scatter(node, classes)`, compile whole-body kit pack (<1.5 MB), snap `bSpawnOceanSurface` to `Ground::water()`, freeze 32-byte instance contract for WP-W11 | Deterministic blocker cut (≥20 mm stem / rock), cell independence, kit-pack digest match, tile-density report for WP-W11 | Rust unit tests for blocker cut, water-surface height, cell independence, and whole-body pack round-trip |
 
 **Decided by the owner on 2026-12-31: yes to all three recommendations.** The questions were:
