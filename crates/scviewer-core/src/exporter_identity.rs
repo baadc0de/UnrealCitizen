@@ -27,21 +27,27 @@ pub const CACHED_BYTES_SOURCES: &[&str] = &[
     "src/index.rs",
 ];
 
-/// The folders whose code makes a biome patch (`Session::export_biome_patch_mem`): whole crates, because the kit reaches
+/// The sources whose code makes a biome patch (`Session::export_biome_patch_mem`): whole crates, because the kit reaches
 /// the player's record and the pack writer's geometry. The viewer keeps the patch under `crate::biome_patch_version`, and
 /// an edit that did not matter costs one more export of it; packages do not depend on these.
-pub const BIOME_PATCH_FOLDERS: &[&str] = &["src", "../uc-pack/src", "../uc-valley/src"];
+pub const BIOME_PATCH_INPUTS: &[&str] = &[
+    "src", "../uc-pack/src", "../uc-valley/src", "../uc-planet/src/erode",
+    "../uc-planet/src/erode.rs", "../uc-planet/src/hash.rs",
+];
 
-/// Every file below [`BIOME_PATCH_FOLDERS`], sorted, relative to the crate root.
+/// Expand the watched paths into the sorted inputs to the digest.
 pub fn biome_patch_sources(crate_root: &std::path::Path) -> Result<Vec<String>, String> {
-    let mut folders: Vec<String> = BIOME_PATCH_FOLDERS.iter().map(|name| (*name).to_owned()).collect();
+    let mut pending: Vec<String> = BIOME_PATCH_INPUTS.iter().map(|name| (*name).to_owned()).collect();
     let mut files = Vec::new();
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(crate_root.join(&folder)).map_err(|e| format!("{folder}: {e}"))? {
-            let entry = entry.map_err(|e| format!("{folder}: {e}"))?;
-            let name = format!("{folder}/{}", entry.file_name().to_string_lossy());
-            let kind = entry.file_type().map_err(|e| format!("{name}: {e}"))?;
-            if kind.is_dir() { folders.push(name) } else { files.push(name) }
+    while let Some(name) = pending.pop() {
+        let path = crate_root.join(&name);
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path).map_err(|e| format!("{name}: {e}"))? {
+                let entry = entry.map_err(|e| format!("{name}: {e}"))?;
+                pending.push(format!("{name}/{}", entry.file_name().to_string_lossy()));
+            }
+        } else {
+            files.push(name);
         }
     }
     files.sort();
@@ -367,7 +373,10 @@ mod tests {
         let sources = biome_patch_sources(root).unwrap();
         // The generator, the kit, what the kit asks of the player's record, and a file in a folder below.
         for name in [
+            "../uc-planet/src/hash.rs",
             "../uc-pack/src/actor.rs",
+            "../uc-planet/src/erode.rs",
+            "../uc-planet/src/erode/step.rs",
             "../uc-valley/src/terrain.rs",
             "src/actor_data.rs",
             "src/kit_collision.rs",

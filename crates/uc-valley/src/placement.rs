@@ -6,14 +6,15 @@ use anyhow::{Context, Result, ensure};
 use uc_pack::{Point, Triangle, interior::bounds::ENVIRONMENT_EXTENT_MM};
 
 use crate::{
-    integer::{ONE, draw, mul, noise, ramp, round},
+    integer::{ONE, draw, lerp, mul, noise, ramp, round},
     kit::{Kit, Mesh},
-    rotation::{Rotation, quaternion},
+    rotation::{Rotation, quaternion, slope_mdeg},
     scatter::{Cell, Fields, Pick, STEM_GAP_MM, Scatter, within},
     terrain::{CLEARANCE_MM, Grid, Terrain, clearing_regrowth},
 };
 
 const EDGES: [i32; 5] = [1_000, 2_000, 4_000, 8_000, 16_000];
+const WOOD_LEVEL: u32 = 2;
 const RING_LEVEL: u32 = 3;
 const FAR_LEVEL: u32 = 4;
 
@@ -127,6 +128,8 @@ struct Candidate {
     crown: i64,
     shade: i64,
     canopy: bool,
+    extra_rock: bool,
+    distant_tree: bool,
 }
 
 impl Candidate {
@@ -163,11 +166,12 @@ pub(crate) struct Placement<'a> {
 
 impl<'a> Placement<'a> {
     pub fn new(terrain: Terrain<'a>, kit: &'a Kit) -> Self {
+        let ring_level = if terrain.is_viewer_patch() { WOOD_LEVEL } else { RING_LEVEL };
         let scatter = std::array::from_fn(|grid| {
             let min = if grid == 0 {
                 EDGES[0]
             } else {
-                EDGES[RING_LEVEL as usize]
+                EDGES[ring_level as usize]
             };
             EDGES.map(|size| Scatter::new(kit, size, [min, EDGES[4]]))
         });
@@ -187,12 +191,15 @@ impl<'a> Placement<'a> {
         }
     }
 
-    pub fn tile(&mut self, grid: Grid, ix: i32, iy: i32) -> Result<Vec<Instance>> {
+    pub fn tile(
+        &mut self, grid: Grid, ix: i32, iy: i32, mut crowns: Option<&mut Vec<(Instance, i64)>>,
+    ) -> Result<Vec<Instance>> {
         let spec = self.terrain.spec(grid);
         let [x, y] = [ix, iy].map(|n| spec.coord(n * spec.tile_quads));
         let mut instances = Vec::new();
         let min_level = match grid {
             Grid::Core => 0,
+            Grid::Ring if self.terrain.is_viewer_patch() => WOOD_LEVEL,
             Grid::Ring => RING_LEVEL,
             Grid::Far => FAR_LEVEL,
         };
@@ -201,12 +208,23 @@ impl<'a> Placement<'a> {
             for iy in y / edge..(y + spec.tile_edge()) / edge {
                 for ix in x / edge..(x + spec.tile_edge()) / edge {
                     let cell = Cell { level, ix, iy };
-                    let [living, cover] = self.kept(cell)?.map(|c| c.map(|c| c.instance));
+                    let [living, cover] = self.kept(cell)?;
+                    if let Some(templates) = crowns.as_deref_mut()
+                        && let Some(tree) = living.filter(|c| c.distant_tree)
+                        && let Some(template) = self.crown_template(tree.instance)
+                    {
+                        templates.push(template);
+                    }
+                    let [living, cover] = [living, cover].map(|c| c.map(|c| c.instance));
                     if grid == Grid::Far {
                         instances.extend(living.map(|mut plant| {
                             plant.flags &= !1;
                             plant
                         }));
+                        continue;
+                    }
+                    if grid == Grid::Ring && level == WOOD_LEVEL {
+                        instances.extend(living);
                         continue;
                     }
                     let [log, litter] = self.fallen(cell)?;
@@ -222,6 +240,53 @@ impl<'a> Placement<'a> {
         Ok(instances)
     }
 
+    fn crown_template(&self, item: Instance) -> Option<(Instance, i64)> {
+        let mesh = &self.kit.meshes[item.mesh as usize];
+        let scale = i64::from(item.scale);
+        let height = i64::from(mesh.max_mm[2]) - i64::from(mesh.min_mm[2]);
+        (height >= 6_000 && height * scale >= 6_000 * 10_000)
+            .then(|| (item, (2 * i64::from(mesh.crown_mm)).max(height / 2).min(height) * scale / 10_000))
+    }
+
+    /// Scatter the distant draw instances on one lattice across both grids.
+    pub fn bake_crowns(
+        &self,
+        templates: &[(Instance, i64)],
+        mut progress: impl FnMut() -> Result<()>,
+    ) -> Result<Vec<u8>> {
+        const EDGE: i32 = 18_000;
+        const RADIUS: i32 = 3_460_000;
+        let mut bytes = Vec::new();
+        if templates.is_empty() {
+            return Ok(bytes);
+        }
+        let seed = self.terrain.key.seed;
+        let extent = (RADIUS + EDGE - 1) / EDGE;
+        for iy in -extent..extent {
+            if iy % 16 == 0 { progress()?; }
+            for ix in -extent..extent {
+                let cell = Cell { level: 5, ix, iy };
+                let [ox, oy] = cell.offset(seed, EDGE);
+                let point = [ix * EDGE + ox, iy * EDGE + oy];
+                let radius = distance_from_clearing(point);
+                if !(650_000..i64::from(RADIUS)).contains(&radius) { continue; }
+                let Some(grid) = self.terrain.grid_at(point) else { continue };
+                let (z, gradient) = self.terrain.sample(grid, point);
+                let field = ForestSite::at(&self.terrain, point, z, gradient, slope_mdeg(gradient)).paint(radius);
+                let index = draw(cell.bits(seed, 2), templates.len() as i64) as usize;
+                let (mut tree, crown_mm) = templates[index];
+                let growth = ONE + mul(220_000, ramp(800_000, 2_800_000, radius));
+                if draw(cell.bits(seed, 3), ONE) >= crown_density(field, radius, mul(crown_mm, growth)) { continue; }
+                tree.position = [point[0], point[1], z];
+                tree.scale = mul(i64::from(tree.scale), growth).min(i64::from(u16::MAX)) as u16;
+                tree.flags = 0;
+                tree.wind = [0; 2];
+                tree.append(&mut bytes);
+            }
+        }
+        Ok(bytes)
+    }
+
     fn site(&self, cell: Cell, offset_salt: u32) -> Option<Site> {
         let edge = EDGES[cell.level as usize];
         let xy = [cell.ix * edge, cell.iy * edge];
@@ -232,7 +297,9 @@ impl<'a> Placement<'a> {
                     .all(|v| v.abs() < self.terrain.spec(Grid::Far).half()))
             .then_some(Grid::Far)
         })?;
-        if grid != Grid::Core && cell.level < RING_LEVEL {
+        let viewer = self.terrain.is_viewer_patch();
+        let min_level = if viewer { WOOD_LEVEL } else { RING_LEVEL };
+        if grid != Grid::Core && cell.level < min_level {
             return None;
         }
         let slot = usize::from(grid != Grid::Core);
@@ -248,7 +315,7 @@ impl<'a> Placement<'a> {
         };
         let point = [xy[0] + ox, xy[1] + oy];
         let distance = i64::from(point[0].abs().max(point[1].abs()));
-        if self.terrain.is_viewer_patch() {
+        if viewer {
             let join = i64::from(self.terrain.spec(Grid::Ring).half());
             if grid == Grid::Far
                 && (cell.level < FAR_LEVEL
@@ -263,7 +330,7 @@ impl<'a> Placement<'a> {
                 return None;
             }
         }
-        if cell.level < RING_LEVEL
+        if cell.level < min_level
             && draw(cell.bits(seed, 24), ONE)
                 >= edge_density(seed, point, self.terrain.spec(Grid::Core).half())
         {
@@ -295,33 +362,38 @@ impl<'a> Placement<'a> {
             return Ok([None; 2]);
         };
         let seed = self.terrain.key.seed;
-        fields.light_ppm = self.canopy(cell.level + 1, point)?.light;
-        fields.regrowth_ppm = clearing_regrowth(seed, point);
-        if self.terrain.is_viewer_patch() && scatter_slot != 0 {
-            let deposits = ramp(350_000, 720_000, noise(seed, 0, point, 115_000, 46));
-            let below_faces = mul(ramp(4_000, 15_000, fields.slope_mdeg), ramp(34_000, 21_000, fields.slope_mdeg));
-            fields.rock_ppm = (fields.rock_ppm + mul(360_000, mul(deposits, below_faces))).min(ONE);
+        let mut uphill = 0;
+        let mut density = ONE;
+        let fine_ring = scatter_slot != 0 && cell.level == WOOD_LEVEL;
+        let apply_forest = self.terrain.is_viewer_patch() && cell.level >= WOOD_LEVEL;
+        if apply_forest {
+            let radius = distance_from_clearing(point);
+            let forest = ForestSite::at(&self.terrain, point, z, gradient, fields.slope_mdeg);
+            let change = ramp(115_000, 245_000, radius);
+            density = lerp(ONE, mul(forest.habitat, forest.instances(radius, cell.level)), change);
+            uphill = mul(change, ramp(70_000, 270_000, forest.rise).max(ramp(16_000, 38_000, fields.slope_mdeg)));
         }
+        let extra_rock = fine_ring && draw(cell.bits(seed, 26), ONE) >= density;
+        let picks = if extra_rock {
+            let Some(rock) = self.scatter[scatter_slot][cell.level as usize].standing_rock(cell, fields) else {
+                return Ok([None; 2]);
+            };
+            [Some(rock), None]
+        } else {
+            fields.light_ppm = self.canopy(cell.level + 1, point)?.light;
+            fields.regrowth_ppm = clearing_regrowth(seed, point).max(mul(600_000, uphill));
+            self.scatter[scatter_slot][cell.level as usize].living(cell, point, fields)
+        };
         let mut picked = [None; 2];
-        for (i, pick) in self.scatter[scatter_slot][cell.level as usize]
-            .living(cell, point, fields)
-            .into_iter()
-            .enumerate()
-        {
+        for (i, pick) in picks.into_iter().enumerate() {
             let Some(pick) = pick else {
                 continue;
             };
-            if self.terrain.is_viewer_patch() && scatter_slot != 0 && !pick.rock {
-                let grove = noise(seed, 0, point, 210_000, 45);
-                let slope = ramp(36_000, 12_000, fields.slope_mdeg);
-                let shelter = self.terrain.valley_shelter(point, z);
-                let cover = 120_000 + mul(880_000, mul(mul(slope, shelter), ramp(210_000, 680_000, grove)));
-                if draw(cell.bits(seed, 26), ONE) >= cover {
-                    continue;
-                }
+            if (fine_ring && pick.cover) || (!pick.rock && draw(cell.bits(seed, 26), ONE) >= density) {
+                continue;
             }
             let mesh = &self.kit.meshes[pick.variant.mesh];
-            let instance = Instance::new(
+            let mut instance = Instance::new(
                 cell,
                 seed,
                 [point[0], point[1], z],
@@ -330,6 +402,10 @@ impl<'a> Placement<'a> {
                 mesh,
                 pick,
             )?;
+            if !pick.rock && uphill > 0 {
+                let minimum = round(i64::from(pick.variant.scale_ppm[0]), 100);
+                instance.scale = lerp(i64::from(instance.scale), minimum, uphill) as u16;
+            }
             let radius = |r| round(i64::from(r) * i64::from(instance.scale), 10_000);
             let stem = radius(mesh.stem_mm);
             if instance.blocks() && within(point.map(i64::from), CLEARANCE_MM + stem) {
@@ -353,6 +429,8 @@ impl<'a> Placement<'a> {
                 },
                 shade: pick.shade,
                 canopy: pick.canopy,
+                extra_rock,
+                distant_tree: !pick.rock && !pick.cover && pick.variant.biome_tag != Some(0),
             });
         }
         self.raw.insert(cell, picked);
@@ -482,7 +560,7 @@ impl<'a> Placement<'a> {
                 reach + self.radii[level as usize][0] + STEM_GAP_MM,
             ) {
                 for stem in self.kept(other)?.into_iter().flatten() {
-                    if stem.instance.blocks() && touches(stem.horizontal(), stem.stem + STEM_GAP_MM)
+                    if !stem.extra_rock && stem.instance.blocks() && touches(stem.horizontal(), stem.stem + STEM_GAP_MM)
                     {
                         return Ok(false);
                     }
@@ -495,6 +573,7 @@ impl<'a> Placement<'a> {
     /// Colour of virtual ground cover, sampled on the same lattice on either side of the grid seams.
     pub fn bake_cover(&mut self, full_far_detail: bool, mut progress: impl FnMut(f32) -> Result<()>) -> Result<[Vec<u8>; 3]> {
         self.forecast = true;
+        let core_half = self.terrain.spec(Grid::Core).half();
         let ring_half = self.terrain.spec(Grid::Ring).half();
         let mut samples = HashMap::new();
         let mut files = [Vec::new(), Vec::new(), Vec::new()];
@@ -510,11 +589,14 @@ impl<'a> Placement<'a> {
                 }
                 for ix in 0..spec.posts {
                     let [x, y] = [spec.coord(ix), spec.coord(iy)];
-                    // The viewer's distant ground only needs broad cover. Keep the fine samples on the join.
-                    let step = if !full_far_detail && grid == Grid::Far && x.abs().max(y.abs()) > ring_half {
-                        spec.step_mm * 4
-                    } else {
+                    // Outlying ground uses the slope and runoff at each post, with canopy cover forecast more broadly.
+                    let edge = x.abs().max(y.abs());
+                    let step = if full_far_detail || edge <= core_half {
                         8_000
+                    } else if edge <= ring_half {
+                        16_000
+                    } else {
+                        spec.step_mm * 4
                     };
                     let base = [x, y].map(|v| v.div_euclid(step) * step);
                     let mut sample = |dx, dy| {
@@ -555,6 +637,13 @@ impl<'a> Placement<'a> {
                     if self.terrain.is_viewer_patch() {
                         let patches = noise(self.terrain.key.seed, 0, [x, y], 155_000, 47);
                         value[0] = mul(i64::from(value[0]), 480_000 + mul(520_000, patches)) as u8;
+                        let shape = self.terrain.landform([x, y]);
+                        let grass = if shape.wet == 0 { 0 } else {
+                            let (_, gradient) = self.terrain.sample(grid, [x, y]);
+                            let slope = crate::rotation::slope_mdeg(gradient);
+                            mul(shape.wet, ramp(30_000, 12_000, slope))
+                        };
+                        value[0] = value[0].max(mul(224, grass) as u8);
                     }
                     bytes.extend(value);
                 }
@@ -621,12 +710,15 @@ impl<'a> Placement<'a> {
 
     fn displaced(&mut self, c: Candidate) -> Result<bool> {
         let p = c.horizontal();
-        for level in c.cell.level..EDGES.len() as u32 {
+        let first = if c.extra_rock { 0 } else { c.cell.level };
+        for level in first..EDGES.len() as u32 {
             let reach = c.stem + self.radii[level as usize][0] + STEM_GAP_MM;
             for cell in self.neighbours(level, p, reach) {
                 if self.raw(cell)?.into_iter().flatten().any(|other| {
                     other.instance.blocks()
-                        && other.rank > c.rank
+                        // Fill gaps with new stones without displacing an existing plant or stone.
+                        && (!other.extra_rock && c.extra_rock
+                            || other.extra_rock == c.extra_rock && other.rank > c.rank)
                         && within(
                             delta(p, other.horizontal()),
                             c.stem + other.stem + STEM_GAP_MM,
@@ -700,6 +792,92 @@ fn edge_density(seed: u64, point: [i32; 2], half: i32) -> i64 {
     ramp(0, width, remaining)
 }
 
+fn distance_from_clearing(point: [i32; 2]) -> i64 {
+    let [x, y] = point.map(i64::from);
+    (x * x + y * y).isqrt()
+}
+
+#[derive(Clone, Copy)]
+struct ForestSite {
+    habitat: i64,
+    grove: i64,
+    rise: i64,
+    shelter: i64,
+    crest: i64,
+}
+
+impl ForestSite {
+    fn at(terrain: &Terrain<'_>, point: [i32; 2], z: i32, gradient: [i64; 2], slope: i64) -> Self {
+        let shape = terrain.landform(point);
+        let rock = terrain.exposed_rock(slope, shape);
+        let rise = i64::from(z) - mul(65_000, shape.wet);
+        // An uphill gradient towards the sun leaves the slope facing away from it.
+        let shade = ramp(0, 360_000, gradient[1]);
+        let grove = noise(terrain.key.seed, 0, point, 170_000, 45);
+        let gap = ramp(145_000, 390_000, grove).max(mul(850_000, shape.wet));
+        let habitat = mul(forest_density(slope, rise, rock, shape.wet, shade), gap);
+        Self { habitat, grove, rise, shelter: shape.wet.max(shade), crest: shape.crest }
+    }
+
+    fn instances(self, radius: i64, level: u32) -> i64 {
+        let limit = if level == WOOD_LEVEL { 910_000 } else { 1_180_000 };
+        let limit = limit + mul(140_000, 2 * self.grove - ONE);
+        ramp(limit, limit - 390_000, radius)
+    }
+
+    fn paint(self, radius: i64) -> i64 {
+        let rim = 3_120_000 + mul(220_000, self.shelter) + mul(120_000, 2 * self.grove - ONE);
+        let fade = mul(ONE - self.instances(radius, FAR_LEVEL), ramp(rim, rim - 580_000, radius));
+        let sheltered = mul(520_000 + mul(480_000, self.shelter), ONE - self.crest);
+        mul(mul(ramp(75_000, 520_000, self.habitat), sheltered), fade)
+    }
+}
+
+fn crown_density(field: i64, radius: i64, crown_mm: i64) -> i64 {
+    // At 1080p and a 90 degree horizontal field of view, 960 pixels span one focal length.
+    let limit = crown_mm * 320;
+    mul(field, ramp(limit, limit - 650_000, radius))
+}
+
+/// Bake one canopy field on the far lattice. Both grids sample it at their join.
+pub(crate) fn bake_canopy(terrain: &Terrain<'_>, mut progress: impl FnMut() -> Result<()>) -> Result<[Vec<u8>; 2]> {
+    let far = terrain.spec(Grid::Far);
+    let mut field = Vec::with_capacity((far.posts * far.posts) as usize);
+    for iy in 0..far.posts {
+        if iy % 16 == 0 { progress()?; }
+        for ix in 0..far.posts {
+            let point = [far.coord(ix), far.coord(iy)];
+            let radius = distance_from_clearing(point);
+            let mask = if (650_000..3_460_000).contains(&radius) {
+                let grid = terrain.grid_at(point).unwrap_or(Grid::Far);
+                let (z, gradient) = terrain.sample(grid, point);
+                ForestSite::at(terrain, point, z, gradient, slope_mdeg(gradient)).paint(radius)
+            } else { 0 };
+            field.push(round(mask * 255, ONE) as u8);
+        }
+    }
+    let ring = terrain.spec(Grid::Ring);
+    let mut fine = Vec::with_capacity((ring.posts * ring.posts) as usize);
+    for iy in 0..ring.posts {
+        for ix in 0..ring.posts {
+            let [x, y] = [ring.coord(ix), ring.coord(iy)].map(|v| v + far.half());
+            let a = (y / far.step_mm * far.posts + x / far.step_mm) as usize;
+            let [u, v] = [x, y].map(|p| i64::from(p % far.step_mm) * ONE / i64::from(far.step_mm));
+            let row = |i| lerp(i64::from(field[i]) * ONE, i64::from(field[i + 1]) * ONE, u);
+            fine.push(round(lerp(row(a), row(a + far.posts as usize), v), ONE) as u8);
+        }
+    }
+    Ok([fine, field])
+}
+
+fn forest_density(slope: i64, rise: i64, rock: i64, wet: i64, shade: i64) -> i64 {
+    let slope = ramp(39_000, 12_000, slope);
+    let height = 120_000 + mul(880_000, ramp(280_000, 85_000, rise));
+    let soil = ramp(680_000, 100_000, rock);
+    let shelter = 690_000 + mul(310_000, wet.max(shade));
+    mul(mul(slope, height), mul(soil, shelter))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -722,7 +900,8 @@ mod tests {
         )
         .unwrap();
         let prepared = Placement::new(Terrain::new(&key, &kit, crate::terrain::FULL), &kit);
-        let viewer = Placement::new(Terrain::viewer_patch(&key, &kit), &kit);
+        let patch = crate::PatchTerrain::small(crate::Landscape::Fluvial, key.seed);
+        let viewer = Placement::new(Terrain::viewer_patch(&key, &kit, &patch), &kit);
         let level = 4;
         let edge = EDGES[level as usize];
         let seam = viewer.terrain.spec(Grid::Ring).half();
@@ -767,6 +946,22 @@ mod tests {
         assert_eq!(placement.cover_at(at).unwrap(), [0; 2]);
     }
     #[test]
+    fn ring_stones_can_spawn_beyond_the_tree_density_limit() {
+        let (key, mut kit) = crate::kit::read(
+            include_bytes!("../tests/fixtures/key.json"),
+            include_bytes!("../tests/fixtures/kit_min/kit.json"),
+        ).unwrap();
+        kit.rocks[0].chance_ppm = ONE as i32;
+        let patch = crate::PatchTerrain::small(crate::Landscape::Fluvial, key.seed);
+        let mut placement = Placement::new(Terrain::viewer_patch(&key, &kit, &patch), &kit);
+        let found = (175..191).any(|iy| {
+            let cell = Cell { level: WOOD_LEVEL, ix: 212, iy };
+            placement.kept(cell).unwrap().into_iter().flatten().any(|c| c.instance.flags & 4 != 0)
+        });
+        assert!(found, "standing stones use the rock rules beyond the tree line");
+    }
+
+    #[test]
     fn shade_tapers_from_the_authored_density_to_the_crown_edge() {
         let density = 800_000;
         assert_eq!(mul(density, crown_cover([0, 0], 5_000)), density);
@@ -783,5 +978,42 @@ mod tests {
         let samples = [-128_000, 0, 128_000].map(|y| edge_density(1, [half - 60_000, y], half));
         assert!(samples.iter().all(|&chance| (1..ONE).contains(&chance)));
         assert_ne!(samples[0], samples[1]);
+    }
+
+    #[test]
+    fn forest_is_densest_on_low_gentle_ground() {
+        let sites = [(6_000, 20_000, 0), (26_000, 20_000, 0), (6_000, 220_000, 0), (6_000, 20_000, ONE)];
+        let count = |(slope, rise, rock)| {
+            let density = forest_density(slope, rise, rock, 350_000, 300_000);
+            (0..256).filter(|&ix| {
+                let cell = Cell { level: WOOD_LEVEL, ix, iy: 0 };
+                draw(cell.bits(1, 26), ONE) < density
+            }).count()
+        };
+        let [low, steep, high, bare] = sites.map(count);
+        assert!(low > 128 && steep < low && high < low);
+        assert_eq!(bare, 0);
+    }
+
+    #[test]
+    fn painted_canopy_takes_over_where_instances_thin() {
+        let floor = ForestSite { habitat: ONE, grove: ONE / 2, rise: 0, shelter: ONE, crest: 0 };
+        assert_eq!(floor.paint(300_000), 0);
+        assert!(floor.paint(1_050_000) > floor.paint(850_000));
+        assert!(floor.paint(2_000_000) > ONE / 2);
+        assert_eq!(floor.paint(3_500_000), 0);
+        assert_eq!(ForestSite { crest: ONE, ..floor }.paint(2_000_000), 0);
+        assert_eq!(ForestSite { habitat: 0, ..floor }.paint(2_000_000), 0);
+    }
+
+    #[test]
+    fn distant_tree_band_keeps_tall_trees_in_the_woodland_field() {
+        let floor = ForestSite { habitat: ONE, grove: ONE / 2, rise: 0, shelter: ONE, crest: 0 };
+        let coverage = |radius| crown_density(floor.paint(radius), radius, 10_000);
+        assert_eq!(coverage(450_000), 0);
+        assert!(coverage(1_100_000) > coverage(850_000));
+        assert!(coverage(2_000_000) > coverage(3_100_000));
+        assert_eq!(crown_density(ONE, 2_000_000, 6_000), 0);
+        assert_eq!(coverage(3_500_000), 0);
     }
 }

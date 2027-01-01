@@ -8,6 +8,7 @@
 #include "SCProcessedCache.h"
 #include "SCTerrainLayerAtlas.h"
 #include "SCTerrainTile.h"
+#include "SCTextureImporter.h"
 #include "SCVehicle.h"
 #include "Async/ParallelFor.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -51,8 +52,17 @@ FAutoConsoleCommand FailNextBiomeCommand(TEXT("sc.Test.FailNextBiome"), TEXT("Us
 
 constexpr int32 InstanceBytes = 32;
 constexpr uint16 ContactFlag = 1, CoverFlag = 2, RockFlag = 4;
+constexpr int32 DistantCrownGroup = 8;
 constexpr int32 GroundCentreStepMm = 1280;
 constexpr double TickBudget = 0.008;
+
+void SetUpBiomeTile(UStaticMeshComponent& Component, UMaterialInterface* Material, bool bNear)
+{
+    SCTerrainTile::SetUp(Component, Material);
+    // Ridges must keep casting beyond the camera's near shadow range.
+    Component.SetCastFarShadow(true);
+    if (bNear) Component.SetCollisionProfileName(TEXT("BlockAll"));
+}
 
 bool ReadJson(const FSCPackageSource& Source, const TCHAR* Name, FString& Text, TSharedPtr<FJsonObject>& Object, FString& Error)
 {
@@ -69,7 +79,7 @@ struct FGrid
 {
     int32 Posts = 0, StepMm = 0, Quads = 0;
     TArray<int32> Heights;
-    TArray<uint8> Weights, Cover;
+    TArray<uint8> Weights, Cover, Canopy;
 
     int32 HalfMm() const { return (Posts - 1) / 2 * StepMm; }
     int32 Along() const { return (Posts - 1) / Quads; }
@@ -100,6 +110,8 @@ struct FGrid
         };
         TArray<uint8> HeightBytes;
         if (!Load(TEXT("height"), HeightBytes, 4) || !Load(TEXT("ground"), Weights, 4) || !Load(TEXT("cover"), Cover, 2)) return false;
+        const FString CanopyPath = FString::Printf(TEXT("canopy_%ls.bin"), Name);
+        if (Source.Exists(CanopyPath) && !Load(TEXT("canopy"), Canopy, 1)) return false;
         Heights.SetNumUninitialized(Posts * Posts);
         FMemory::Memcpy(Heights.GetData(), HeightBytes.GetData(), HeightBytes.Num());
         return true;
@@ -130,6 +142,7 @@ struct FGrid
         Out.Heights.Reserve(Side * Side);
         Out.Weights.Reserve(Side * Side);
         Out.Cover.Reserve(Side * Side);
+        Out.Climate.Reserve(Side * Side);
         for (int32 Py = Low.Y - 1; Py <= Low.Y + Quads + 1; ++Py)
             for (int32 Px = Low.X - 1; Px <= Low.X + Quads + 1; ++Px)
             {
@@ -139,10 +152,109 @@ struct FGrid
                     (Outside ? *Outside : *this).HeightOnSurface(Coordinate(Px), Coordinate(Py))));
                 Out.Weights.Emplace(Weights[4 * At], Weights[4 * At + 1], Weights[4 * At + 2], Weights[4 * At + 3]);
                 Out.Cover.Emplace(Cover[2 * At] / 255.f, Cover[2 * At + 1] / 255.f);
+                Out.Climate.Emplace(Canopy.IsEmpty() ? 0.f : Canopy[At] / 255.f, 0.f);
             }
         return Out;
     }
 };
+
+// Filter the common canopy lattice before resampling it into the ring's material UVs.
+TArray<float> SmoothCanopy(const FGrid& Grid)
+{
+    TArray<float> Horizontal, Smooth;
+    Horizontal.SetNumUninitialized(Grid.Canopy.Num());
+    Smooth.SetNumUninitialized(Grid.Canopy.Num());
+    constexpr int32 Weights[] = {1, 8, 28, 56, 70, 56, 28, 8, 1};
+    for (int32 Y = 0; Y < Grid.Posts; ++Y)
+        for (int32 X = 0; X < Grid.Posts; ++X)
+        {
+            float Value = 0.f;
+            for (int32 I = 0; I < UE_ARRAY_COUNT(Weights); ++I)
+                Value += Weights[I] * Grid.Canopy[Y * Grid.Posts + FMath::Clamp(X + I - 4, 0, Grid.Posts - 1)];
+            Horizontal[Y * Grid.Posts + X] = Value / 256.f;
+        }
+    for (int32 Y = 0; Y < Grid.Posts; ++Y)
+        for (int32 X = 0; X < Grid.Posts; ++X)
+        {
+            float Value = 0.f;
+            for (int32 I = 0; I < UE_ARRAY_COUNT(Weights); ++I)
+                Value += Weights[I] * Horizontal[FMath::Clamp(Y + I - 4, 0, Grid.Posts - 1) * Grid.Posts + X];
+            Smooth[Y * Grid.Posts + X] = Value / 256.f;
+        }
+    return Smooth;
+}
+
+bool ReadCrownPixels(const FSCPackageSource& Source, const FSCTextureKey& Key, int32 MaxSide,
+    TArray<FColor>& Pixels, FIntPoint& Extent, bool& bSRGB)
+{
+    TArray<uint8> DDS;
+    FString Error;
+    sc_dds_info Info{};
+    if (!Source.ReadBytes(Key.Path, DDS, Error) || sc_dds_prepare(DDS.GetData(), DDS.Num(), false, &Info) != SC_STATUS_OK)
+        return false;
+    const uint8 Format = FSCTextureImporter::PixelFormatOf(Info.dxgi_format, bSRGB);
+    if (Format == PF_Unknown) return false;
+    int64 Offset = Info.data_offset;
+    for (uint32 Mip = 0; Mip < Info.mip_count; ++Mip)
+    {
+        Extent = {int32(FMath::Max(1u, Info.width >> Mip)), int32(FMath::Max(1u, Info.height >> Mip))};
+        const int64 Size = GPixelFormats[Format].Get2DTextureMipSizeInBytes(Info.width, Info.height, Mip);
+        if (Extent.GetMax() <= MaxSide)
+        {
+            Pixels.SetNumUninitialized(Extent.X * Extent.Y);
+            return sc_texels_decode_bgra8(DDS.GetData() + Offset, Size, Info.dxgi_format, Extent.X, Extent.Y,
+                reinterpret_cast<uint8*>(Pixels.GetData()), Pixels.Num() * sizeof(FColor)) == SC_STATUS_OK;
+        }
+        Offset += Size;
+    }
+    return false;
+}
+
+FLinearColor CrownColour(const FSCPackageSource& Source, FName Material, float Health, float Season)
+{
+    FString Text, Error;
+    TSharedPtr<FJsonObject> Sidecar;
+    const TArray<TSharedPtr<FJsonValue>>* Slots = nullptr;
+    if (!ReadJson(Source, *Material.ToString(), Text, Sidecar, Error)
+        || !Sidecar->TryGetArrayField(TEXT("submaterials"), Slots)) return FLinearColor::Black;
+    for (const auto& Entry : *Slots)
+    {
+        const auto Slot = Entry->AsObject();
+        FString Family;
+        if (!Slot || !Slot->TryGetStringField(TEXT("shader_family"), Family) || Family != TEXT("Vegetation")) continue;
+        FSCSubmaterial Sub;
+        Sub.ShaderFamily = Family;
+        const auto Writer = TJsonWriterFactory<>::Create(&Sub.Json);
+        FJsonSerializer::Serialize(Slot.ToSharedRef(), Writer);
+        const FSCMaterialDesc Desc = FSCMaterialBuilder::Describe(Sub, nullptr);
+        const auto* TableKey = Desc.Textures.Find(TEXT("DiffuseMap"));
+        const auto* IndexKey = Desc.Textures.Find(TEXT("ColorIndexMap"));
+        if (!TableKey || !IndexKey || Desc.bHidden || Desc.Scalars.FindRef(TEXT("UseColorLookup")) <= 0.f) continue;
+        TArray<FColor> Table, Indices;
+        FIntPoint Extent, IndexExtent;
+        bool bSRGB, bIndexSRGB;
+        if (!ReadCrownPixels(Source, *TableKey, 512, Table, Extent, bSRGB) || Extent.Y < 2
+            || !ReadCrownPixels(Source, *IndexKey, 256, Indices, IndexExtent, bIndexSRGB)) continue;
+        // The foliage material uses the index map's G for the row, B for brightness and A for coverage.
+        const int32 Column = FMath::Clamp(FMath::FloorToInt(Season * Extent.X), 0, Extent.X - 1);
+        const int32 Half = Extent.Y / 2;
+        const float Cutoff = Desc.Scalars.FindRef(TEXT("AlphaTest")) * 255.f;
+        const auto Linear = [bSRGB](FColor C) { return bSRGB ? FLinearColor(C) : C.ReinterpretAsLinear(); };
+        FLinearColor Sum(0, 0, 0);
+        int32 Count = 0;
+        for (const FColor Index : Indices)
+        {
+            if (Index.A <= Cutoff) continue;
+            const int32 Y = FMath::Min(Index.G * Half / 255, Half - 1);
+            const FLinearColor Healthy = Linear(Table[Y * Extent.X + Column]);
+            const FLinearColor Dying = Linear(Table[(Y + Half) * Extent.X + Column]);
+            Sum += FMath::Lerp(Dying, Healthy, Health) * (Index.B / 255.f);
+            ++Count;
+        }
+        if (Count) return (Sum / Count) * Desc.Vectors.FindRef(TEXT("DiffuseColor"));
+    }
+    return FLinearColor::Black;
+}
 
 struct FPartsKey
 {
@@ -234,6 +346,8 @@ struct FBuild
     FSCPackageBytes UncachedTar;
     FSCMaterialDesc Ground;
     SCGroundArrays::FRuntimeData Arrays;
+    bool bHasCrownColour = false;
+    FLinearColor MeanCrown = FLinearColor::Black;
     FGrid Grids[3];
     TArray<FIntVector> Tiles;
     TArray<FKitMesh> Meshes;
@@ -290,6 +404,67 @@ struct FBuild
         return Result;
     }
 
+    void FilterCanopy()
+    {
+        auto& Far = Grids[2];
+        if (Far.Canopy.IsEmpty()) return;
+        const TArray<float> Smooth = SmoothCanopy(Far);
+        for (int32 I = 0; I < Far.Canopy.Num(); ++I)
+            Far.Canopy[I] = FMath::RoundToInt(Smooth[I]);
+        auto& Ring = Grids[1];
+        Ring.Canopy.SetNumUninitialized(Ring.Posts * Ring.Posts);
+        for (int32 Y = 0; Y < Ring.Posts; ++Y)
+            for (int32 X = 0; X < Ring.Posts; ++X)
+            {
+                const double U = double(Ring.Coordinate(X) + Far.HalfMm()) / Far.StepMm;
+                const double V = double(Ring.Coordinate(Y) + Far.HalfMm()) / Far.StepMm;
+                const int32 Ix = FMath::FloorToInt(U), Iy = FMath::FloorToInt(V);
+                const int32 At = Iy * Far.Posts + Ix;
+                Ring.Canopy[Y * Ring.Posts + X] = FMath::RoundToInt(FMath::BiLerp(Smooth[At], Smooth[At + 1],
+                    Smooth[At + Far.Posts], Smooth[At + Far.Posts + 1], U - Ix, V - Iy));
+            }
+    }
+
+    void PrepareCrownColour(int32 StandingHeightMm)
+    {
+        struct FCrownShare { double Area = 0., Health = 0., Season = 0.; };
+        TMap<FName, FCrownShare> Shares;
+        const double ClearingCm = Grids[0].HalfMm() / 10.;
+        for (const auto& [Key, Group] : Scatter)
+        {
+            const FKitMesh& Mesh = Meshes[Key.X];
+            double Crown;
+            if (Key.Y || !Living[Key.X] || Mesh.Parts.Material.IsNone()
+                || !Mesh.Record->TryGetNumberField(TEXT("crown_mm"), Crown) || Crown <= StandingHeightMm) continue;
+            auto& Share = Shares.FindOrAdd(Mesh.Parts.Material);
+            for (int32 I = 0; I < Group.Transforms.Num(); ++I)
+            {
+                const FTransform& Transform = Group.Transforms[I];
+                if (Transform.GetLocation().SizeSquared2D() <= FMath::Square(ClearingCm)) continue;
+                const double Area = FMath::Square(Transform.GetScale3D().X * Crown);
+                Share.Area += Area;
+                Share.Health += Area * Group.CustomData[I * 4];
+                Share.Season += Area * Group.CustomData[I * 4 + 1];
+            }
+        }
+        Shares.KeySort(FNameLexicalLess());
+        double Total = 0.;
+        FLinearColor Sum(0, 0, 0);
+        for (const auto& [Material, Share] : Shares)
+        {
+            if (Share.Area <= 0.) continue;
+            const FLinearColor Colour = CrownColour(*Source, Material, Share.Health / Share.Area, Share.Season / Share.Area);
+            if (Colour.GetLuminance() <= 0.f) continue;
+            Total += Share.Area;
+            Sum += Colour * Share.Area;
+        }
+        if (Total > 0.)
+        {
+            MeanCrown = Sum / Total;
+            bHasCrownColour = true;
+        }
+    }
+
     bool Read(FSCPackageBytes Tar)
     {
         TarBytes = Tar.Num();
@@ -325,6 +500,7 @@ struct FBuild
         }
         const double ScatterStart = FPlatformTime::Seconds();
         if (!ReadScatter(*Kit)) return false;
+        FilterCanopy();
         const double ArrayStart = FPlatformTime::Seconds();
         if (!SCGroundArrays::PrepareRuntime(*Source, Ground.GroundLayers, Arrays, Error)) return false;
         ScatterMs = (ArrayStart - ScatterStart) * 1000;
@@ -372,8 +548,17 @@ struct FBuild
                 if (Tag != 0 && !bLitter) Living[Mesh] = true;
             }
         }
+        if (!ReadScatterFile(TEXT("instances.bin"), StandingHeightMm, false)) return false;
+        if (Source->Exists(TEXT("crowns.bin")) && !ReadScatterFile(TEXT("crowns.bin"), StandingHeightMm, true)) return false;
+        if (!Grids[2].Canopy.IsEmpty()) PrepareCrownColour(StandingHeightMm);
+        Error.Reset();
+        return true;
+    }
+
+    bool ReadScatterFile(const TCHAR* Path, int32 StandingHeightMm, bool bDistantCrown)
+    {
         TArray<uint8> Bytes;
-        if (!Source->ReadBytes(TEXT("instances.bin"), Bytes, Error)) return false;
+        if (!Source->ReadBytes(Path, Bytes, Error)) return false;
         if (Bytes.Num() % InstanceBytes != 0) return false;
         FMemoryReader Reader(Bytes);
         for (; !Reader.AtEnd(); ++Instances)
@@ -384,15 +569,15 @@ struct FBuild
             int16 Qx = 0, Qy = 0, Qz = 0, Qw = 0;
             Reader << Mesh << Flags << X << Y << Z << Qx << Qy << Qz << Qw << Scale << Health << Season << PhaseX << PhaseY;
             if (!Meshes.IsValidIndex(Mesh) || Scale == 0) return false;
-            FScatter& Group = Scatter.FindOrAdd({Mesh, Flags & CoverFlag});
             const double Size = Scale / 10000.0;
+            if (bDistantCrown && (Flags != 0 || !Living[Mesh] || Size * Meshes[Mesh].HeightMm < 6000.)) return false;
+            FScatter& Group = Scatter.FindOrAdd({Mesh, bDistantCrown ? DistantCrownGroup : Flags & CoverFlag});
             const FTransform& Transform = Group.Transforms.Emplace_GetRef(FQuat(Qx, Qy, Qz, Qw).GetNormalized(), FVector(X, Y, Z) / 10., FVector(Size));
             if ((Flags & ContactFlag) && !(Flags & CoverFlag) && ((Flags & RockFlag) || Size * Meshes[Mesh].HeightMm >= StandingHeightMm))
                 Group.Blockers.Add(Transform);
             const float Custom[] = {Health / 255.f, Season / 255.f, PhaseX / 65535.f, PhaseY / 65535.f};
             Group.CustomData.Append(Custom, UE_ARRAY_COUNT(Custom));
         }
-        Error.Reset();
         return true;
     }
 };
@@ -669,6 +854,12 @@ private:
             GroundMaterial->SetScalarParameterValue(TEXT("MediumNormalStrength"), .45f);
         }
         GroundMaterial->SetScalarParameterValue(TEXT("UseCoverWeights"), 1.f);
+        GroundMaterial->SetScalarParameterValue(TEXT("UseCanopyWeights"), 1.f);
+        if (Data->bHasCrownColour)
+        {
+            GroundMaterial->SetVectorParameterValue(TEXT("MeanCrownColour"), Data->MeanCrown);
+            GroundMaterial->SetScalarParameterValue(TEXT("UseCrownColour"), 1.f);
+        }
         GroundMaterial->SetScalarParameterValue(TEXT("CoreHalfM"), Data->Grids[0].HalfMm() / 1000.f);
         Atlas.BindMaterial(*GroundMaterial.Get());
         Place->Materials.Add(GroundMaterial.Get());
@@ -689,8 +880,7 @@ private:
         auto* Component = Add<UStaticMeshComponent>();
         Component->SetStaticMesh(Mesh);
         Component->SetRelativeLocation(FVector(Tile.CentreMm) / 10.0);
-        SCTerrainTile::SetUp(*Component, GroundMaterial.Get());
-        if (bNear) Component->SetCollisionProfileName(TEXT("BlockAll"));
+        SetUpBiomeTile(*Component, GroundMaterial.Get(), bNear);
         Component->SetCustomPrimitiveDataFloat(0, Tile.CentreMm.X / 1000.f);
         Component->SetCustomPrimitiveDataFloat(1, Tile.CentreMm.Y / 1000.f);
         FSCTerrainLayerAtlas::SetComponentSlot(*Component, Slot, Tile.StepMm / 1000.f, Tile.Quads);
@@ -734,7 +924,13 @@ private:
                 }
                 Component->SetMaterial(I, Material);
             }
-            const bool bWind = Data->Living[Key.X];
+            const bool bDistantCrown = Key.Y == DistantCrownGroup;
+            if (bDistantCrown)
+            {
+                Component->SetCastShadow(false);
+                Component->SetVisibleInRayTracing(false);
+            }
+            const bool bWind = !bDistantCrown && Data->Living[Key.X];
             Component->SetEvaluateWorldPositionOffset(bWind);
             if (bWind) Component->SetWorldPositionOffsetDisableDistance(Key.Y ? SCPlantWind::CoverDistanceCm : 10000);
             const FTransform Local = Original->GetComponentTransform().GetRelativeTransform(Place->GetActorTransform());
@@ -796,6 +992,52 @@ TSharedPtr<ISCBiomePatch> SCBiomePatchImport::Start(UWorld& World, double FloorZ
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCBiomeTerrainShadowTest, "SCBridge.Import.BiomePatch.TerrainShadow",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCBiomeTerrainShadowTest::RunTest(const FString&)
+{
+    for (bool bNear : {true, false})
+    {
+        auto* Tile = NewObject<UStaticMeshComponent>();
+        SetUpBiomeTile(*Tile, nullptr, bNear);
+        TestTrue(TEXT("terrain casts beyond the sun's near shadow range"), Tile->CastShadow && Tile->bCastFarShadow);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCBiomeCanopyTest, "SCBridge.Import.BiomePatch.Canopy",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCBiomeCanopyTest::RunTest(const FString&)
+{
+    FBuild Build;
+    FGrid& Core = Build.Grids[0];
+    Core.Posts = 3;
+    Core.StepMm = 1000;
+    Core.Quads = 2;
+    Core.Heights.Init(0, 9);
+    Core.Weights.Init(0, 36);
+    Core.Cover.Init(255, 18);
+    const FSCTerrainTile CoreTile = Core.Tile(0, 0, nullptr);
+    TestEqual(TEXT("tiles with cover alone still supply UV2"), CoreTile.Climate.Num(), CoreTile.Stride() * CoreTile.Stride());
+    TestFalse(TEXT("grass cover does not become canopy"), CoreTile.Climate.ContainsByPredicate(
+        [](const FVector2f& Value) { return Value != FVector2f::ZeroVector; }));
+    auto& Far = Build.Grids[2];
+    auto& Ring = Build.Grids[1];
+    Far.Posts = Ring.Posts = 17;
+    Far.StepMm = 16000;
+    Ring.StepMm = 4000;
+    Far.Canopy.Init(0, 17 * 17);
+    Far.Canopy[8 * 17 + 10] = 255;
+    Build.FilterCanopy();
+    TestTrue(TEXT("canopy thins through adjacent posts"), Far.Canopy[8 * 17 + 9] > Far.Canopy[8 * 17 + 8]
+        && Far.Canopy[8 * 17 + 8] > 0);
+    TestEqual(TEXT("both grids carry the same canopy at the join"), Ring.Canopy[8 * 17 + 16], Far.Canopy[8 * 17 + 10]);
+    TestEqual(TEXT("open ground stays open"), Far.Canopy[0], uint8(0));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCBiomePatchInputTest, "SCBridge.Import.BiomePatch.DamagedInput",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

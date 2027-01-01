@@ -1664,9 +1664,8 @@ TileNoise noise;
 float fine = noise.value(UV / 3.2, (int)round(Wrap / 3.2));
 float medium = noise.value((UV + 53) / 32, (int)round(Wrap / 32));
 float broad = noise.value(UV / Macro, (int)round(Wrap / Macro));
-return float2(0.84 + 0.16 * medium + 0.16 * broad,
-              0.17 * fine + 0.24 * medium + 0.18 * broad - 0.295);"""
-
+return float4(0.84 + 0.16 * medium + 0.16 * broad,
+              0.17 * fine + 0.24 * medium + 0.18 * broad - 0.295, medium, broad);"""
 
 def part(g, value, channel):
     return g.op(unreal.MaterialExpressionComponentMask, value, names=("",), **{c: c == channel for c in "rgba"})
@@ -2029,7 +2028,7 @@ def ground_master():
     dx, dy = gradients(uv0)
     detail = g.custom("return 1.0 - smoothstep(5000.0, 30000.0, D);", f1, D=distance)
     grain = g.custom("return lerp(0.32, 1.0, 1.0 - smoothstep(4000.0, 35000.0, D));", f1, D=distance)
-    macro = g.custom(GROUND_MACRO, f2, UV=uv, Wrap=wrap, Macro=macro_length)
+    macro = g.custom(GROUND_MACRO, f4, UV=uv, Wrap=wrap, Macro=macro_length)
 
     planet_up = g.normalize(world)
     up = planet_value(planet_up, g.const3((0.0, 0.0, 1.0)))
@@ -2134,10 +2133,28 @@ def ground_master():
     fine = g.gloss_to_roughness(g.lerp(g.const(0.0), out_smooth, detail))
     rough = g.sqrt(g.saturate(g.add(g.mul(fine, fine), g.scalar("Roughness", 0.8, "Ground"))))
     rough = g.lerp(rough, g.const(1.0), forest_bed)
+    # The woodland floor fills the gaps between distant trees and the woods beyond them.
+    use_canopy = planet_value(g.const(0.0), g.scalar("UseCanopyWeights", 0.0, "Ground"))
+    canopy = g.mul(use_canopy, part(g, climate, "r"))
+    far_ground = g.custom("""
+        float DistanceM = DistanceCm * 0.01;
+        return smoothstep(90000.0, 230400.0, min(DistanceM * DistanceM, dot(UV, UV)));
+        """, f1, DistanceCm=distance, UV=uv)
+    has_colour = g.scalar("UseCrownColour", 0.0, "Ground")
+    mean_crown = g.lerp(cover, g.vector("MeanCrownColour", (0.0, 0.0, 0.0), "Ground"), has_colour)
+    groups = part(g, macro, "b")
+    canopy_mix = g.custom("""
+        float Broken = Field + (Groups - 0.5) * 0.24 * saturate(Field * 6.0);
+        return Far * smoothstep(0.015, 0.58, Broken);
+        """, f1, Field=canopy, Groups=groups, Far=far_ground)
+    shade = g.lerp(g.const(0.48), g.const(0.71), groups)
+    albedo = g.lerp(albedo, g.mul(mean_crown, shade), canopy_mix)
+    rough = g.lerp(rough, g.const(0.96), canopy_mix)
     normal = g.custom("""
         float2 xy = N.xy * Boost;
         return float3(xy, sqrt(max(1e-6, 1.0 - min(dot(xy, xy), 0.9999))));
         """, f3, N=out_normal, Boost=g.lerp(g.const(1.0), g.const(1.6), forest_bed))
+    normal = g.lerp(normal, g.const3((0.0, 0.0, 1.0)), g.mul(canopy_mix, g.const(0.6)))
     gradient = g.transform((mid[0], "OutGradient"), "WORLD", "TANGENT")
     albedo = planet_value(g.mul(albedo, mid), albedo)
     normal = planet_value(g.custom("return N - float3(G.xy, 0);", f3, N=normal, G=gradient), normal)
@@ -2206,7 +2223,9 @@ def ground_master():
     albedo = planet_value(shore, albedo)
     rough = planet_value((shore[0], "OutRough"), rough)
     normal = planet_value((shore[0], "OutNormal"), normal)
-    g.slab(albedo, f0, None, rough, normal)
+    # Suppress the bright grazing glints where the distant mesh smooths the forest's ridges.
+    specular = g.mul(f0, g.lerp(g.const(1.0), g.const(0.025), g.mul(use_canopy, far_ground)))
+    g.slab(albedo, specular, None, rough, normal)
     return g.save()
 
 
