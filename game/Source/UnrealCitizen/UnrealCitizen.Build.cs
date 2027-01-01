@@ -12,7 +12,7 @@ public class UnrealCitizen : ModuleRules
         // WP-N1b: the simulation session library (ucsim.dll, game/Source/ThirdParty/UcSimLib); public: Sim/UCSimSession.h
         // includes its header.
         PublicDependencyModuleNames.Add("UcSimLib");
-        PrivateDependencyModuleNames.AddRange(new[] { "Json", "RenderCore", "RHI", "PhysicsCore", "Chaos", "ChaosCore", "GeometryCore", "Slate", "SlateCore", "InputCore", "ApplicationCore", "Niagara", "AudioMixer", "AudioExtensions", "Synthesis", "AssetRegistry", "XmlParser", "NiagaraShader", "StaticMeshDescription", "MeshDescription", "ImageWrapper" });
+        PrivateDependencyModuleNames.AddRange(new[] { "SCBridgeShaders", "Json", "RenderCore", "RHI", "PhysicsCore", "Chaos", "ChaosCore", "GeometryCore", "Slate", "SlateCore", "InputCore", "ApplicationCore", "Niagara", "AudioMixer", "AudioExtensions", "Synthesis", "AssetRegistry", "XmlParser", "NiagaraShader", "StaticMeshDescription", "MeshDescription", "ImageWrapper" });
         // Read at run time from Config (FSCCargoDroneArt, FSCCargoFx, the live-spawn default fleet, the effects' settings): staged
         // with a packaged build.
         RuntimeDependencies.Add("$(ProjectDir)/Config/Cargo/drone_art.json", StagedFileType.UFS);

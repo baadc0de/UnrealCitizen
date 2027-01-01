@@ -75,6 +75,7 @@ $gates = @(
     @{ Name = 'viewer-editor'; Needs = 'build'; Do = "Build-Target SCViewerEditor 'viewer\SCViewer.uproject'" }
     @{ Name = 'gpu-window'; Needs = 'viewer-editor'; Do = "Invoke-Tests gpu-window 'viewer\SCViewer.uproject' 'SCBridge.RenderGpu.FrozenOutputDevice', 'SCBridge.RenderGpu.PathTracerProbe' '-game', '-windowed', '-resx=1280', '-resy=720', '-RenderOffScreen' UnrealEditor.exe" }
     @{ Name = 'gpu-editor'; Needs = 'viewer-editor'; Do = "Invoke-Tests gpu-editor 'viewer\SCViewer.uproject' '^Nvidia.DLSS.', '^SCBridge.Lights.', '^SCBridge.Lights.PlanarLuminance$' '-RenderOffScreen'" }
+    @{ Name = 'gpu-sea'; Needs = 'game-editor'; Do = "Invoke-Tests gpu-sea 'game\UnrealCitizen.uproject' '^SCBridge.Planet.SeaSpectrumGpu$' '-RenderOffScreen'" }
     @{ Name = 'gpu-route'; Needs = 'viewer-editor'; Do = "Invoke-Route pathtraced-waitpt '-SCLoad=DRAK_Cutlass_Black', '-SCCamera=first' 'SCRIPT_WAITPT samples=64 target=64 seconds=[\d.]+[\r\n]', 'VEHICLE_SPAWN idx=1 \S+ ok=1 ', 'SCRIPT_WAITPT samples=64 target=64 seconds=[\d.]+[\r\n]', 'SCRIPT_WAITPT samples=64 target=64 seconds=[\d.]+[\r\n]', 'SCRIPT_DONE '" }
     @{ Name = 'ue-viewer'; Needs = 'viewer-editor'; Hours = 4; Do = '& scripts/ue_tests.ps1 -Full -Project viewer -NoRebuild' }
     @{ Name = 'game-targets'; Needs = 'build'; Hours = 4; Do = "Build-Target UnrealCitizen 'game\UnrealCitizen.uproject'; Build-Target SCViewer 'viewer\SCViewer.uproject'" }

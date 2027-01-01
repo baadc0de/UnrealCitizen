@@ -19,6 +19,7 @@
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
+#include "StaticMeshResources.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
@@ -34,11 +35,15 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
 #include "SCMeshes.h"
+#include "SCSeaGpu.h"
+#include "SCSeaSpectrum.h"
 #include "SCSky.h"
 #include "SCTerrainTile.h"
 #include "SCVehicle.h"
 #include "SCViewerExposure.h"
 #include "SCViewerSubsystem.h"
+#include "SceneView.h"
+#include "SceneViewExtension.h"
 #include "Sim/UCSimSubsystem.h"
 #include <atomic>
 #include <cmath>
@@ -89,20 +94,67 @@ FString ResolveInputDir(const FString& Raw)
 }
 } // namespace
 
+class FUCPlanetSeaView final : public FWorldSceneViewExtension
+{
+public:
+    FUCPlanetSeaView(const FAutoRegister& Register, AUCPlanetHost& Owner)
+        : FWorldSceneViewExtension(Register, Owner.GetWorld()), Host(&Owner) {}
+
+    void SetupViewFamily(FSceneViewFamily&) override {}
+    void SetupView(FSceneViewFamily&, FSceneView&) override {}
+    void BeginRenderViewFamily(FSceneViewFamily& Family) override
+    {
+        if (AUCPlanetHost* Planet = Host.Get()) Planet->UpdateSeaTextures(Planet->ClockTick(), &Family);
+    }
+
+private:
+    TWeakObjectPtr<AUCPlanetHost> Host;
+};
+
 AUCPlanetHost::AUCPlanetHost()
 {
 #if SC_WITH_RPC
-    // The frame capture's console steps evaluate the loaded leg on its output clock.
+    // The frame capture's console steps evaluate the loaded leg and sea wind on its output clock.
     static FAutoConsoleCommandWithWorldAndArgs PoseTime(
-        TEXT("uc.Planet.PoseTime"), TEXT("Evaluate the planet camera's current leg at a time in seconds."),
+        TEXT("uc.Planet.PoseTime"), TEXT("Evaluate the planet camera leg at a time in seconds, with an optional continuous wind speed in m/s."),
         FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
             double TimeS = 0.0;
             AUCPlanetHost* Host = Find(World);
-            if (Host && Host->IsBakeReady() && Args.Num() == 1 && LexTryParseString(TimeS, *Args[0]) && FMath::IsFinite(TimeS))
+            if (!Host || !Host->IsBakeReady() || Args.IsEmpty() || Args.Num() > 2
+                || !LexTryParseString(TimeS, *Args[0]) || !FMath::IsFinite(TimeS)) return;
+            if (Args.Num() == 2)
             {
-                Host->ActiveLegTimeS = TimeS;
-                Host->ApplyPoseNow();
+                double Speed = 0.0;
+                if (!LexTryParseString(Speed, *Args[1]) || !FMath::IsFinite(Speed) || Speed < 0.0 || Speed > 100.0)
+                    return;
+                Host->bWindOverride = true;
+                Host->WindSpeedMps = float(Speed);
+                Host->UpdateSeaTextures(Host->ClockTick());
             }
+            Host->ActiveLegTimeS = TimeS;
+            Host->ApplyPoseNow(Args.Num() == 2);
+        }));
+    static FAutoConsoleCommandWithWorldAndArgs SeaWindCmd(
+        TEXT("uc.Planet.Wind"), TEXT("Set the planet sea wind speed (m/s) and optional body-frame direction (dx dy dz)."),
+        FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+            AUCPlanetHost* Host = Find(World);
+            if (!Host || !Host->IsLoaded() || Args.Num() < 1) return;
+            double Speed = 0.0;
+            if (!LexTryParseString(Speed, *Args[0]) || !FMath::IsFinite(Speed) || Speed < 0.0) return;
+            FUCPlanetWindParams P;
+            P.bHasSpeed = true;
+            P.SpeedMps = float(Speed);
+            if (Args.Num() >= 4)
+            {
+                double X = 0.0, Y = 0.0, Z = 0.0;
+                if (LexTryParseString(X, *Args[1]) && LexTryParseString(Y, *Args[2]) && LexTryParseString(Z, *Args[3]))
+                {
+                    P.bHasDirection = true;
+                    P.Direction = FVector(X, Y, Z);
+                }
+            }
+            FString Err;
+            Host->SetWind(P, Err);
         }));
 #endif
     // Body-fixed root at world origin (0, 0, 0); Static mobility matches Static planet tile children without warnings.
@@ -171,6 +223,26 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     if (Params.BodyId > 255)
     {
         OutError = TEXT("body id must be between 0 and 255.");
+        return false;
+    }
+    if (Params.bHasWindSpeed && (!FMath::IsFinite(Params.WindSpeedMps) || Params.WindSpeedMps < 0.f || Params.WindSpeedMps > 100.f))
+    {
+        OutError = TEXT("wind_speed must be between 0 and 100 m/s.");
+        return false;
+    }
+    if (Params.bHasWindDirection && (Params.WindDirection.ContainsNaN() || Params.WindDirection.SizeSquared() < 1e-12))
+    {
+        OutError = TEXT("wind_direction must be a finite non-zero vector.");
+        return false;
+    }
+    if (Params.bHasWindAzimuth && !FMath::IsFinite(Params.WindAzimuthDeg))
+    {
+        OutError = TEXT("wind_azimuth must be finite.");
+        return false;
+    }
+    if (!FMath::IsFinite(Params.RainIntensity) || Params.RainIntensity < 0.f || Params.RainIntensity > 1.f)
+    {
+        OutError = TEXT("rain must be between 0 and 1.");
         return false;
     }
     const uint32 MinRadius = Params.bCorpus ? uint32(UC_PLANET_TEST_RADIUS_MIN_M) : uint32(UC_PLANET_RADIUS_MIN_M);
@@ -268,8 +340,21 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     SunBody = UCSky::GeneratedSpin(FMath::Clamp(Params.SunLatRad, -UE_HALF_PI, UE_HALF_PI));
     SunStartTick = UCSim::StartLabel();
     SunElapsedS = 0.0;
+    LastLiveTick = LiveClockTick();
     bSunOverride = false;
     bSunRelativeToPose = false;
+    const FUCSkyWind DefaultWind = UCSky::DefaultWind();
+    bWindOverride = Params.bHasWindSpeed || Params.bHasWindDirection || Params.bHasWindAzimuth;
+    WindDirection = Params.bHasWindDirection ? Params.WindDirection.GetSafeNormal() : DefaultWind.Direction;
+    WindSpeedMps = Params.bHasWindSpeed ? Params.WindSpeedMps : DefaultWind.SpeedMps;
+    RainIntensity = Params.RainIntensity;
+    bBodyRainActive = false;
+    SeaGpu.Reset();
+    for (int32 B = 0; B < UCPlanetSea::WpoBandCount; ++B)
+    {
+        SeaFadeStartM[B] = UCPlanetSea::DefaultFadeStartM[B];
+        SeaFadeEndM[B] = UCPlanetSea::DefaultFadeEndM[B];
+    }
     bBakeReady = false;
     bBakeFailed = false;
     BakeFailureText.Empty();
@@ -284,6 +369,7 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     FirstFullSeconds = -1.0;
     bMeasuredFirstFull = false;
     bPlayingLeg = false;
+    bRideSea = false;
     bPendingResetStats = false;
     CurrentVelocityMps = FVector::ZeroVector;
     LoadGeneration = GNextPlanetLoadId.fetch_add(1);
@@ -331,7 +417,13 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     SkyBody.CentreCm = GetActorLocation();
     RefreshAir();
     Sky.InstallBody(*GetWorld(), SkyBody, CurrentPose.WorldTransformCm().GetLocation());
-    UpdateSunRotation(ClockTick());
+    if (Params.bHasWindAzimuth && !Params.bHasWindDirection)
+        WindDirection = LocalHorizontalFromAzimuth(Params.WindAzimuthDeg);
+    const uint64 StartTick = ClockTick();
+    UpdateSunRotation(StartTick);
+    UpdateSea(StartTick);
+    UpdateSeaTextures(StartTick);
+    if (FSCSeaGpu::IsSupported()) SeaView = FSceneViewExtensions::NewExtension<FUCPlanetSeaView>(*this);
 
     UE_LOGF(LogUCPlanetHost, Display, "PLANET_LOAD radius_m=%u seed=%llu corpus=%d airless=%d relief=%.3f",
             Params.RadiusM, Params.Seed, Params.bCorpus ? 1 : 0, Params.bAirless ? 1 : 0, Params.Relief);
@@ -447,11 +539,121 @@ void AUCPlanetHost::EndForEnvironmentChange()
     Destroy();
 }
 
-uint64 AUCPlanetHost::ClockTick() const
+uint64 AUCPlanetHost::LiveClockTick() const
 {
     if (const UUCSimSubsystem* Sim = UUCSimSubsystem::Get(this); Sim && Sim->HasSession() && Sim->View().Serial > 0)
         return uint64(Sim->View().Tick);
-    return SunStartTick + uint64(SunElapsedS * 60.0);
+    return SunStartTick + uint64(FMath::Max<int64>(0, FMath::RoundToInt64(SunElapsedS * 60.0)));
+}
+
+uint64 AUCPlanetHost::ClockTick() const
+{
+    const uint64 WorldTick = GetWorld() && GetWorld()->IsPaused() ? LastLiveTick : LiveClockTick();
+    if (const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(this); Viewer && Viewer->GetCaptureClock())
+    {
+        const auto& Clock = Viewer->GetCaptureClock().GetValue();
+        if (Clock.StartedS != CaptureStartedS)
+        {
+            CaptureStartedS = Clock.StartedS;
+            CaptureStartTick = WorldTick;
+        }
+        return CaptureStartTick + uint64(FMath::RoundToInt64(Clock.ElapsedS * 60.0));
+    }
+    return WorldTick;
+}
+
+FVector AUCPlanetHost::LocalHorizontalFromAzimuth(double AzimuthDeg) const
+{
+    const FVector Up = CurrentPose.Up.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::XAxisVector);
+    const double LatRad = std::asin(FMath::Clamp(Up.Z, -1.0, 1.0));
+    const double LonRad = (FMath::Abs(Up.Z) < 0.999999) ? std::atan2(-Up.Y, Up.X) : FMath::DegreesToRadians(LastLonDeg);
+    const double SinLat = std::sin(LatRad), CosLat = std::cos(LatRad);
+    const double SinLon = std::sin(LonRad), CosLon = std::cos(LonRad);
+    const FVector North(-SinLat * CosLon, SinLat * SinLon, CosLat);
+    const FVector East(-SinLon, -CosLon, 0.0);
+    const double AzRad = FMath::DegreesToRadians(AzimuthDeg);
+    return (North * std::cos(AzRad) + East * std::sin(AzRad)).GetSafeNormal();
+}
+
+void AUCPlanetHost::SampleSeaWind(uint64 Tick)
+{
+    if (!bWindOverride)
+    {
+        const FUCSkyWind Sampled = UCSky::SampleWind(CurrentPose.PositionM, Tick);
+        WindDirection = Sampled.Direction;
+        WindSpeedMps = Sampled.SpeedMps;
+    }
+}
+
+void AUCPlanetHost::UpdateSea(uint64 Tick)
+{
+    SampleSeaWind(Tick);
+    UCPlanetSea::WpoFadeRanges(SelectionBody.RadiusM, SelectionBody.LeafLevel, SeaFadeStartM, SeaFadeEndM);
+    const bool bWantRain = RainIntensity > 0.f && !LoadParams.bAirless && LoadParams.DrawsSea();
+    if (bWantRain || bBodyRainActive)
+    {
+        FSCSkyWeatherState Weather;
+        if (bWantRain)
+        {
+            Weather.bNeedsShelter = true;
+            Weather.RainIntensity = RainIntensity;
+            Weather.Wetness = RainIntensity;
+            Weather.WeatherTime = float(double(Tick >= SunStartTick ? Tick - SunStartTick : 0) / 60.0);
+            Weather.WindCmS = WindDirection * (double(WindSpeedMps) * 100.0);
+        }
+        const FVector CamCm = CameraActor.IsValid() ? CameraActor->GetActorLocation() : CurrentPose.WorldTransformCm().GetLocation();
+        Sky.ApplyBodyWeather(CamCm, CurrentPose.Up, Weather);
+        bBodyRainActive = bWantRain;
+    }
+}
+
+void AUCPlanetHost::UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Family)
+{
+    if (!SeaMaterial) return;
+
+    const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(this);
+    const bool bCapture = Viewer && Viewer->GetCaptureClock().IsSet();
+    const double SeaRadiusM = LoadParams.RadiusM + LoadParams.SeaMm * 0.001;
+    TOptional<FVector> EyeM;
+    double ClosestSeaM = UCPlanetSea::SurfaceFadeEndM;
+    if (Family)
+    {
+        bool bRelevantView = false;
+        for (const FSceneView* View : Family->Views)
+        {
+            const bool bCaptureView = View->OverrideOutputFrameIndexValue.IsSet();
+            if (View->bIsReflectionCapture || View->bIsPlanarReflection ||
+                (View->bIsSceneCapture && !bCaptureView) || bCaptureView != bCapture) continue;
+            bRelevantView = true;
+            const FVector Candidate = (View->ViewMatrices.GetViewOrigin() - GetActorLocation()) * 0.01;
+            const double DistanceToSeaM = FMath::Abs(Candidate.Size() - SeaRadiusM);
+            if (DistanceToSeaM <= ClosestSeaM && TileBuilder && TileBuilder->HasSeaInView(*View))
+            {
+                EyeM = Candidate;
+                ClosestSeaM = DistanceToSeaM;
+            }
+        }
+        if (!bRelevantView) return;
+        if (bCapture || GetWorld()->IsPaused()) SampleSeaWind(Tick);
+    }
+
+    FSCSeaFrame Frame;
+    const SCSeaSpectrum::FSeaState State(WindSpeedMps);
+    if (EyeM && (SeaGpu || State.Energy > 0.f))
+    {
+        if (!SeaGpu) SeaGpu = MakeShared<FSCSeaGpu>();
+        // A family that misses the sea cannot invalidate another family's fields in the same frame.
+        if (GFrameCounter > LastSeaRenderFrame + 1) SeaGpu->Invalidate();
+        LastSeaRenderFrame = GFrameCounter;
+        const FSCSeaFoamView FoamView{EyeM.GetValue(), WindDirection, ClosestSeaM < 1800.0 ? SeaRadiusM : 0.0};
+        Frame = SeaGpu->Update(*this, LoadParams.Seed, Tick, State, FoamView);
+        if (!bCapture && GetWorld()->IsPaused()) Frame.PreviousDisplacement = Frame.Displacement;
+    }
+
+    const FVector PrevWind = Frame.PreviousDisplacement != Frame.Displacement ? RenderedSeaWind : WindDirection;
+    UCPlanetSea::ApplySpectrum(*SeaMaterial, Frame, State, LoadParams.Seed, WindDirection, PrevWind,
+                              SeaFadeStartM, SeaFadeEndM);
+    if (Frame.Displacement) RenderedSeaWind = WindDirection;
 }
 
 void AUCPlanetHost::UpdateSunRotation(uint64 Tick)
@@ -475,6 +677,12 @@ void AUCPlanetHost::UpdateSunRotation(uint64 Tick)
     }
     if (const ACameraActor* Camera = CameraActor.Get())
         Sky.ApplyBody(Camera->GetActorLocation(), SunToDirection, SunLux);
+    if (SeaMaterial)
+    {
+        const FVector Sun = SunToDirection.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::UpVector);
+        SeaMaterial->SetVectorParameterValue(TEXT("SunDirection"), FLinearColor(float(Sun.X), float(Sun.Y), float(Sun.Z), 0.f));
+        SeaMaterial->SetScalarParameterValue(TEXT("SunLux"), FMath::Max(0.f, SunLux));
+    }
 }
 
 void AUCPlanetHost::RefreshAir()
@@ -537,7 +745,7 @@ void AUCPlanetHost::RebuildTileFactory()
     const TOptional<int32> SeaMm = LoadParams.DrawsSea() ? TOptional<int32>(LoadParams.SeaMm) : TOptional<int32>();
     const bool bUseLayerAtlas = GroundMaterialKind != TEXT("fallback") && Cast<UMaterialInstanceDynamic>(GroundMaterial.Get()) != nullptr;
     TileBuilder = MakeShared<FUCPlanetTileBuilder>(
-        this, PlanetHandle, SelectionBody.RadiusM, GroundMaterial.Get(), SeaMaterial.Get(), SeaMm, bUseLayerAtlas);
+        this, PlanetHandle, SelectionBody.RadiusM, GroundMaterial.Get(), SeaMaterial.Get(), SeaMm, SelectionBody.LeafLevel, bUseLayerAtlas);
     if (TileFailFilterForTest) TileBuilder->SetTileFailFilterForTest(TileFailFilterForTest);
 
     FSCPlanetFactoryConfig FactoryCfg;
@@ -640,13 +848,29 @@ double AUCPlanetHost::QueryGroundHeightM(const FVector& UnitDir) const
     return double(HeightMm) * 0.001;
 }
 
-void AUCPlanetHost::ApplyPoseNow()
+double AUCPlanetHost::QuerySurfaceHeightM(const FVector& UnitDir, uint64 Tick) const
+{
+    const double GroundM = QueryGroundHeightM(UnitDir);
+    if (!bRideSea || !LoadParams.DrawsSea()) return GroundM;
+    const double SeaM = double(LoadParams.SeaMm) * 0.001;
+    const double DepthM = SeaM - GroundM;
+    if (DepthM <= 0.0) return GroundM;
+    const FVector Up = UnitDir.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::XAxisVector);
+    const double SeaRadiusM = double(LoadParams.RadiusM) + SeaM - 0.02;
+    const FVector SeaPosM = Up * SeaRadiusM;
+    const FVector Wave = UCPlanetSea::EvaluateWave(SeaPosM, float(DepthM), 0.f, 3, LoadParams.Seed, Tick,
+        WindDirection, WindSpeedMps, SeaFadeStartM, SeaFadeEndM);
+    return SeaM + FVector::DotProduct(Wave, Up);
+}
+
+void AUCPlanetHost::ApplyPoseNow(bool bSmoothMove)
 {
     ActiveLeg.BodyRadiusM = double(LoadParams.RadiusM);
     const FVector PrevPosM = CurrentPose.PositionM;
     const bool bHadPrevPose = !PrevPosM.IsZero();
-    auto GroundFn = [this](const FVector& Up) { return QueryGroundHeightM(Up); };
-    CurrentPose = UCPlanet::PoseAt(ActiveLeg, ActiveLegTimeS, GroundFn);
+    const uint64 Tick = ClockTick();
+    auto SurfaceFn = [this, Tick](const FVector& Up) { return QuerySurfaceHeightM(Up, Tick); };
+    CurrentPose = UCPlanet::PoseAt(ActiveLeg, ActiveLegTimeS, SurfaceFn);
 
     if (bPlayingLeg && ActiveLeg.Keys.Num() >= 2)
     {
@@ -654,7 +878,7 @@ void AUCPlanetHost::ApplyPoseNow()
         const double StepS = FMath::Min(0.05, FMath::Max(1e-3, EndS - ActiveLegTimeS));
         if (ActiveLegTimeS < EndS)
         {
-            const FUCPlanetPose NextPose = UCPlanet::PoseAt(ActiveLeg, FMath::Min(EndS, ActiveLegTimeS + StepS), GroundFn);
+            const FUCPlanetPose NextPose = UCPlanet::PoseAt(ActiveLeg, FMath::Min(EndS, ActiveLegTimeS + StepS), SurfaceFn);
             CurrentVelocityMps = (NextPose.PositionM - CurrentPose.PositionM) / StepS;
         }
         else
@@ -681,9 +905,12 @@ void AUCPlanetHost::ApplyPoseNow()
     if (bBakeReady)
     {
         bPosePending = false;
-        PoseStartWallS = FPlatformTime::Seconds();
-        FirstFullSeconds = -1.0;
-        bMeasuredFirstFull = false;
+        if (!bSmoothMove)
+        {
+            PoseStartWallS = FPlatformTime::Seconds();
+            FirstFullSeconds = -1.0;
+            bMeasuredFirstFull = false;
+        }
         if (TileFactory)
         {
             if (bPendingResetStats)
@@ -693,7 +920,7 @@ void AUCPlanetHost::ApplyPoseNow()
                 bPendingResetStats = false;
             }
             const bool bJumpedFar = !bHadPrevPose || (CurrentPose.PositionM - PrevPosM).Size() > 500.0;
-            if (!bPlayingLeg || bJumpedFar) TileFactory->NoteTeleport();
+            if ((!bPlayingLeg && !bSmoothMove) || bJumpedFar) TileFactory->NoteTeleport();
             else TileFactory->MarkSelectionDirty();
         }
     }
@@ -714,8 +941,9 @@ void AUCPlanetHost::AdvanceLegPlayback(double DeltaSeconds)
         bPlayingLeg = false;
     }
 
-    auto GroundFn = [this](const FVector& Up) { return QueryGroundHeightM(Up); };
-    CurrentPose = UCPlanet::PoseAt(ActiveLeg, ActiveLegTimeS, GroundFn);
+    const uint64 Tick = ClockTick();
+    auto SurfaceFn = [this, Tick](const FVector& Up) { return QuerySurfaceHeightM(Up, Tick); };
+    CurrentPose = UCPlanet::PoseAt(ActiveLeg, ActiveLegTimeS, SurfaceFn);
     if (Dt > 1e-6)
     {
         CurrentVelocityMps = (CurrentPose.PositionM - PrevPosM) / Dt;
@@ -752,7 +980,7 @@ void AUCPlanetHost::AdvanceLegPlayback(double DeltaSeconds)
 
 bool AUCPlanetHost::SetPoseLeg(const FUCPlanetLeg& Leg, double TimeS, double KeyLatDeg, double KeyLonDeg, double KeyHeadingDeg,
                                double KeyPitchDeg, double KeyRollDeg, TOptional<float> FovDeg, FString& OutError,
-                               bool bPlay, bool bResetStats)
+                               bool bPlay, bool bResetStats, bool bInRideSea)
 {
     if (!IsLoaded())
     {
@@ -778,6 +1006,7 @@ bool AUCPlanetHost::SetPoseLeg(const FUCPlanetLeg& Leg, double TimeS, double Key
     ActiveLeg.BodyRadiusM = double(LoadParams.RadiusM);
     ActiveLegTimeS = TimeS;
     bPlayingLeg = bPlay && ActiveLeg.Keys.Num() >= 2 && ActiveLegTimeS < ActiveLeg.Keys.Last().TimeS;
+    bRideSea = bInRideSea;
     bPendingResetStats = bResetStats || bPlayingLeg;
     LastLatDeg = KeyLatDeg;
     LastLonDeg = KeyLonDeg;
@@ -860,7 +1089,9 @@ bool AUCPlanetHost::SetSun(const FUCPlanetSunParams& Params, FString& OutError)
                 TileBuilder->CancelAndJoin();
                 TileBuilder.Reset();
             }
+            SeaGpu.Reset();
             SeaMaterial = LoadParams.DrawsSea() ? NewSea : nullptr;
+            UpdateSeaTextures(ClockTick());
             SelectionBody.FallbackBound = FSCPlanetBody().FallbackBound;
             if (LoadParams.DrawsSea())
                 SelectionBody.FallbackBound.MaxM = FMath::Max(SelectionBody.FallbackBound.MaxM, LoadParams.SeaMm * 0.001);
@@ -875,6 +1106,69 @@ bool AUCPlanetHost::SetSun(const FUCPlanetSunParams& Params, FString& OutError)
         RefreshAir();
     }
     UpdateSunRotation(ClockTick());
+    return true;
+}
+
+bool AUCPlanetHost::SetWind(const FUCPlanetWindParams& Params, FString& OutError)
+{
+    if (!IsLoaded())
+    {
+        OutError = TEXT("No planet is loaded; call /planet/load first.");
+        return false;
+    }
+    if (Params.bHasSpeed && (!FMath::IsFinite(Params.SpeedMps) || Params.SpeedMps < 0.f || Params.SpeedMps > 100.f))
+    {
+        OutError = TEXT("wind speed must be between 0 and 100 m/s.");
+        return false;
+    }
+    if (Params.bHasDirection && (Params.Direction.ContainsNaN() || Params.Direction.SizeSquared() < 1e-12))
+    {
+        OutError = TEXT("wind direction must be a finite non-zero vector.");
+        return false;
+    }
+    if (Params.bHasAzimuth && !FMath::IsFinite(Params.AzimuthDeg))
+    {
+        OutError = TEXT("wind azimuth must be finite.");
+        return false;
+    }
+    if (Params.bHasRain && (!FMath::IsFinite(Params.RainIntensity) || Params.RainIntensity < 0.f || Params.RainIntensity > 1.f))
+    {
+        OutError = TEXT("rain must be between 0 and 1.");
+        return false;
+    }
+    const float PreviousSpeed = WindSpeedMps;
+    const FVector PreviousDirection = WindDirection;
+    if (Params.bReset)
+    {
+        bWindOverride = false;
+        const FUCSkyWind Default = UCSky::DefaultWind();
+        WindDirection = Default.Direction;
+        WindSpeedMps = Default.SpeedMps;
+        RainIntensity = 0.f;
+    }
+    if (Params.bHasDirection)
+    {
+        bWindOverride = true;
+        WindDirection = Params.Direction.GetSafeNormal();
+    }
+    else if (Params.bHasAzimuth)
+    {
+        bWindOverride = true;
+        WindDirection = LocalHorizontalFromAzimuth(Params.AzimuthDeg);
+    }
+    if (Params.bHasSpeed)
+    {
+        bWindOverride = true;
+        WindSpeedMps = Params.SpeedMps;
+    }
+    if (Params.bHasRain)
+    {
+        RainIntensity = Params.RainIntensity;
+    }
+    UpdateSea(ClockTick());
+    if (SeaGpu && (WindSpeedMps != PreviousSpeed || WindDirection != PreviousDirection))
+        SeaGpu->InvalidateFoam();
+    UpdateSeaTextures(ClockTick());
     return true;
 }
 
@@ -919,8 +1213,9 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
     }
 
     const uint64 Tick = ClockTick();
+    if (!GetWorld()->IsPaused()) LastLiveTick = LiveClockTick();
     UpdateSunRotation(Tick);
-    if (SeaMaterial) SeaMaterial->SetScalarParameterValue(TEXT("WavePhase"), UCPlanetSea::PhaseAtTick(Tick));
+    UpdateSea(Tick);
 
     // 1. Poll background bake status until ready or failed.
     if (!bBakeReady && !bBakeFailed)
@@ -961,6 +1256,7 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
         bBakeReady = true;
         RefreshAir();
         ApplyPoseNow();
+        UpdateSea(ClockTick());
         const int32 PlainW = LoadParams.PlainWorkers > 0
             ? LoadParams.PlainWorkers
             : FMath::Max(1, CVarUCPlanetPlainWorkers.GetValueOnGameThread());
@@ -973,7 +1269,7 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
     }
     if (bBakeFailed || !TileFactory) return;
 
-    // 2. Advance real-time scripted flight leg playback if active.
+    // 2. Advance real-time scripted flight leg playback if active, or ride moving sea surface when stationary.
     if (bPlayingLeg)
     {
         AdvanceLegPlayback(double(DeltaSeconds));
@@ -981,6 +1277,16 @@ void AUCPlanetHost::StepHost(float DeltaSeconds)
     else
     {
         CurrentVelocityMps = FVector::ZeroVector;
+        if (bRideSea && LoadParams.DrawsSea() && !ActiveLeg.Keys.IsEmpty())
+        {
+            auto SurfaceFn = [this, Tick](const FVector& Up) { return QuerySurfaceHeightM(Up, Tick); };
+            CurrentPose = UCPlanet::PoseAt(ActiveLeg, ActiveLegTimeS, SurfaceFn);
+            if (ACameraActor* Cam = CameraActor.Get())
+            {
+                Cam->SetActorTransform(CurrentPose.WorldTransformCm(), false, nullptr, ETeleportType::TeleportPhysics);
+            }
+            UpdateSunRotation(Tick);
+        }
     }
 
     // 3. Step the tile factory (speed rule, 2 ms GT budget, proxy-gated swaps, Nanite queue, early release).
@@ -1135,6 +1441,25 @@ TSharedRef<FJsonObject> AUCPlanetHost::StatusJson() const
     };
     SunObj->SetArrayField(TEXT("direction"), SunDirArr);
     O->SetObjectField(TEXT("sun"), SunObj);
+
+    TSharedRef<FJsonObject> WindObj = MakeShared<FJsonObject>();
+    WindObj->SetNumberField(TEXT("speed_mps"), double(WindSpeedMps));
+    WindObj->SetNumberField(TEXT("rain"), double(RainIntensity));
+    WindObj->SetNumberField(TEXT("fade_start_m"), double(SeaFadeStartM[2]));
+    WindObj->SetNumberField(TEXT("fade_end_m"), double(SeaFadeEndM[0]));
+    WindObj->SetNumberField(TEXT("fade_long_start_m"), double(SeaFadeStartM[0]));
+    WindObj->SetNumberField(TEXT("fade_long_end_m"), double(SeaFadeEndM[0]));
+    WindObj->SetNumberField(TEXT("fade_mid_start_m"), double(SeaFadeStartM[1]));
+    WindObj->SetNumberField(TEXT("fade_mid_end_m"), double(SeaFadeEndM[1]));
+    WindObj->SetNumberField(TEXT("fade_short_start_m"), double(SeaFadeStartM[2]));
+    WindObj->SetNumberField(TEXT("fade_short_end_m"), double(SeaFadeEndM[2]));
+    TArray<TSharedPtr<FJsonValue>> WindDirArr = {
+        MakeShared<FJsonValueNumber>(WindDirection.X),
+        MakeShared<FJsonValueNumber>(WindDirection.Y),
+        MakeShared<FJsonValueNumber>(WindDirection.Z),
+    };
+    WindObj->SetArrayField(TEXT("direction"), WindDirArr);
+    O->SetObjectField(TEXT("wind"), WindObj);
     return O;
 }
 
@@ -1175,12 +1500,19 @@ void AUCPlanetHost::Unload()
     bBakeReady = false;
     bBakeFailed = false;
     bPlayingLeg = false;
+    bRideSea = false;
     bPendingResetStats = false;
     CurrentVelocityMps = FVector::ZeroVector;
     LoadGeneration = 0;
     PoseGeneration = 0;
     GroundMaterial = nullptr;
     SeaMaterial = nullptr;
+    bWindOverride = false;
+    RainIntensity = 0.f;
+    bBodyRainActive = false;
+    SeaView.Reset();
+    SeaGpu.Reset();
+    CaptureStartedS = -1.0;
     GroundMaterialKind = TEXT("none");
     OrbitKeyHex.Empty();
     bOrbitMapsMatched = false;

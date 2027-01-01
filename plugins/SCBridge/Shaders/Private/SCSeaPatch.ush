@@ -1,0 +1,142 @@
+#pragma once
+
+static const float SCSeaPatchLength[] = {503.0, 61.0, 8.0};
+static const float SCSeaShallowDepth[] = {16.0, 7.0, 2.5};
+
+uint SCSeaMix(uint value)
+{
+    value = (value ^ (value >> 16)) * 0x7feb352du;
+    value = (value ^ (value >> 15)) * 0x846ca68bu;
+    return value ^ (value >> 16);
+}
+
+uint SCSeaCellHash(int3 cell)
+{
+    return (uint(cell.x) * 1597334677u) ^ (uint(cell.y) * 3812015801u) ^ (uint(cell.z) * 2798796415u);
+}
+
+float4 SCSeaRainCorner(int3 cell)
+{
+    uint h = SCSeaMix(SCSeaCellHash(cell));
+    return float4(h & 255u, (h >> 8) & 255u, (h >> 16) & 255u, h >> 24) / 255.0;
+}
+
+struct FSCSeaBlend
+{
+    int3 Cell[4];
+    float3 RelativeM[4];
+    float4 Weight;
+};
+
+FSCSeaBlend SCSeaCells(int3 origin, float3 local)
+{
+    // Locate the tetrahedron in a body-space lattice. Fold the split mesh position into
+    // this cell before converting the relative coordinates to metres.
+    int3 whole = origin + int3(floor(local));
+    int3 low = (whole % 6 + 6) % 6;
+    int3 base = (whole - low) / 6;
+    float3 f = (float3(low) + frac(local)) / 6.0;
+    int3 axis = int3(0, 1, 2);
+    if (f[axis.x] < f[axis.y]) axis.xy = axis.yx;
+    if (f[axis.y] < f[axis.z]) axis.yz = axis.zy;
+    if (f[axis.x] < f[axis.y]) axis.xy = axis.yx;
+    float3 sorted = float3(f[axis.x], f[axis.y], f[axis.z]);
+    float4 weight = float4(1.0 - sorted.x, sorted.x - sorted.y, sorted.y - sorted.z, sorted.z);
+    weight = max(0.0, weight - 0.1);
+    weight *= weight;
+
+    FSCSeaBlend result;
+    result.Weight = weight * rsqrt(dot(weight, weight));
+    int3 offset = 0;
+    [unroll] for (int corner = 0; corner < 4; ++corner)
+    {
+        result.Cell[corner] = base + offset;
+        result.RelativeM[corner] = (f - float3(offset)) * 1536.0;
+        offset[axis[min(corner, 2)]] = 1;
+    }
+    return result;
+}
+
+void SCSeaFrame(int3 index, float3 up, float3 wind, out float3 along, out float3 across)
+{
+    float3 cellUp = dot(float3(index), float3(index)) > 0.0 ? normalize(float3(index)) : up;
+    along = wind - cellUp * dot(wind, cellUp);
+    if (dot(along, along) <= 1e-8)
+    {
+        float3 refAxis = abs(cellUp.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0);
+        along = cross(refAxis, cellUp);
+    }
+    along = normalize(along);
+    across = cross(cellUp, along);
+}
+
+float2 SCSeaOffset(int3 index, float4 seed, uint band)
+{
+    uint4 words = uint4(seed);
+    uint seedLow = words.x | (words.y << 16);
+    uint seedHigh = words.z | (words.w << 16);
+    uint key = SCSeaMix(seedLow ^ SCSeaMix(seedHigh) ^ (band * 0x9e3779b9u));
+    uint phase = SCSeaMix(key ^ SCSeaCellHash(index));
+    return float2(phase >> 8, SCSeaMix(phase + 0x9e3779b9u) >> 8) * (1.0 / 16777216.0);
+}
+
+float3 SCSeaTexel(float2 uv, int band)
+{
+    return float3(frac(uv) + (0.5 / 256.0), band);
+}
+
+float4 SCSeaFinePage(Texture2DArray tex, SamplerState texSampler, float2 uv, uint level)
+{
+    if (level == 0)
+    {
+        float4 value = tex.SampleLevel(texSampler, SCSeaTexel(uv, 2), 0);
+        return float4(value.xy, dot(value.xy, value.xy), value.z);
+    }
+    uint size = 256u >> level;
+    uint offset = 256u - 2u * size + 2u * (level - 1u);
+    float2 atlasUv = (frac(uv) * size + float2(offset, 0) + 1.5) / 256.0;
+    return tex.SampleLevel(texSampler, float3(atlasUv, 3.0), 0);
+}
+
+float4 SCSeaFineMoments(Texture2DArray tex, SamplerState texSampler, float2 uv, float pixelM)
+{
+    float level = clamp(log2(pixelM * 32.0), 0.0, 4.0);
+    uint level0 = uint(level);
+    return lerp(SCSeaFinePage(tex, texSampler, uv, level0),
+        SCSeaFinePage(tex, texSampler, uv, min(4u, level0 + 1u)), frac(level));
+}
+
+float3 SCSeaBreakingResolve(float pixelM)
+{
+    return float3(1.0, 1.0 - smoothstep(0.7, 2.5, pixelM), 1.0 - smoothstep(0.045, 0.26, pixelM));
+}
+
+float SCSeaNoise2(int x, int y, uint salt)
+{
+    return float(SCSeaMix(uint(x) * 1597334677u ^ uint(y) * 3812015801u ^ salt) >> 8) * (1.0 / 16777216.0);
+}
+
+float SCSeaCrestSegment(int column, float across)
+{
+    float position = across / 92.0 + SCSeaNoise2(column, 0, 125);
+    int row = int(floor(position));
+    float centre = 0.4 + 0.2 * SCSeaNoise2(column, row, 17);
+    float halfWidth = 0.15 + 0.27 * SCSeaNoise2(column, row, 51);
+    return 1.0 - smoothstep(0.60 * halfWidth, halfWidth, abs(frac(position) - centre));
+}
+
+float SCSeaSegment(float2 localM)
+{
+    float2 warped = localM + float2(
+        17.0 * sin(localM.y * 0.031 - 0.4) + 7.0 * sin((localM.x + localM.y) * 0.039),
+        9.0 * sin(localM.y * 0.047 + localM.x * 0.027) + 5.0 * sin(localM.x * 0.071 - localM.y * 0.026));
+    float x = warped.x / 113.0;
+    int column = int(floor(x));
+    return lerp(SCSeaCrestSegment(column, warped.y), SCSeaCrestSegment(column + 1, warped.y),
+                smoothstep(0.0, 1.0, frac(x)));
+}
+
+float SCSeaJacobian(float3 d)
+{
+    return (1.0 + d.x) * (1.0 + d.z) - d.y * d.y;
+}

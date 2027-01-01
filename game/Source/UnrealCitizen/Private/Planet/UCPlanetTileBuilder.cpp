@@ -3,6 +3,7 @@
 #include "Planet/UCPlanetSea.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "StaticMeshResources.h"
 #include "GameFramework/Actor.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
@@ -12,6 +13,7 @@
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/ScopeLock.h"
 #include "RenderingThread.h"
+#include "SceneView.h"
 #include "SCMeshes.h"
 #include "SCRpcJson.h"
 #include "SCTerrainTile.h"
@@ -86,7 +88,11 @@ bool FUCPlanetTileBuilder::FBoundsAdapter::Bound(const FSCPlanetNode& Node, FSCP
     if (Planet->Bound(BodyIndex, Node.Face, Node.Level, Node.I, Node.J, Mm) != UC_OK) return false;
     Out.MinM = double(Mm[0]) * 0.001;
     Out.MaxM = double(Mm[1]) * 0.001;
-    if (SeaLevelM.IsSet()) Out.MaxM = FMath::Max(Out.MaxM, *SeaLevelM);
+    if (SeaLevelM.IsSet())
+    {
+        const double MaxWaveM = double(UCPlanetSea::MaxWpoDisplacementCm) * 0.01;
+        Out.MaxM = FMath::Max(Out.MaxM, *SeaLevelM + MaxWaveM);
+    }
     return true;
 }
 
@@ -216,11 +222,12 @@ bool FUCPlanetPipelineWarmup::IsReady()
 
 FUCPlanetTileBuilder::FUCPlanetTileBuilder(AActor* InOwner, TSharedPtr<FUCPlanet> InPlanet, double InBodyRadiusM,
                                            UMaterialInterface* InGroundMaterial, UMaterialInterface* InSeaMaterial,
-                                           TOptional<int32> InSeaMm, bool bInUseLayerAtlas)
+                                           TOptional<int32> InSeaMm, uint8 InLeafLevel, bool bInUseLayerAtlas)
     : Owner(InOwner)
     , Planet(MoveTemp(InPlanet))
     , BodyRadiusM(InBodyRadiusM)
     , SeaMm(InSeaMm)
+    , LeafLevel(InLeafLevel)
     , bUseLayerAtlas(bInUseLayerAtlas)
     , GroundMaterial(InGroundMaterial)
     , SeaMaterial(InSeaMaterial)
@@ -310,7 +317,6 @@ void FUCPlanetTileBuilder::LaunchPlainBuild(const FSCPlanetNode& Node,
                         TUniquePtr<FSCPlainMeshData> PlainData = FSCMeshes::BuildPlain(Derived, Payload.Error);
                         if (PlainData)
                         {
-                            if (PlainData->MaterialSlots > 1) UCPlanetSea::SetSectionFlags(*PlainData);
                             Payload.HeightRange = {Placement.MinHeightM, Placement.MaxHeightM};
                             Payload.LayerPosts = MoveTemp(PackedLayers);
                             Payload.TileStepM = Placement.StepM;
@@ -615,7 +621,7 @@ void FUCPlanetTileBuilder::FlushLayerAtlasForShutdown()
     }
 }
 
-uint64 FUCPlanetTileBuilder::RegisterTileComponent(const FSCPlanetNode& /*Node*/, uint64 MeshHandle,
+uint64 FUCPlanetTileBuilder::RegisterTileComponent(const FSCPlanetNode& Node, uint64 MeshHandle,
                                                    ESCPlanetTileForm /*Form*/, double* OutMs,
                                                    int32 LayerSlot, float TileStepM, int32 TileQuads)
 {
@@ -632,6 +638,20 @@ uint64 FUCPlanetTileBuilder::RegisterTileComponent(const FSCPlanetNode& /*Node*/
     Comp->SetStaticMesh(Rec->Mesh.Get());
     SCTerrainTile::SetUpPlanet(*Comp, GroundMaterial.Get(),
                                Rec->Placement.CentreXmm, Rec->Placement.CentreYmm, Rec->Placement.RadialMm);
+    // Per-wavelength wave WPO tiers: finest leaves get all 3 bands, parent ring gets long+mid, grandparent gets long only.
+    const int32 WpoTier = UCPlanetSea::WaveTierForLevel(Node.Level, LeafLevel);
+    const bool bHasSea = Rec->Mesh->GetStaticMaterials().Num() > 1;
+    const bool bPureSea = bHasSea && Rec->Mesh->GetRenderData() &&
+                          !Rec->Mesh->GetRenderData()->LODResources[0].Sections.IsEmpty() &&
+                          Rec->Mesh->GetRenderData()->LODResources[0].Sections[0].MaterialIndex != 0;
+    Comp->SetEvaluateWorldPositionOffset(WpoTier > 0);
+    static_assert(UCPlanetSea::WaveTierCpd > FSCTerrainLayerAtlas::CpdCoarseEdgesIndex);
+    Comp->SetCustomPrimitiveDataFloat(UCPlanetSea::WaveTierCpd, float(WpoTier));
+    if (bPureSea)
+    {
+        Comp->SetCastShadow(false);
+        Comp->SetVisibleInRayTracing(false);
+    }
     int32 BoundSlot = INDEX_NONE;
     if (bUseLayerAtlas && LayerSlot != INDEX_NONE && TileStepM > 0.0f && TileQuads > 0 &&
         LayerAtlas.BindComponent(LayerSlot, *Comp, TileStepM, TileQuads))
@@ -647,6 +667,7 @@ uint64 FUCPlanetTileBuilder::RegisterTileComponent(const FSCPlanetNode& /*Node*/
 
     const uint64 CompHandle = NextHandle++;
     Components.Add(CompHandle, {Comp, BoundSlot});
+    if (bHasSea) SeaComponents.Add(CompHandle);
     return CompHandle;
 }
 
@@ -669,6 +690,7 @@ bool FUCPlanetTileBuilder::HasSceneProxy(uint64 ComponentHandle) const
 void FUCPlanetTileBuilder::DestroyTileComponent(uint64 ComponentHandle, double* OutMs)
 {
     if (OutMs) *OutMs = 0.0;
+    SeaComponents.Remove(ComponentHandle);
     FCompRecord Rec;
     if (Components.RemoveAndCopyValue(ComponentHandle, Rec) && Rec.Comp.IsValid())
     {
@@ -695,6 +717,21 @@ void FUCPlanetTileBuilder::DestroyTileComponent(uint64 ComponentHandle, double* 
             }
         }
     }
+}
+
+bool FUCPlanetTileBuilder::HasSeaInView(const FSceneView& View) const
+{
+    const FVector Eye = View.ViewMatrices.GetViewOrigin();
+    constexpr double FadeEndCm = UCPlanetSea::SurfaceFadeEndM * 100.0;
+    for (uint64 Handle : SeaComponents)
+    {
+        const UStaticMeshComponent* Comp = FindComponent(Handle);
+        if (!Comp || !Comp->ShouldRender()) continue;
+        const double Radius = Comp->Bounds.SphereRadius + UCPlanetSea::MaxWpoDisplacementCm;
+        if (FVector::DistSquared(Eye, Comp->Bounds.Origin) <= FMath::Square(Radius + FadeEndCm)
+            && View.ViewFrustum.IntersectSphere(Comp->Bounds.Origin, Radius)) return true;
+    }
+    return false;
 }
 
 void FUCPlanetTileBuilder::ReleaseMesh(uint64 MeshHandle, ESCPlanetTileForm Form, double* OutMs)

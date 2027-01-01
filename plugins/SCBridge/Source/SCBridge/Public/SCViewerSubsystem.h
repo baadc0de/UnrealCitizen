@@ -479,7 +479,14 @@ public:
     FSCOnVehiclesChanged OnVehiclesChanged;
     FSCVehicleInstances* GetVehicleInstanceSet() const { return VehicleInstances.Get(); }
     /** Offline /render takes over Outdoors->UpdateView per captured frame so rain & shelter never lag a frame. */
-    void SetOutdoorsCaptureDriven(bool bDriven) { bOutdoorsCaptureDriven = bDriven; }
+    struct FCaptureClock
+    {
+        double StartedS;
+        double ElapsedS;
+    };
+    void SetOutdoorsCaptureDriven(bool bDriven) { bOutdoorsCaptureDriven = bDriven; CaptureClock.Reset(); }
+    void SetCaptureClock(double StartedS, double ElapsedS) { CaptureClock = FCaptureClock{StartedS, ElapsedS}; }
+    const TOptional<FCaptureClock>& GetCaptureClock() const { return CaptureClock; }
     void SyncOutdoorsForCapture(const FVector& Eye);
 
 private:
@@ -628,6 +635,7 @@ private:
     TWeakObjectPtr<ASCVehicle> Environment;
     TSharedPtr<FSCOutdoors> Outdoors; // while the ship stands there; Environment is empty then
     bool bOutdoorsCaptureDriven = false; // offline /render drives Outdoors->UpdateView per rendered frame
+    TOptional<FCaptureClock> CaptureClock;
     /** What the orbit camera keeps in front of: the hangar, or the ground outdoors. */
     AActor* OrbitObstacle() const;
     void StepPlayerKit(bool bBlocking);
