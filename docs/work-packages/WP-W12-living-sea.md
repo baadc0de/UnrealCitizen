@@ -44,15 +44,16 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
 
 ## 3. Our way
 
-1. **Waves.** Extend the merged wave packets (`viewer/scripts/planet_sea.py`, `UCPlanetSea.cpp`) with near-camera Gerstner WPO from the
-   canonical 60 Hz tick (`PhaseAtTick`, equal for all peers), driven by `uc-planet::sky::v1` `wind_low` direction and strength, plus
-   `RT_SC_SkyShelter`-masked rain ripples. Try an FFT only if stills at `2 m`, `10 m` and `50 m` look regular. On the 1,000 km body
-   (`K = 1.5`, `SCPlanetSelection.cpp`), the finest tile ring reaches **`123–144 m`** at **`2 m`** height (level-15 leaves, `0.75 m`
-   posts; edge–centre), **`112–135 m`** at **`50 m`**, and **`0 m` of leaves** at **`300 m`** (finest drawn ring is level 13, `3 m`
-   posts, **`389–491 m`**; 100 km moon leaves reach `98–115 m` at `2 m`, `85–104 m` at `50 m`). Fade WPO over `60–110 m` 3D distance
-   (`≤ 0.85·K·leaf-parent edge`, zero above leaf level) so no LOD border cracks. Evaluate previous-tick WPO via `PreviousFrameSwitch` for DLSS.
-2. **Lasting crest foam.** Because the packets are closed-form functions of time, evaluate folding at `2–3` earlier ticks with falling
-   weight to produce lasting open-sea crest foam without a history texture — the first method to try.
+1. **Waves.** `SCBridgeShaders` transforms a 300 km fetch JONSWAP spectrum on three `256²` fields of `503 m`, `61 m` and `8 m`.
+   The bands partition wave number. Wind sets the spectrum and the tangent frame in each body-space cell. The Donelan–Banner spread
+   narrows the peak. The body seed sets phases and cell offsets. Variance-preserving weights join up to three cells across their edges.
+   The dispersion frequencies loop after 1,024 seconds on the canonical 60 Hz tick. The mesh tiers fade displacement at their distance
+   and depth limits. The previous displacement feeds WPO velocity. `ride_sea` evaluates height from the same modes on the CPU.
+2. **Lasting crest foam.** The material sums horizontal derivatives before evaluating the Jacobian. Strong compression on the crest
+   front makes foam, with short waves and generated bubble grain breaking the edges. Canonical snapshots of the derivatives reconstruct
+   advected net and wind streaks over 7.6 seconds. They are filled before the first frame. Wind lanes have gaps and a small crosswind
+   meander. The optical model keeps resolved swell slopes in the normal and unresolved slope energy in roughness. The deep water tint
+   is dark, troughs lose some reflected light, and thin crests transmit light. The sky shelter texture masks rain ripples.
 3. **Shore.** Damp waves and add quartic shore foam from vertex depth (`UCPlanetSea.cpp` RG, `1/32 m` steps). On gentle beaches (depth
    and its gradient), add a thin run-up sheet with a foam edge moving up and back with the tick; a wet band in `MF_SC_WeatherSurface`
    (`M_SC_Ground`) stays dark behind it and dries. Steep shores skip run-up for a rising/falling foam line. Rock spray waits for the film.
@@ -67,7 +68,7 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
 
 | PR | Files | Done means | Test | Film (s, heights, speeds) | Waits for |
 |---|---|---|---|---|---|
-| **W12-1** Waves & crest foam | `planet_sea.py`, `UCPlanetSea.cpp`, `UCPlanetHost.cpp`, `UCSky.cpp` | Wind-driven Gerstner WPO in leaf ring, `PreviousFrameSwitch` velocity, 2–3-tap lasting foam, rain ripples | `UnrealCitizen.Planet.SeaWaves` | `15 s`: `2/10/50/300 m`, `0` & `30 m/s`, calm & storm | `ucsim` sky `sample` |
+| **W12-1** Waves & crest foam | `SCBridgeShaders`, `planet_sea.py`, `UCPlanetSea.cpp` | Directional spectrum, WPO velocity, lasting crest foam and rain ripples | `SCBridge.Planet.SeaSpectrum`, `UnrealCitizen.Planet.SeaWaves` | `15–20 s`: ride `2 m` to `50 m` in `18 m/s` wind | `ucsim` sky `sample` |
 | **W12-2** Shore | `planet_sea.py`, `create_materials.py`, `UCPlanetSea.cpp` | Depth damping, shallow tint, quartic foam, beach run-up + drying wet sand, steep-shore line | `UnrealCitizen.Planet.SeaShore` | `15 s`: `2` & `25 m` (`0–10 m/s`), beach & cliff | W12-1 |
 | **W12-3** Window & water wash | `SCGroundWash.h/.cpp`, `UCPlanetSeaSim.h/.cpp`, `planet_sea.py`, `SCBridgeFx` | `FSCGroundWash` stamps, `256²`/`512²` ping-pong sim (`0 ms` idle), thruster craters/foam, water wash FX | `SCBridge.GroundWash.Stamps` + `SeaSim` | `20 s`: Cutlass hover `5/15/40 m` (`0–20 m/s`) + idle | W12-1, wash FX |
 | **W12-4** Fast-ship wake | `SCGroundWash.cpp`, `UCPlanetSeaSim.cpp`, `planet_sea.py`, `SCBridgeFx` | Trailing window, noise-swayed V-wake (`60–140 m/s`), wake spray, thruster cut-off handover | `UnrealCitizen.Planet.SeaWake` | `15 s`: Gladius & C2, `10/25 m`, `60/100/140 m/s` | W12-3 |
@@ -75,15 +76,17 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
 
 ## 5. Cost
 
-- **Limits (1080p).** Merged sea: **`0.24–0.29 ms`** (RTX 4090). Whole sea with everything on: **`0.8 ms`** (RTX 4090), **`1.2 ms`**
-  (RTX 3080, **`1.5×`**, matching `docs/06` / `docs/07` §10's `0.4 -> 0.6 ms` water ratio; unmeasured on 3080, where whole-frame rows use up to `2.5×`).
-- **Idle guards.** **`0 ms`** when no sea is in view; **`0 ms`** simulation cost when no engine or wake stamp is near water.
-- **Quality drop order.** (1) Local sim `512² -> 256²` then off on Low (keep spray/foam); (2) crest foam `3 -> 1` tap and rain ripples
-  off; (3) WPO and run-up off (merged normal shading + depth foam only).
+- **Targets (1080p, RTX 4090).** Transforms and foam compute up to **`0.20 ms`**, whole sea up to **`0.8 ms`** over a scene without sea.
+- **First profile.** At 10 m in 18 m/s wind, the transform graph took `0.054 ms`. The two frame samples were `4.765 ms` with sea
+  and `3.579 ms` without it. The tile counts were 578 and 560, so the `1.19 ms` difference includes other tile work.
+- **Idle guards.** Sea compute runs only with a sea tile in the view. Sea sections cast no virtual shadow-map shadows.
+- **Quality drop order.** Fade fine slopes into roughness first, then drop the fine and middle derivatives from distant foam and fade
+  crest foam beyond the readable range. Mesh tiers and depth limit the displaced surface.
 
 ## 6. Open points (trials)
 
-1. Do `2–3` earlier-tick folding taps read as convincing lasting crest foam, or does open sea need a small history buffer?
-2. Do wind-driven Gerstner packets look natural in stills at `2 m`, `10 m` and `50 m`, or regular enough to try a `256²` FFT?
-3. Which sim resolution (`256²` vs `512²`) and trailing offset hold `140 m/s` wakes and `2–4 m` craters cleanly on `0.75 m` leaf posts?
-4. Does `PreviousFrameSwitch` WPO stay ghost-free under DLSS and TSR inside `0.8 ms` on the RTX 4090?
+1. PR 1 uses the directional FFT and a canonical compression history. The sea test checks height, slope energy, rendered foam
+   coverage, fresh crest aspect and along-wind chord length, variance across cells, CPU height, and tick repeatability.
+   The stills show bright crest fronts and faint wind lanes. Older foam can still form broad patches in the 300 m views.
+2. Which sim resolution (`256²` vs `512²`) and trailing offset hold `140 m/s` wakes and `2–4 m` craters cleanly on `0.75 m` leaf posts?
+3. Does `PreviousFrameSwitch` WPO stay ghost-free under DLSS and TSR inside `0.8 ms` on the RTX 4090?

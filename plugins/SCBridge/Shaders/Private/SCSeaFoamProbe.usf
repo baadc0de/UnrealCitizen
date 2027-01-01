@@ -1,0 +1,34 @@
+#include "/Engine/Public/Platform.ush"
+#include "SCSeaPatch.ush"
+
+Texture2DArray<float4> Breaking;
+SamplerState FieldSampler;
+RWTexture2D<float4> Result;
+float4 Offset[3];
+float Wind;
+float Clock;
+int Slot;
+
+[numthreads(8, 8, 1)]
+void FoamProbeCS(uint3 id : SV_DispatchThreadID)
+{
+    const float pixelM = 1000.0 / 1024.0;
+    float2 localM = (float2(id.xy) + 0.5) * pixelM - 500.0;
+    float2 uv[3];
+    float3 resolve = SCSeaBreakingResolve(pixelM);
+    float3 deformation = 0.0;
+    float front = 0.0;
+    [unroll] for (int band = 0; band < 3; ++band)
+    {
+        uv[band] = localM / SCSeaPatchLength[band] + Offset[band].xy;
+        if (resolve[band] > 0.0)
+        {
+            float4 fold = SCSeaFold(Breaking, FieldSampler, uv[band], band, SCSeaHistorySlots);
+            deformation += fold.xyz * resolve[band] * (band == 0 ? 1.0 : SCSeaFreshShortWeight);
+            if (band == 0) front = fold.w;
+        }
+    }
+    FSCSeaFoam foam = SCSeaWhitecaps(Breaking, FieldSampler, localM + 243.0 * Offset[0].xy,
+        uv, deformation, front, resolve, SCSeaMeanGrain, Wind, Slot, Clock);
+    Result[id.xy] = float4(foam.Fresh, foam.Net, foam.Streak, max(foam.Fresh, foam.Net));
+}

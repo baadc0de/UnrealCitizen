@@ -70,6 +70,10 @@ void UCPlanetSea::ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSea
     Material.SetTextureParameterValue(TEXT("WaveDisplacement"), Frame.Displacement);
     Material.SetTextureParameterValue(TEXT("PrevWaveDisplacement"), Frame.PreviousDisplacement);
     Material.SetTextureParameterValue(TEXT("WaveSurface"), Frame.Surface);
+    Material.SetTextureParameterValue(TEXT("WaveBreaking"), Frame.Breaking);
+    Material.SetScalarParameterValue(TEXT("WaveFoamSlot"), float(Frame.FoamSlot));
+    Material.SetScalarParameterValue(TEXT("WaveFoamTime"), Frame.FoamTime);
+    Material.SetScalarParameterValue(TEXT("WaveWindSpeed"), State.WindMps);
 }
 
 FVector UCPlanetSea::EvaluateWave(const FVector& BodyPositionM, float DepthM, float CameraDistanceM, int32 WpoTier,

@@ -10,6 +10,9 @@ struct FSCSeaFrame
     UTextureRenderTarget2DArray* Displacement = nullptr;
     UTextureRenderTarget2DArray* PreviousDisplacement = nullptr;
     UTextureRenderTarget2DArray* Surface = nullptr;
+    UTextureRenderTarget2DArray* Breaking = nullptr;
+    int32 FoamSlot = 0;
+    float FoamTime = 0.f;
 };
 
 class SCBRIDGESHADERS_API FSCSeaGpu

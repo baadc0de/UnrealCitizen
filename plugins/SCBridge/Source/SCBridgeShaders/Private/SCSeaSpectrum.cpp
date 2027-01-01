@@ -72,12 +72,14 @@ FVector2d Multiply(const FVector2d& A, const FVector2d& B)
 FSeaState::FSeaState(float WindMps)
 {
     if (WindMps <= 0.05f || !FMath::IsFinite(WindMps)) return;
+    this->WindMps = WindMps;
     const double U = WindMps;
     const double Fetch = Gravity * FetchM / (U * U);
     const double DevelopedHeight = 0.21 * U * U / Gravity;
     // Hasselmann et al. (1973), eq. 2.4.7. Retain the fully developed cap and peak from the packet sea.
     const double FetchHeight = 4.0 * std::sqrt(1.6e-7 * Fetch) * U * U / Gravity;
     const double Height = FMath::Min(DevelopedHeight, FetchHeight);
+    SignificantHeightM = float(Height);
     PeakOmega = float(FMath::Max(0.855 * Gravity / U, 22.0 * std::cbrt(Gravity * Gravity / (U * FetchM))));
     LogGamma = float(std::log(1.0 + 2.3 * Smooth(9.0, 17.0, U)));
     TotalSlopeVariance = float(0.003 + 0.00512 * U); // Cox and Munk (1954).
@@ -120,9 +122,15 @@ double ModeVariance(const FSeaState& State, int32 Cascade, int32 X, int32 Y)
     const double K = KStep * std::sqrt(double(X * X + Y * Y));
     if (K < BandEdges[Cascade] || K >= BandEdges[Cascade + 1]) return 0.0;
     const double CosSquared = FMath::Square(KStep * X / K);
-    const double Narrow = CosSquared * CosSquared * (16.0 / (3.0 * TwoPi));
     const double Broad = CosSquared * (4.0 / TwoPi);
-    const double Direction = FMath::Lerp(Narrow, Broad, Smooth(0.3, 5.0, K));
+    // Donelan, Hamilton & Hui (1985), with Banner (1990) above f/fp = 1.6.
+    const double Ratio = std::sqrt(Gravity * K) / State.PeakOmega;
+    const double LogRatio = std::log(Ratio);
+    const double Beta = Ratio < 0.95 ? 2.61 * std::pow(Ratio, 1.3) :
+        Ratio < 1.6 ? 2.28 * std::pow(Ratio, -1.3) :
+        std::pow(10.0, -0.4 + 0.8393 * std::exp(-0.567 * LogRatio * LogRatio));
+    const double Angle = std::atan2(double(Y), double(X));
+    const double Direction = Beta / (2.0 * std::tanh(0.25 * TwoPi * Beta) * FMath::Square(std::cosh(Beta * Angle)));
     const double Tail = State.TailEnergy * TailWindow(K) / (K * K);
     return (Direction * LogDensity(K, std::sqrt(Gravity * K), State.PeakOmega, State.LogGamma, State.Energy)
         + Broad * Tail) * FMath::Square(KStep / K);
@@ -168,7 +176,7 @@ FVector3d SampleDisplacement(const FSeaState& State, uint64 Seed, int32 Cascade,
             const FVector2d Spatial = Multiply(XFactors[X + Side / 2], YFactors[Y + Side / 2]);
             const FVector2d H = 2.0 * Multiply(Multiply(Initial, Spatial), FVector2d(std::cos(Phase), std::sin(Phase)));
             const double BinLength = std::sqrt(double(X * X + Y * Y));
-            const double ChopScale = bFiltered ? 0.0 : -Chop[Cascade] * H.Y / BinLength;
+            const double ChopScale = bFiltered ? 0.0 : -Chop * H.Y / BinLength;
             const double Height = bFiltered ? H.X * (1.0 - Smooth(2.6, 4.0, TwoPi * BinLength / LengthM[Cascade])) : H.X;
             Displacement += FVector3d(ChopScale * X, ChopScale * Y, Height);
         }

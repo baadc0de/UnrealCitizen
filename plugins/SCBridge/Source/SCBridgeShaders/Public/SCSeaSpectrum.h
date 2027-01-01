@@ -12,7 +12,9 @@ inline constexpr uint32 PeriodSeconds = 1024;
 inline constexpr uint32 PeriodTicks = 60 * PeriodSeconds;
 inline constexpr float LengthM[CascadeCount] = {503.f, 61.f, 8.f};
 inline constexpr float BandEdges[CascadeCount + 1] = {0.f, 0.42f, 1.9f, 88.f};
-inline constexpr float Chop[CascadeCount] = {3.15f, 2.8f, 0.8f};
+inline constexpr float Chop = 1.2f;
+inline constexpr uint32 FoamStepTicks = 12;
+inline constexpr int32 FoamHistorySlots = 39;
 inline constexpr int32 MeshCellM = 256;
 inline constexpr int32 MeshCellsPerPatch = 6;
 
@@ -21,6 +23,8 @@ struct SCBRIDGESHADERS_API FSeaState
     explicit FSeaState(float WindMps);
 
     float PeakOmega = 0.f;
+    float WindMps = 0.f;
+    float SignificantHeightM = 0.f;
     float LogGamma = 0.f;
     float Energy = 0.f;
     float TailEnergy = 0.f;

@@ -560,20 +560,19 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick)
 {
     if (!SeaMaterial || !FSCSeaGpu::IsSupported()) return;
 
-    FSCSeaFrame Frame;
-    const SCSeaSpectrum::FSeaState State(WindSpeedMps);
     const ACameraActor* Camera = CameraActor.Get();
     const UCameraComponent* Lens = Camera ? Camera->GetCameraComponent() : nullptr;
-    if (Lens && State.Energy > 0.f && TileBuilder &&
-        TileBuilder->HasSeaInView(Lens->GetComponentTransform(), Lens->FieldOfView, Lens->AspectRatio))
+    if (!Lens || !TileBuilder ||
+        !TileBuilder->HasSeaInView(Lens->GetComponentTransform(), Lens->FieldOfView, Lens->AspectRatio))
     {
-        if (!SeaGpu) SeaGpu = MakeShared<FSCSeaGpu>();
-        Frame = SeaGpu->Update(*this, LoadParams.Seed, Tick, State);
+        if (SeaGpu) SeaGpu->InvalidateHistory();
+        return;
     }
-    else if (SeaGpu)
-    {
-        SeaGpu->InvalidateHistory();
-    }
+
+    FSCSeaFrame Frame;
+    const SCSeaSpectrum::FSeaState State(WindSpeedMps);
+    if (!SeaGpu && State.Energy > 0.f) SeaGpu = MakeShared<FSCSeaGpu>();
+    if (SeaGpu) Frame = SeaGpu->Update(*this, LoadParams.Seed, Tick, State);
     const FVector PrevWind = Frame.PreviousDisplacement != Frame.Displacement ? RenderedSeaWind : WindDirection;
     UCPlanetSea::ApplySpectrum(*SeaMaterial, Frame, State, LoadParams.Seed, WindDirection, PrevWind,
                               SeaFadeStartM, SeaFadeEndM);

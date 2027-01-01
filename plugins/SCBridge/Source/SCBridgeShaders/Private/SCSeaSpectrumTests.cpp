@@ -2,14 +2,162 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Engine/TextureRenderTarget2DArray.h"
+#include "GlobalShader.h"
 #include "Misc/AutomationTest.h"
+#include "RenderGraphBuilder.h"
+#include "RenderGraphUtils.h"
 #include "RenderingThread.h"
 #include "RHICommandList.h"
+#include "RHIStaticStates.h"
 #include "SCSeaGpu.h"
+#include "ShaderParameterStruct.h"
 #include "TextureResource.h"
 
 namespace
 {
+constexpr int32 ProbeSide = 1024;
+constexpr double ProbePixelM = 1000.0 / ProbeSide;
+
+class FSCSeaFoamProbeCS : public FGlobalShader
+{
+    DECLARE_GLOBAL_SHADER(FSCSeaFoamProbeCS);
+    SHADER_USE_PARAMETER_STRUCT(FSCSeaFoamProbeCS, FGlobalShader);
+
+    BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+        SHADER_PARAMETER_ARRAY(FVector4f, Offset, [SCSeaSpectrum::CascadeCount])
+        SHADER_PARAMETER(float, Wind)
+        SHADER_PARAMETER(float, Clock)
+        SHADER_PARAMETER(int32, Slot)
+        SHADER_PARAMETER_SAMPLER(SamplerState, FieldSampler)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<float4>, Breaking)
+        SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, Result)
+    END_SHADER_PARAMETER_STRUCT()
+
+    static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+    {
+        return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+    }
+};
+
+IMPLEMENT_GLOBAL_SHADER(FSCSeaFoamProbeCS, "/Plugin/SCBridge/Private/SCSeaFoamProbe.usf", "FoamProbeCS", SF_Compute);
+
+TArray<FFloat16Color> ReadFoam(const FSCSeaFrame& Frame, uint64 Seed, float Wind)
+{
+    using namespace SCSeaSpectrum;
+    TArray<FFloat16Color> Pixels;
+    const FTextureRenderTargetResource* Breaking = Frame.Breaking->GameThread_GetRenderTargetResource();
+    ENQUEUE_RENDER_COMMAND(SCSeaReadFoam)([=, &Pixels](FRHICommandListImmediate& RHICmdList)
+    {
+        FRDGBuilder Graph(RHICmdList);
+        const FRDGTextureRef Output = Graph.CreateTexture(FRDGTextureDesc::Create2D(
+            FIntPoint(ProbeSide, ProbeSide), PF_FloatRGBA, FClearValueBinding::None,
+            TexCreate_ShaderResource | TexCreate_UAV), TEXT("SCSea.FoamProbe"));
+        auto* Pass = Graph.AllocParameters<FSCSeaFoamProbeCS::FParameters>();
+        for (int32 Cascade = 0; Cascade < CascadeCount; ++Cascade)
+        {
+            const FVector2d UV = PatchOffset(FIntVector(3003, -1200, 2400), Seed, Cascade);
+            Pass->Offset[Cascade] = FVector4f(float(UV.X), float(UV.Y), 0.f, 0.f);
+        }
+        Pass->Wind = Wind;
+        Pass->Clock = Frame.FoamTime;
+        Pass->Slot = Frame.FoamSlot;
+        Pass->FieldSampler = TStaticSamplerState<SF_Bilinear, AM_Wrap, AM_Wrap>::GetRHI();
+        Pass->Breaking = RegisterExternalTexture(Graph, Breaking->GetRenderTargetTexture(), TEXT("SCSea.BreakingProbe"));
+        Pass->Result = Graph.CreateUAV(Output);
+        TShaderMapRef<FSCSeaFoamProbeCS> Shader(GetGlobalShaderMap(GMaxRHIShaderPlatform));
+        FComputeShaderUtils::AddPass(Graph, RDG_EVENT_NAME("SCSea Foam Probe"), Shader, Pass,
+            FIntVector(ProbeSide / 8, ProbeSide / 8, 1));
+        TRefCountPtr<IPooledRenderTarget> Readback;
+        Graph.QueueTextureExtraction(Output, &Readback);
+        Graph.Execute();
+        RHICmdList.ReadSurfaceFloatData(Readback->GetRHI(), FIntRect(0, 0, ProbeSide, ProbeSide), Pixels, CubeFace_PosX, 0, 0);
+    });
+    FlushRenderingCommands();
+    return Pixels;
+}
+
+void CheckFoam(FAutomationTestBase& Test, const TArray<FFloat16Color>& Pixels, const SCSeaSpectrum::FSeaState& Sea)
+{
+    if (!Test.TestEqual(TEXT("read the shaded foam over a square kilometre"), Pixels.Num(), ProbeSide * ProbeSide)) return;
+    int32 Covered = 0, Streaks = 0, Fresh = 0, MaxChord = 0;
+    TBitArray<> Patch(false, Pixels.Num());
+    for (int32 Y = 0; Y < ProbeSide; ++Y)
+    {
+        int32 Chord = 0;
+        for (int32 X = 0; X < ProbeSide; ++X)
+        {
+            const int32 Index = Y * ProbeSide + X;
+            const FFloat16Color& Pixel = Pixels[Index];
+            Covered += Pixel.A.GetFloat() >= 0.30f;
+            Streaks += Pixel.B.GetFloat() >= 0.025f;
+            Patch[Index] = Pixel.R.GetFloat() >= 0.60f;
+            Fresh += Patch[Index];
+            Chord = Patch[Index] ? Chord + 1 : 0;
+            MaxChord = FMath::Max(MaxChord, Chord);
+        }
+    }
+    const double Coverage = double(Covered) / Pixels.Num();
+    const double StreakCoverage = double(Streaks) / Pixels.Num();
+    Test.AddInfo(FString::Printf(TEXT("Wind %g m/s: dense and net foam %.2f%%, fresh %.2f%%, streaks %.2f%%"),
+        Sea.WindMps, Coverage * 100.0, 100.0 * Fresh / Pixels.Num(), StreakCoverage * 100.0));
+    if (Sea.WindMps >= 18.f)
+    {
+        Test.TestTrue(TEXT("storm dense and net foam covers 7 to 11 percent"), Coverage >= 0.07 && Coverage <= 0.11);
+        Test.TestTrue(TEXT("separate storm streaks cover 10 to 20 percent"), StreakCoverage >= 0.10 && StreakCoverage <= 0.20);
+    }
+    else if (Sea.WindMps >= 12.f)
+    {
+        Test.TestTrue(TEXT("strong breeze dense and net foam covers 2 to 3 percent"), Coverage >= 0.02 && Coverage <= 0.03);
+        Test.TestTrue(TEXT("streaks are scarce outside storms"), StreakCoverage < 0.01);
+    }
+    else
+    {
+        Test.TestTrue(TEXT("light wind foam follows Monahan coverage"), Coverage <= 1.5 * Sea.FoamCoverage
+            && (Sea.WindMps <= 3.f || Coverage >= Sea.FoamCoverage / 1.5));
+    }
+    if (Sea.WindMps < 18.f) return;
+
+    double RatioSum = 0.0;
+    int32 Count = 0;
+    TArray<int32> Component;
+    for (int32 Start = 0; Start < Pixels.Num(); ++Start)
+    {
+        if (!Patch[Start]) continue;
+        Component.Reset();
+        Patch[Start] = false;
+        Component.Add(Start);
+        FVector2d Sum(0.0), Squares(0.0);
+        for (int32 I = 0; I < Component.Num(); ++I)
+        {
+            const int32 Index = Component[I];
+            const int32 X = Index % ProbeSide, Y = Index / ProbeSide;
+            Sum += FVector2d(X, Y);
+            Squares += FVector2d(X * X, Y * Y);
+            const int32 Neighbours[] = {X > 0 ? Index - 1 : -1, X + 1 < ProbeSide ? Index + 1 : -1,
+                Y > 0 ? Index - ProbeSide : -1, Y + 1 < ProbeSide ? Index + ProbeSide : -1};
+            for (const int32 Neighbour : Neighbours)
+            {
+                if (Neighbour < 0 || !Patch[Neighbour]) continue;
+                Patch[Neighbour] = false;
+                Component.Add(Neighbour);
+            }
+        }
+        // A handful of unresolved bubbles does not define a crest segment.
+        if (Component.Num() < 5) continue;
+        const FVector2d Mean = Sum / Component.Num();
+        const FVector2d Var = Squares / Component.Num() - FVector2d(Mean.X * Mean.X, Mean.Y * Mean.Y);
+        RatioSum += FMath::Sqrt((Var.Y + 1.0 / 12.0) / (Var.X + 1.0 / 12.0));
+        ++Count;
+    }
+    const double Aspect = RatioSum / FMath::Max(1, Count);
+    const double ChordM = MaxChord * ProbePixelM;
+    const double QuarterPeakM = 0.25 * SCSeaSpectrum::TwoPi * SCSeaSpectrum::Gravity / FMath::Square(Sea.PeakOmega);
+    Test.AddInfo(FString::Printf(TEXT("Fresh storm foam: %d crest segments, mean crosswind aspect %.2f, longest along-wind chord %.1f m"),
+        Count, Aspect, ChordM));
+    Test.TestTrue(TEXT("fresh storm foam is at least twice as long across the wind as along it"), Aspect >= 2.0);
+    Test.TestTrue(TEXT("fresh storm foam chords fit within a quarter peak wavelength"), ChordM <= QuarterPeakM);
+}
+
 void ReadFields(const FSCSeaFrame& Frame, TArray<FFloat16Color> (&Displacement)[SCSeaSpectrum::CascadeCount],
                 TArray<FFloat16Color> (&Surface)[SCSeaSpectrum::CascadeCount])
 {
@@ -97,13 +245,11 @@ bool FSCSeaSpectrumTest::RunTest(const FString& Parameters)
         ReadFields(Frame, Displacement, Surface);
         double FieldVariance = 0.0;
         double FieldSlope = Sea.UnresolvedSlopeVariance;
-        double FoamSurvival = 1.0;
         for (int32 Cascade = 0; Cascade < CascadeCount; ++Cascade)
         {
             if (!TestEqual(TEXT("read the displacement field"), Displacement[Cascade].Num(), Side * Side)
-                || !TestEqual(TEXT("read the slopes and foam"), Surface[Cascade].Num(), Side * Side)) return false;
+                || !TestEqual(TEXT("read the slopes"), Surface[Cascade].Num(), Side * Side)) return false;
             double Sum = 0.0, SumSquares = 0.0, SlopeSquares = 0.0;
-            int32 FoamCount = 0;
             for (int32 Index = 0; Index < Side * Side; ++Index)
             {
                 const double Height = Displacement[Cascade][Index].B.GetFloat();
@@ -111,23 +257,18 @@ bool FSCSeaSpectrumTest::RunTest(const FString& Parameters)
                 SumSquares += Height * Height;
                 const FFloat16Color& V = Surface[Cascade][Index];
                 SlopeSquares += FMath::Square(double(V.R.GetFloat())) + FMath::Square(double(V.G.GetFloat()));
-                FoamCount += V.B.GetFloat() > 0.40f;
             }
             constexpr double InvPixels = 1.0 / (Side * Side);
             FieldVariance += SumSquares * InvPixels - FMath::Square(Sum * InvPixels);
             FieldSlope += SlopeSquares * InvPixels;
-            FoamSurvival *= 1.0 - FoamCount * InvPixels;
         }
         TestTrue(FString::Printf(TEXT("transformed significant height at %g m/s"), Winds[Wind]),
             FMath::IsNearlyEqual(4.0 * FMath::Sqrt(FieldVariance), double(Heights[Wind]), 0.1 * Heights[Wind]));
         TestTrue(FString::Printf(TEXT("transformed slope energy at %g m/s"), Winds[Wind]),
             FMath::IsNearlyEqual(FieldSlope, double(Sea.TotalSlopeVariance), 0.15 * Sea.TotalSlopeVariance));
-        const double Foam = 1.0 - FoamSurvival;
-        const double Coverage = Sea.FoamCoverage;
-        AddInfo(FString::Printf(TEXT("Wind %g m/s: Hs %.3f m, mean square slope %.4f, dense and net foam %.2f%%"),
-            Winds[Wind], 4.0 * FMath::Sqrt(FieldVariance), FieldSlope, Foam * 100.0));
-        TestTrue(FString::Printf(TEXT("warm dense and net foam at %g m/s is %.3f%%, expected %.3f%%"),
-            Winds[Wind], Foam * 100.0, Coverage * 100.0), Foam <= Coverage * 1.5 && (Wind == 0 || Foam >= Coverage / 1.5));
+        AddInfo(FString::Printf(TEXT("Wind %g m/s: Hs %.3f m, mean square slope %.4f"),
+            Winds[Wind], 4.0 * FMath::Sqrt(FieldVariance), FieldSlope));
+        CheckFoam(*this, ReadFoam(Frame, Seed, Winds[Wind]), Sea);
         if (Wind == 3)
         {
             const FCellBlend Blend = CellBlend(FIntVector(3001, -232, 2476), FVector3f(0.3f, 0.4f, 0.6f));

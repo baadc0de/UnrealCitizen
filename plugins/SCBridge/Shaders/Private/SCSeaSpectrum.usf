@@ -7,7 +7,7 @@ static const uint Period = 61440;
 static const float Gravity = 9.80665;
 static const float PatchLength[] = {503.0, 61.0, 8.0};
 static const float BandEdge[] = {0.0, 0.42, 1.9, 88.0};
-static const float Chop[] = {3.15, 2.8, 0.8};
+static const float Chop = 1.2;
 
 float4 Spectrum; // Peak omega, log gamma, JONSWAP normalization, short-wave tail normalization.
 uint2 BodySeed;
@@ -59,9 +59,16 @@ void Evolve(uint3 texel, out float4 a, out float2 b)
     float2 direction = bins * (stepK / k);
     float cosSquared = direction.x * direction.x;
     float broad = (4.0 / Tau) * cosSquared;
-    float directional = lerp((16.0 / (3.0 * Tau)) * cosSquared * cosSquared, broad, smoothstep(0.3, 5.0, k));
     float omega = sqrt(Gravity * k);
     float r = Spectrum.x / omega;
+    float ratio = omega / Spectrum.x;
+    float logRatio = log(ratio);
+    float beta = ratio < 0.95 ? 2.61 * pow(ratio, 1.3) :
+        ratio < 1.6 ? 2.28 * pow(ratio, -1.3) :
+        pow(10.0, -0.4 + 0.8393 * exp(-0.567 * logRatio * logRatio));
+    float angle = atan2(float(bins.y), abs(float(bins.x)));
+    float coshBeta = cosh(beta * angle);
+    float directional = beta / (2.0 * tanh(0.25 * Tau * beta) * coshBeta * coshBeta);
     float r2 = r * r;
     float delta = (omega - Spectrum.x) / (Spectrum.x * (omega <= Spectrum.x ? 0.07 : 0.09));
     float density = Spectrum.z * exp(-1.25 * r2 * r2 + Spectrum.y * exp(-0.5 * delta * delta));
@@ -81,8 +88,8 @@ void Evolve(uint3 texel, out float4 a, out float2 b)
     sincos(Tau * phase, s, c);
     float2 height = amplitude * float2(c, signX * s);
     float2 iHeight = TimesI(height);
-    float2 dx = Chop[cascade] * direction.x * iHeight;
-    float2 dy = Chop[cascade] * direction.y * iHeight;
+    float2 dx = Chop * direction.x * iHeight;
+    float2 dy = Chop * direction.y * iHeight;
     float2 slopeX = k * direction.x * iHeight;
     float2 slopeY = k * direction.y * iHeight;
     // Keep fine waves in the slope field while filtering height for the smallest geometry tier.
@@ -165,11 +172,11 @@ void ColumnsCS(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 
 Texture2DArray<float4> DisplacementField;
 Texture2DArray<float2> SlopeField;
-Texture2DArray<float4> History;
-SamplerState FoamSampler;
-float FoamStepSeconds;
-float3 BreakThreshold;
-uint HasHistory;
+float PeakWaveNumber;
+float HeightDeviation;
+int HistorySlot;
+uint WriteCurrent;
+RWTexture2DArray<float4> Breaking;
 RWTexture2DArray<float4> Surface;
 
 float2 ChopAt(int2 texel, uint cascade)
@@ -177,40 +184,38 @@ float2 ChopAt(int2 texel, uint cascade)
     return DisplacementField.Load(int4(texel & int(Mask), cascade, 0)).xy;
 }
 
-float2 FoamAt(float2 uv, uint cascade)
-{
-    return History.SampleLevel(FoamSampler, float3(uv, cascade), 0).zw;
-}
-
 [numthreads(8, 8, 1)]
-void FoamCS(uint3 texel : SV_DispatchThreadID)
+void BreakingCS(uint3 texel : SV_DispatchThreadID)
 {
     int2 p = int2(texel.xy);
     uint band = texel.z;
     float2 slope = SlopeField.Load(int4(texel, 0));
-    if (FoamStepSeconds <= 0.0 && HasHistory)
-    {
-        Surface[texel] = float4(slope, History.Load(int4(texel, 0)).zw);
-        return;
-    }
     float derivative = 0.5 * GridSize / PatchLength[band];
     float2 dx = derivative * (ChopAt(p + int2(1, 0), band) - ChopAt(p - int2(1, 0), band));
     float2 dy = derivative * (ChopAt(p + int2(0, 1), band) - ChopAt(p - int2(0, 1), band));
-    float jacobian = (1.0 + dx.x) * (1.0 + dy.y) - dx.y * dy.x;
-    float birth = smoothstep(BreakThreshold[band], BreakThreshold[band] + 0.08, 1.0 - jacobian);
-    float2 old = 0;
-    if (HasHistory)
+    float front = 0.0;
+    float wake = 0.0;
+    if (band == 0)
     {
-        float2 uv = (float2(p) + 0.5 - float2(0.6 * FoamStepSeconds * GridSize / PatchLength[band], 0)) / GridSize;
-        float blur = min(0.20, FoamStepSeconds * 1.25);
-        float spread = (0.25 + 0.35 * FoamStepSeconds) / PatchLength[band];
-        old = lerp(FoamAt(uv, band),
-            0.25 * (FoamAt(uv + float2(spread, 0), band) + FoamAt(uv - float2(spread, 0), band)
-                  + FoamAt(uv + float2(0, spread), band) + FoamAt(uv - float2(0, spread), band)), blur);
-        old *= exp(-FoamStepSeconds * float2(0.40, 1.4));
-        old *= step(0.028, old.x);
+        int4 left = int4((p - int2(0, 2)) & int(Mask), band, 0);
+        int4 right = int4((p + int2(0, 2)) & int(Mask), band, 0);
+        float height = 0.5 * DisplacementField.Load(int4(texel, 0)).z +
+            0.25 * (DisplacementField.Load(left).z + DisplacementField.Load(right).z);
+        float crestSlope = 0.5 * slope.x + 0.25 * (SlopeField.Load(left).x + SlopeField.Load(right).x);
+        float phase = abs(atan2(-crestSlope / max(PeakWaveNumber, 0.0001), height) - 0.25);
+        float strength = smoothstep(0.18, 0.66, height / max(HeightDeviation, 0.001));
+        front = (1.0 - smoothstep(0.038, 0.125, phase)) * strength;
+        // The wider historical front spreads the net between saved wave positions.
+        wake = (1.0 - smoothstep(0.14, 0.36, phase)) * strength;
     }
-    Surface[texel] = float4(slope, max(old, birth.xx));
+    float3 value = float3(dx.x, 0.5 * (dx.y + dy.x), dy.y);
+    if (HistorySlot >= 0)
+        Breaking[uint3(p, 3 * uint(HistorySlot) + band)] = float4(value, wake);
+    if (WriteCurrent)
+    {
+        Breaking[uint3(p, 3 * 39 + band)] = float4(value, front);
+        Surface[texel] = float4(slope, 0, 0);
+    }
 }
 
 Texture2DArray<float4> FineSurface;
@@ -220,7 +225,7 @@ groupshared float4 FineTile[64];
 float4 FineMoment(uint2 p)
 {
     float4 value = FineSurface.Load(int4(p, 2, 0));
-    return float4(value.xy, dot(value.xy, value.xy), value.z);
+    return float4(value.xy, dot(value.xy, value.xy), 0);
 }
 
 void StoreFineMip(uint2 p, uint level, float4 value)

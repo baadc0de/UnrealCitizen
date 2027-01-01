@@ -105,3 +105,140 @@ float4 SCSeaFineMoments(Texture2DArray tex, SamplerState texSampler, float2 uv, 
     return lerp(SCSeaFinePage(tex, texSampler, uv, level0),
         SCSeaFinePage(tex, texSampler, uv, min(4u, level0 + 1u)), frac(level));
 }
+
+static const int SCSeaHistorySlots = 39;
+static const float3 SCSeaMeanGrain = float3(0.40, 0.46, 0.38);
+static const float SCSeaFreshShortWeight = 0.28;
+
+float3 SCSeaBreakingResolve(float pixelM)
+{
+    return float3(1.0, 1.0 - smoothstep(0.7, 2.5, pixelM), 1.0 - smoothstep(0.045, 0.26, pixelM));
+}
+
+float SCSeaNoise2(int x, int y, uint salt)
+{
+    return float(SCSeaMix(uint(x) * 1597334677u ^ uint(y) * 3812015801u ^ salt) >> 8) * (1.0 / 16777216.0);
+}
+
+float SCSeaCrestSegment(int column, float across)
+{
+    float position = across / 92.0 + SCSeaNoise2(column, 0, 125);
+    int row = int(floor(position));
+    float centre = 0.4 + 0.2 * SCSeaNoise2(column, row, 17);
+    float halfWidth = 0.15 + 0.27 * SCSeaNoise2(column, row, 51);
+    return 1.0 - smoothstep(0.60 * halfWidth, halfWidth, abs(frac(position) - centre));
+}
+
+float SCSeaSegment(float2 localM)
+{
+    float2 warped = localM + float2(
+        17.0 * sin(localM.y * 0.031 - 0.4) + 7.0 * sin((localM.x + localM.y) * 0.039),
+        9.0 * sin(localM.y * 0.047 + localM.x * 0.027) + 5.0 * sin(localM.x * 0.071 - localM.y * 0.026));
+    float x = warped.x / 113.0;
+    int column = int(floor(x));
+    return lerp(SCSeaCrestSegment(column, warped.y), SCSeaCrestSegment(column + 1, warped.y),
+                smoothstep(0.0, 1.0, frac(x)));
+}
+
+float SCSeaLane(float2 localM, float wind, float clock)
+{
+    int cycles = max(1, int(round(0.03 * wind * 1024.0 / 60.0)));
+    float x = localM.x / 60.0 - cycles * (clock / 1024.0);
+    float y = localM.y + 0.95 * sin(6.2831853 * x * (float(cycles + 2) / cycles) + 0.26 * localM.y)
+        + 0.42 * sin(6.2831853 * x * (float(2 * cycles + 5) / cycles) - 0.13 * localM.y);
+    int row = int(floor(y / 8.5));
+    float side = frac(y / 8.5) - (0.25 + 0.5 * SCSeaNoise2(0, row, 93));
+    side += 0.043 * sin(6.2831853 * (x * (float(cycles + 1) / cycles) + SCSeaNoise2(0, row, 73)));
+    float along = x + SCSeaNoise2(0, row, 271);
+    int column = (int(floor(along)) % cycles + cycles) % cycles;
+    float halfLength = 0.16 + 0.335 * sqrt(SCSeaNoise2(column, row, 29));
+    float halfWidth = 0.027 + 0.091 * sqrt(sqrt(SCSeaNoise2(column, row, 311)));
+    return (1.0 - smoothstep(0.46 * halfWidth, halfWidth, abs(side))) *
+           (1.0 - smoothstep(0.79 * halfLength, halfLength, abs(frac(along) - 0.5)));
+}
+
+float4 SCSeaFold(Texture2DArray fields, SamplerState fieldSampler, float2 uv, int band, int slot)
+{
+    return fields.SampleLevel(fieldSampler, SCSeaTexel(uv, 3 * slot + band), 0);
+}
+
+float4 SCSeaPastFold(Texture2DArray fields, SamplerState fieldSampler, float2 uv, int band,
+                     int slot, float fraction)
+{
+    float4 value = SCSeaFold(fields, fieldSampler, uv, band, slot);
+    [branch] if (fraction > 0.0)
+        value = lerp(value, SCSeaFold(fields, fieldSampler, uv, band, (slot + 1) % SCSeaHistorySlots), fraction);
+    return value;
+}
+
+float SCSeaJacobian(float3 d)
+{
+    return (1.0 + d.x) * (1.0 + d.z) - d.y * d.y;
+}
+
+float SCSeaBirth(float3 deformation, float front, float segment, float grain, float threshold)
+{
+    float compression = 1.0 - SCSeaJacobian(deformation);
+    float score = min(0.0, compression) + (0.16 + max(0.0, compression)) * front * segment;
+    score += 0.052 * (grain - 0.37);
+    return smoothstep(threshold - 0.023, threshold + 0.048, score) *
+           smoothstep(0.015, 0.095, compression);
+}
+
+struct FSCSeaFoam
+{
+    float Fresh;
+    float Net;
+    float Streak;
+};
+
+FSCSeaFoam SCSeaWhitecaps(Texture2DArray fields, SamplerState fieldSampler, float2 localM,
+                         float2 uv[3], float3 deformation, float front, float3 resolve,
+                         float3 grain, float wind, int foamSlot, float clock)
+{
+    FSCSeaFoam foam = (FSCSeaFoam)0;
+    float windGate = smoothstep(4.0, 9.0, wind);
+    [branch] if (windGate <= 0.0) return foam;
+    float segment = SCSeaSegment(localM);
+    float storm = smoothstep(12.0, 18.0, wind);
+    float threshold = lerp(lerp(0.310, 0.236, smoothstep(8.0, 12.0, wind)), 0.112, storm);
+    float freshThreshold = lerp(0.130, 0.060, storm);
+    float compression = 1.0 - SCSeaJacobian(deformation) + 0.042 * (grain.x - SCSeaMeanGrain.x);
+    float frontEdge = front * segment + 0.10 * (grain.x - SCSeaMeanGrain.x);
+    foam.Fresh = windGate * smoothstep(freshThreshold, freshThreshold + 0.085, compression)
+        * smoothstep(0.12, 0.52, frontEdge);
+
+    // Two bands can break only when their simultaneous deformation compresses the same surface.
+    // Broaden the older front for the net that spreads by about two metres in the wind.
+    static const int lagSteps[] = {2, 4, 7, 10, 14, 23, 33};
+    float older = 0.0;
+    float tickFraction = float(int(round(clock * 60.0)) % 12) / 12.0;
+    [loop] for (int lag = 0; lag < 7 && segment > 0.06; ++lag)
+    {
+        int step = lagSteps[lag];
+        float age = 0.2 * step;
+        int slot = (foamSlot + SCSeaHistorySlots - step) % SCSeaHistorySlots;
+        float drift = 0.03 * wind * age;
+        float4 longFold = SCSeaPastFold(fields, fieldSampler,
+            uv[0] - float2(drift / SCSeaPatchLength[0], 0), 0, slot, tickFraction);
+        float frontThen = sqrt(longFold.w);
+        [branch] if (frontThen > 0.01)
+        {
+            float3 d = longFold.xyz * resolve.x;
+            [unroll] for (int band = 1; band < 3; ++band)
+            {
+                [branch] if (resolve[band] > 0.0)
+                    d += resolve[band] * SCSeaPastFold(fields, fieldSampler,
+                        uv[band] - float2(drift / SCSeaPatchLength[band], 0), band, slot, tickFraction).xyz;
+            }
+            float birth = SCSeaBirth(d, frontThen, segment, grain.y, threshold);
+            float decay = exp(-age / 3.2) * (1.0 - smoothstep(6.1, 7.6, age));
+            if (lag < 5) foam.Net = max(foam.Net, birth * decay);
+            else older = max(older, birth * decay);
+        }
+    }
+    foam.Net *= windGate * 0.92 * lerp(0.76, 1.0, smoothstep(0.18, 0.56, grain.y));
+    foam.Streak = smoothstep(12.0, 17.0, wind) * SCSeaLane(localM, wind, clock)
+        * (0.078 + 0.42 * sqrt(max(older, 0.14 * foam.Net))) * lerp(0.72, 1.0, grain.z);
+    return foam;
+}

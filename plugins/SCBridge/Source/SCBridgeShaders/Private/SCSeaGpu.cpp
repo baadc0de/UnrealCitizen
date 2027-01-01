@@ -6,7 +6,6 @@
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
 #include "RenderingThread.h"
-#include "RHIStaticStates.h"
 #include "SCSeaSpectrum.h"
 #include "ShaderParameterStruct.h"
 #include "TextureResource.h"
@@ -17,8 +16,6 @@
 namespace
 {
 using namespace SCSeaSpectrum;
-constexpr uint32 FoamStepTicks = 30;
-constexpr int32 WarmFoamSteps = 19; // Nine seconds of history, including both endpoints.
 
 class FSCSeaRowsCS : public FGlobalShader
 {
@@ -59,19 +56,19 @@ class FSCSeaColumnsCS : public FGlobalShader
     }
 };
 
-class FSCSeaFoamCS : public FGlobalShader
+class FSCSeaBreakingCS : public FGlobalShader
 {
-    DECLARE_GLOBAL_SHADER(FSCSeaFoamCS);
-    SHADER_USE_PARAMETER_STRUCT(FSCSeaFoamCS, FGlobalShader);
+    DECLARE_GLOBAL_SHADER(FSCSeaBreakingCS);
+    SHADER_USE_PARAMETER_STRUCT(FSCSeaBreakingCS, FGlobalShader);
 
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
         SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<float4>, DisplacementField)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<float2>, SlopeField)
-        SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<float4>, History)
-        SHADER_PARAMETER_SAMPLER(SamplerState, FoamSampler)
-        SHADER_PARAMETER(float, FoamStepSeconds)
-        SHADER_PARAMETER(FVector3f, BreakThreshold)
-        SHADER_PARAMETER(uint32, HasHistory)
+        SHADER_PARAMETER(float, PeakWaveNumber)
+        SHADER_PARAMETER(float, HeightDeviation)
+        SHADER_PARAMETER(int32, HistorySlot)
+        SHADER_PARAMETER(uint32, WriteCurrent)
+        SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, Breaking)
         SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, Surface)
     END_SHADER_PARAMETER_STRUCT()
 
@@ -99,7 +96,7 @@ class FSCSeaFineMipsCS : public FGlobalShader
 
 IMPLEMENT_GLOBAL_SHADER(FSCSeaRowsCS, "/Plugin/SCBridge/Private/SCSeaSpectrum.usf", "RowsCS", SF_Compute);
 IMPLEMENT_GLOBAL_SHADER(FSCSeaColumnsCS, "/Plugin/SCBridge/Private/SCSeaSpectrum.usf", "ColumnsCS", SF_Compute);
-IMPLEMENT_GLOBAL_SHADER(FSCSeaFoamCS, "/Plugin/SCBridge/Private/SCSeaSpectrum.usf", "FoamCS", SF_Compute);
+IMPLEMENT_GLOBAL_SHADER(FSCSeaBreakingCS, "/Plugin/SCBridge/Private/SCSeaSpectrum.usf", "BreakingCS", SF_Compute);
 IMPLEMENT_GLOBAL_SHADER(FSCSeaFineMipsCS, "/Plugin/SCBridge/Private/SCSeaSpectrum.usf", "FineMipsCS", SF_Compute);
 
 const TStaticArray<FVector4f, Side / 2>& TwiddleTable()
@@ -116,33 +113,6 @@ const TStaticArray<FVector4f, Side / 2>& TwiddleTable()
     return Table;
 }
 
-FVector3f FoamThreshold(const FSeaState& State)
-{
-    // Convert lifetime coverage to a rarer fresh break. Jacobian compression is measured
-    // in the transform, so the threshold tracks the slope energy in each band.
-    constexpr float BirthShare[CascadeCount] = {0.14f, 0.08f, 0.025f};
-    FVector3f Threshold;
-    for (int32 Band = 0; Band < CascadeCount; ++Band)
-    {
-        const double Probability = State.FoamCoverage * BirthShare[Band];
-        if (Probability < 1e-5)
-        {
-            Threshold[Band] = 100.f;
-            continue;
-        }
-        double Low = 0.0, High = 6.0;
-        for (int32 Iteration = 0; Iteration < 12; ++Iteration)
-        {
-            const double Middle = (Low + High) * 0.5;
-            if (0.5 * std::erfc(Middle / std::sqrt(2.0)) > Probability) Low = Middle;
-            else High = Middle;
-        }
-        const float Compression = float(0.5 * (Low + High)) * Chop[Band] * FMath::Sqrt(State.BandSlopeVariance[Band]);
-        Threshold[Band] = FMath::Max(0.13f, 0.905f * Compression * (1.f - 0.173f * FMath::Min(2.f, Compression)) - 0.022f);
-    }
-    return Threshold;
-}
-
 FRDGTextureRef MakeField(FRDGBuilder& Graph, EPixelFormat Format, const TCHAR* Name)
 {
     return Graph.CreateTexture(FRDGTextureDesc::Create2DArray(FIntPoint(Side, Side), Format,
@@ -150,8 +120,8 @@ FRDGTextureRef MakeField(FRDGBuilder& Graph, EPixelFormat Format, const TCHAR* N
 }
 
 void AddSeaStep(FRDGBuilder& Graph, uint64 Seed, uint32 Tick, const FSeaState& State,
-                const FVector3f& Threshold, float StepSeconds, FRDGTextureRef Displacement,
-                FRDGTextureRef Surface, FRDGTextureRef History)
+                int32 HistorySlot, bool bWriteCurrent, FRDGTextureRef Displacement,
+                FRDGTextureRef Surface, FRDGTextureRef Breaking)
 {
     auto* ShaderMap = GetGlobalShaderMap(GMaxRHIShaderPlatform);
     const auto& Twiddles = TwiddleTable();
@@ -178,18 +148,17 @@ void AddSeaStep(FRDGBuilder& Graph, uint64 Seed, uint32 Tick, const FSeaState& S
     FComputeShaderUtils::AddPass(Graph, RDG_EVENT_NAME("SCSea Columns"), TShaderMapRef<FSCSeaColumnsCS>(ShaderMap),
         Columns, FIntVector(1, Side, CascadeCount));
 
-    auto* Foam = Graph.AllocParameters<FSCSeaFoamCS::FParameters>();
-    Foam->DisplacementField = Displacement;
-    Foam->SlopeField = Slopes;
-    // The branch forbids reads on the first step. Bind a produced SRV even in that case.
-    Foam->History = History ? History : Displacement;
-    Foam->FoamSampler = TStaticSamplerState<SF_Bilinear, AM_Wrap, AM_Wrap, AM_Clamp>::GetRHI();
-    Foam->FoamStepSeconds = StepSeconds;
-    Foam->BreakThreshold = Threshold;
-    Foam->HasHistory = History ? 1 : 0;
-    Foam->Surface = Graph.CreateUAV(Surface);
-    FComputeShaderUtils::AddPass(Graph, RDG_EVENT_NAME("SCSea Foam"), TShaderMapRef<FSCSeaFoamCS>(ShaderMap),
-        Foam, FIntVector(Side / 8, Side / 8, CascadeCount));
+    auto* Fields = Graph.AllocParameters<FSCSeaBreakingCS::FParameters>();
+    Fields->DisplacementField = Displacement;
+    Fields->SlopeField = Slopes;
+    Fields->PeakWaveNumber = FMath::Square(State.PeakOmega) / float(Gravity);
+    Fields->HeightDeviation = 0.25f * State.SignificantHeightM;
+    Fields->HistorySlot = HistorySlot;
+    Fields->WriteCurrent = bWriteCurrent;
+    Fields->Breaking = Graph.CreateUAV(Breaking);
+    Fields->Surface = Graph.CreateUAV(Surface);
+    FComputeShaderUtils::AddPass(Graph, RDG_EVENT_NAME("SCSea Breaking"), TShaderMapRef<FSCSeaBreakingCS>(ShaderMap),
+        Fields, FIntVector(Side / 8, Side / 8, CascadeCount));
 }
 
 void AddFineMips(FRDGBuilder& Graph, FRDGTextureRef Surface)
@@ -224,6 +193,7 @@ struct FSCSeaGpu::FResources
 {
     TStrongObjectPtr<UTextureRenderTarget2DArray> Displacements[2];
     TStrongObjectPtr<UTextureRenderTarget2DArray> Surfaces[2];
+    TStrongObjectPtr<UTextureRenderTarget2DArray> Breaking;
     uint64 Tick = 0;
     uint64 Seed = 0;
     float Coverage = 0.f;
@@ -261,56 +231,54 @@ FSCSeaFrame FSCSeaGpu::Update(UObject& Owner, uint64 Seed, uint64 Tick, const FS
             Resources->Displacements[Buffer].Reset(NewTarget(Owner, CascadeCount));
             Resources->Surfaces[Buffer].Reset(NewTarget(Owner, CascadeCount + 1));
         }
+        Resources->Breaking.Reset(NewTarget(Owner, CascadeCount * (FoamHistorySlots + 1)));
     }
     FResources& Sea = *Resources;
     const int32 Prev = Sea.Current;
+    const uint64 FoamTick = Tick / FoamStepTicks;
+    const int32 FoamSlot = int32(FoamTick % FoamHistorySlots);
+    const uint32 LoopTick = uint32(Tick % PeriodTicks);
+    const float FoamTime = float(LoopTick) / 60.f;
     const FVector4f Spectrum(State.PeakOmega, State.LogGamma, State.Energy, State.TailEnergy);
     if (Sea.bHasHistory && Sea.Seed == Seed && Sea.Tick == Tick && Sea.Spectrum == Spectrum)
-        return {Sea.Displacements[Prev].Get(), Sea.Displacements[Prev].Get(), Sea.Surfaces[Prev].Get()};
+        return {Sea.Displacements[Prev].Get(), Sea.Displacements[Prev].Get(), Sea.Surfaces[Prev].Get(),
+            Sea.Breaking.Get(), FoamSlot, FoamTime};
 
     const int32 Next = 1 - Prev;
     const bool bWindJump = FMath::Abs(State.FoamCoverage - Sea.Coverage) > FMath::Max(0.002f, 0.5f * Sea.Coverage);
     const bool bReset = !Sea.bHasHistory || Sea.Seed != Seed || Tick < Sea.Tick || Tick - Sea.Tick > 120 || bWindJump;
-    const uint64 FoamTick = Tick / FoamStepTicks;
-    const int32 FoamSteps = bReset ? WarmFoamSteps : int32(FoamTick - Sea.Tick / FoamStepTicks);
-    const uint32 LoopTick = uint32(Tick % PeriodTicks);
+    const int32 FoamSteps = bReset ? FoamHistorySlots : int32(FoamTick - Sea.Tick / FoamStepTicks);
     FTextureRenderTargetResource* NextDisplacement = Sea.Displacements[Next]->GameThread_GetRenderTargetResource();
     FTextureRenderTargetResource* NextSurface = Sea.Surfaces[Next]->GameThread_GetRenderTargetResource();
-    FTextureRenderTargetResource* PrevSurface = Sea.Surfaces[Prev]->GameThread_GetRenderTargetResource();
-    const FVector3f Threshold = FoamThreshold(State);
+    FTextureRenderTargetResource* BreakingTarget = Sea.Breaking->GameThread_GetRenderTargetResource();
     ENQUEUE_RENDER_COMMAND(SCSeaTransform)([=](FRHICommandListImmediate& RHICmdList)
     {
         FRDGBuilder Graph(RHICmdList, RDG_EVENT_NAME("SCSea"));
         FRDGTextureRef Displacement = RegisterExternalTexture(Graph, NextDisplacement->GetRenderTargetTexture(), TEXT("SCSea.Displacement"));
         FRDGTextureRef Surface = RegisterExternalTexture(Graph, NextSurface->GetRenderTargetTexture(), TEXT("SCSea.Surface"));
-        FRDGTextureRef History = nullptr;
-        if (!bReset)
-            History = RegisterExternalTexture(Graph, PrevSurface->GetRenderTargetTexture(), TEXT("SCSea.History"));
+        FRDGTextureRef Breaking = RegisterExternalTexture(Graph, BreakingTarget->GetRenderTargetTexture(), TEXT("SCSea.Breaking"));
 
         const uint32 LastFoamTick = LoopTick - LoopTick % FoamStepTicks;
         const bool bFinalIsFoamStep = FoamSteps > 0 && LastFoamTick == LoopTick;
         const int32 Intermediates = FoamSteps - int32(bFinalIsFoamStep);
         if (Intermediates > 0)
         {
-            // Advance in canonical half-second steps so foam does not follow the render frame rate.
+            // Save simultaneous deformation at canonical ticks. The material combines the cascades before breaking.
             FRDGTextureRef StepDisplacement = MakeField(Graph, PF_FloatRGBA, TEXT("SCSea.StepDisplacement"));
-            FRDGTextureRef StepSurface[2] = {
-                MakeField(Graph, PF_FloatRGBA, TEXT("SCSea.StepSurface0")),
-                MakeField(Graph, PF_FloatRGBA, TEXT("SCSea.StepSurface1"))
-            };
+            FRDGTextureRef StepSurface = MakeField(Graph, PF_FloatRGBA, TEXT("SCSea.StepSurface"));
             for (int32 Step = FoamSteps - 1; Step >= int32(bFinalIsFoamStep); --Step)
             {
                 const uint32 Past = (LastFoamTick + PeriodTicks - Step * FoamStepTicks) % PeriodTicks;
-                FRDGTextureRef Output = StepSurface[Step % 2];
-                AddSeaStep(Graph, Seed, Past, State, Threshold, float(FoamStepTicks) / 60.f, StepDisplacement, Output, History);
-                History = Output;
+                const int32 Slot = (FoamSlot + FoamHistorySlots - Step) % FoamHistorySlots;
+                AddSeaStep(Graph, Seed, Past, State, Slot, false, StepDisplacement, StepSurface, Breaking);
             }
         }
-        const float FinalStepSeconds = bFinalIsFoamStep ? float(FoamStepTicks) / 60.f : 0.f;
-        AddSeaStep(Graph, Seed, LoopTick, State, Threshold, FinalStepSeconds, Displacement, Surface, History);
+        AddSeaStep(Graph, Seed, LoopTick, State, bFinalIsFoamStep ? FoamSlot : INDEX_NONE, true,
+            Displacement, Surface, Breaking);
         AddFineMips(Graph, Surface);
         Graph.SetTextureAccessFinal(Displacement, ERHIAccess::SRVMask);
         Graph.SetTextureAccessFinal(Surface, ERHIAccess::SRVMask);
+        Graph.SetTextureAccessFinal(Breaking, ERHIAccess::SRVMask);
         Graph.Execute();
     });
 
@@ -320,5 +288,6 @@ FSCSeaFrame FSCSeaGpu::Update(UObject& Owner, uint64 Seed, uint64 Tick, const FS
     Sea.Spectrum = Spectrum;
     Sea.Coverage = State.FoamCoverage;
     Sea.bHasHistory = true;
-    return {Sea.Displacements[Next].Get(), Sea.Displacements[bReset ? Next : Prev].Get(), Sea.Surfaces[Next].Get()};
+    return {Sea.Displacements[Next].Get(), Sea.Displacements[bReset ? Next : Prev].Get(), Sea.Surfaces[Next].Get(),
+        Sea.Breaking.Get(), FoamSlot, FoamTime};
 }

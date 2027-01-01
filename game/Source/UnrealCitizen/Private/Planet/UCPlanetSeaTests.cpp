@@ -211,7 +211,8 @@ bool FUCPlanetSeaWavesTest::RunTest(const FString&)
 #if WITH_EDITOR
     TestTrue(TEXT("sea master connects WPO"), Sea->GetMaterial()->GetEditorOnlyData()->WorldPositionOffset.IsConnected());
 #endif
-    for (const TCHAR* Name : {TEXT("WaveDisplacement"), TEXT("PrevWaveDisplacement"), TEXT("WaveSurface"), TEXT("WaveBubbles")})
+    for (const TCHAR* Name : {TEXT("WaveDisplacement"), TEXT("PrevWaveDisplacement"), TEXT("WaveSurface"),
+        TEXT("WaveBreaking"), TEXT("WaveBubbles")})
     {
         UTexture* Texture = nullptr;
         TestTrue(FString::Printf(TEXT("sea master has texture %ls"), Name),
