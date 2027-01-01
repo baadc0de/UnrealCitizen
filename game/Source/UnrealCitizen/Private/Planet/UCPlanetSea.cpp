@@ -1,8 +1,13 @@
 #include "Planet/UCPlanetSea.h"
 #include "Planet/SCPlanetLattice.h"
+#include "Planet/SCPlanetSelection.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Engine/TextureRenderTarget2DArray.h"
+#include "SCSeaGpu.h"
+#include "SCSeaSpectrum.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshResources.h"
+#include <cmath>
 
 namespace
 {
@@ -16,11 +21,106 @@ UMaterialInstanceDynamic* UCPlanetSea::CreateMaterial(UObject& Owner)
     return Master ? UMaterialInstanceDynamic::Create(Master, &Owner) : nullptr;
 }
 
-float UCPlanetSea::PhaseAtTick(uint64 Tick)
+int32 UCPlanetSea::WaveTierForLevel(uint8 Level, uint8 LeafLevel)
 {
-    // The shader rounds each frequency to whole cycles in these 64 seconds.
-    constexpr uint64 PeriodTicks = 64 * 60;
-    return float(Tick % PeriodTicks) / float(PeriodTicks);
+    if (Level >= LeafLevel) return 3;
+    if (uint32(Level) + 1 >= uint32(LeafLevel)) return 2;
+    if (uint32(Level) + 2 >= uint32(LeafLevel)) return 1;
+    return 0;
+}
+
+void UCPlanetSea::WpoFadeRanges(double RadiusM, uint8 LeafLevel, float (&OutStartM)[WpoBandCount],
+                                float (&OutEndM)[WpoBandCount])
+{
+    for (int32 B = 0; B < WpoBandCount; ++B)
+    {
+        OutStartM[B] = DefaultFadeStartM[B];
+        OutEndM[B] = DefaultFadeEndM[B];
+        // Band B runs on tiles with Level >= LeafLevel - (WpoBandCount - 1 - B).
+        // Keep its WPO strictly inside that ring (<= 0.85 * K * edge of the outer coarser level) so no LOD border cracks.
+        const int32 OuterLevel = int32(LeafLevel) - (WpoBandCount - B);
+        if (RadiusM > 0.0 && OuterLevel >= 0)
+        {
+            const double OuterEdgeM = SCPlanetLattice::NominalEdgeM(RadiusM, uint8(OuterLevel));
+            const double SafeEndM = 0.85 * SCPlanetSelection::SplitRatioK * OuterEdgeM;
+            if (SafeEndM < double(OutEndM[B]))
+            {
+                OutEndM[B] = float(FMath::Max(1.0, SafeEndM));
+                OutStartM[B] = OutEndM[B] * (DefaultFadeStartM[B] / DefaultFadeEndM[B]);
+            }
+        }
+    }
+}
+
+void UCPlanetSea::ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSeaFrame& Frame, const SCSeaSpectrum::FSeaState& State,
+                               uint64 Seed, const FVector& Wind, const FVector& PrevWind,
+                               const float (&FadeStartM)[WpoBandCount], const float (&FadeEndM)[WpoBandCount])
+{
+    Material.SetScalarParameterValue(TEXT("WaveReady"), Frame.Displacement ? 1.f : 0.f);
+    Material.SetVectorParameterValue(TEXT("WaveFadeStartM"), FLinearColor(FadeStartM[0], FadeStartM[1], FadeStartM[2]));
+    Material.SetVectorParameterValue(TEXT("WaveFadeEndM"), FLinearColor(FadeEndM[0], FadeEndM[1], FadeEndM[2]));
+    Material.SetScalarParameterValue(TEXT("WaveUnresolvedSlope"), Frame.Displacement ? State.UnresolvedSlopeVariance : State.TotalSlopeVariance);
+    Material.SetScalarParameterValue(TEXT("WaveFoamCover"), Frame.Foam.MeanCover);
+    Material.SetVectorParameterValue(TEXT("WindDirection"), FLinearColor(float(Wind.X), float(Wind.Y), float(Wind.Z)));
+    Material.SetVectorParameterValue(TEXT("WaveBandSlope"), FLinearColor(State.BandSlopeVariance.X, State.BandSlopeVariance.Y, State.BandSlopeVariance.Z));
+    if (!Frame.Displacement) return;
+
+    Material.SetVectorParameterValue(TEXT("WaveSeed"), FLinearColor(float(Seed & 65535), float((Seed >> 16) & 65535),
+        float((Seed >> 32) & 65535), float(Seed >> 48)));
+    Material.SetVectorParameterValue(TEXT("PrevWindDirection"), FLinearColor(float(PrevWind.X), float(PrevWind.Y), float(PrevWind.Z)));
+    Material.SetTextureParameterValue(TEXT("WaveDisplacement"), Frame.Displacement);
+    Material.SetTextureParameterValue(TEXT("PrevWaveDisplacement"), Frame.PreviousDisplacement);
+    Material.SetTextureParameterValue(TEXT("WaveSurface"), Frame.Surface);
+    Material.SetTextureParameterValue(TEXT("WaveBreaking"), Frame.Breaking);
+    if (Frame.Foam.Texture)
+    {
+        const auto& Foam = Frame.Foam;
+        Material.SetTextureParameterValue(TEXT("WaveFoamMap"), Foam.Texture);
+        Material.SetVectorParameterValue(TEXT("WaveFoamAnchor"), FLinearColor(FVector(Foam.AnchorCell)));
+        Material.SetVectorParameterValue(TEXT("WaveFoamOffset"), FLinearColor(Foam.AnchorOffset));
+        Material.SetVectorParameterValue(TEXT("WaveFoamAlong"), FLinearColor(Foam.Along));
+        Material.SetVectorParameterValue(TEXT("WaveFoamAcross"), FLinearColor(Foam.Across));
+        Material.SetVectorParameterValue(TEXT("WaveFoamOrigins"), FLinearColor(Foam.Origins));
+        Material.SetScalarParameterValue(TEXT("WaveFoamDrift"), Foam.DriftM);
+    }
+}
+
+FVector UCPlanetSea::EvaluateWave(const FVector& BodyPositionM, float DepthM, float CameraDistanceM, int32 WpoTier,
+                                 uint64 Seed, uint64 Tick, const FVector& Wind, float WindSpeedMps,
+                                 const float (&FadeStartM)[WpoBandCount], const float (&FadeEndM)[WpoBandCount])
+{
+    using namespace SCSeaSpectrum;
+    if (DepthM <= 0.f || WpoTier <= 0 || WindSpeedMps <= 0.05f) return FVector::ZeroVector;
+
+    const FVector Grid = BodyPositionM / MeshCellM;
+    const FIntVector Origin(FMath::FloorToInt(Grid.X), FMath::FloorToInt(Grid.Y), FMath::FloorToInt(Grid.Z));
+    const FCellBlend Blend = CellBlend(Origin, FVector3f(Grid - FVector(Origin.X, Origin.Y, Origin.Z)));
+    const FSeaState State(WindSpeedMps);
+    const FVector Up = BodyPositionM.GetSafeNormal();
+    FVector ChopM = FVector::ZeroVector;
+    double HeightM = 0.0;
+    for (const FCell& Cell : Blend.Cells)
+    {
+        if (Cell.Weight <= 0.0) continue;
+        const FVector PatchUp = FVector(Cell.Index.X, Cell.Index.Y, Cell.Index.Z).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, Up);
+        const FVector Along = PatchWind(PatchUp, Wind);
+        const FVector Across = FVector::CrossProduct(PatchUp, Along);
+        const FVector2d Local(FVector::DotProduct(Cell.RelativeM, Along), FVector::DotProduct(Cell.RelativeM, Across));
+        for (int32 Cascade = 0; Cascade < WpoTier && Cascade < WpoBandCount; ++Cascade)
+        {
+            const double Fade = 1.0 - FMath::SmoothStep(FadeStartM[Cascade], FadeEndM[Cascade], CameraDistanceM);
+            if (Fade <= 0.0) continue;
+            const double Scale = Cell.Weight * Fade * FMath::SmoothStep(0.04f, ShallowDepthM[Cascade], DepthM);
+            const FVector2d UV = Local / LengthM[Cascade] + PatchOffset(Cell.Index, Seed, Cascade);
+            const FVector Wave = SampleDisplacement(State, Seed, Cascade, UV, Tick, true);
+            HeightM += Wave.Z * Scale;
+            ChopM += (Along * Wave.X + Across * Wave.Y) * Scale;
+        }
+    }
+
+    const double DepthCap = ShallowDepthCapRatio * DepthM;
+    const double Damp = DepthCap / FMath::Sqrt(DepthCap * DepthCap + HeightM * HeightM + 1e-6);
+    return ((Up * HeightM + FVector::VectorPlaneProject(ChopM, Up)) * Damp).GetClampedToMaxSize(MaxWpoDisplacementCm * 0.01);
 }
 
 void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost> Posts, double RadiusM, int32 SeaMm,
@@ -28,7 +128,7 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
 {
     constexpr int32 Quads = UC_PLANET_TILE_SIDE - 3;
     constexpr int32 Side = Quads + 1;
-    constexpr double WaveCellCm = 25600.0;
+    constexpr double WaveCellCm = double(SCSeaSpectrum::MeshCellM) * 100.0;
     // Keep an exactly level beach out of the depth tie. The mesh remains inside the requested sea sphere.
     constexpr double ShoreBiasCm = 2.0;
     const double SeaRadiusCm = RadiusM * 100.0 + SeaMm * 0.1 - ShoreBiasCm;
@@ -62,7 +162,11 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
     check(Skirt.GetValue() == SkirtSlot);
     Attributes.GetPolygonGroupMaterialSlotNames()[Skirt] = TEXT("Slot_2");
     Out.MaterialNames.Add(TEXT("SeaSkirt"));
+    Out.NoShadowSlots.Add(SeaSlot);
     Out.NoShadowSlots.Add(SkirtSlot);
+    // The flat ray-tracing proxy would intersect displaced troughs.
+    Out.NoRayTracingSlots.Add(SeaSlot);
+    Out.NoRayTracingSlots.Add(SkirtSlot);
     auto Positions = Attributes.GetVertexPositions();
     auto Normals = Attributes.GetVertexInstanceNormals();
     auto Tangents = Attributes.GetVertexInstanceTangents();
@@ -88,7 +192,7 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
         Normals[Corner] = Normal;
         Tangents[Corner] = Tangent;
         Signs[Corner] = 1.f;
-        // Keep the fractional position precise for ripples and the cell address for continuous packet noise.
+        // Keep the local offset precise across tiles at planetary distances.
         const FVector Phase = (Surface - WaveCell * WaveCellCm) / WaveCellCm;
         UVs.Set(Corner, 0, FVector2f(float(Phase.X), float(Phase.Y)));
         UVs.Set(Corner, 1, FVector2f(float(Phase.Z), float(WaveCell.Z)));
@@ -130,11 +234,4 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
         Mesh.CreateTriangle(Skirt, {A, B, Bottom[I]});
         Mesh.CreateTriangle(Skirt, {B, Bottom[Next], Bottom[I]});
     }
-}
-
-void UCPlanetSea::SetSectionFlags(FSCPlainMeshData& Mesh)
-{
-    // The flat surface closes the horizon. Only the skirts stay out of shadow maps.
-    for (FStaticMeshSection& Section : Mesh.Render->LODResources[0].Sections)
-        if (Section.MaterialIndex == SkirtSlot) Section.bCastShadow = false;
 }

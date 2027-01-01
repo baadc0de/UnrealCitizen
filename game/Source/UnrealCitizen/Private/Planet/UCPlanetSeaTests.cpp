@@ -1,11 +1,17 @@
 #include "Planet/UCPlanetTileMesh.h"
 #include "Planet/UCPlanetSea.h"
 #include "Planet/SCPlanetLattice.h"
+#include "Planet/SCPlanetSelection.h"
+#include "Planet/UCSky.h"
 #include "Materials/Material.h"
+#if WITH_EDITOR
+#include "Materials/MaterialEditorOnlyData.h"
+#endif
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/AutomationTest.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshResources.h"
+#include "RHIResources.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetSeaTest, "UnrealCitizen.Planet.SeaDepth",
@@ -67,16 +73,24 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     TestNearlyEqual(TEXT("sea lies on its body sphere within shoreline bias"), Position.Size(), 100000100.0, 3.0);
     const TUniquePtr<FSCPlainMeshData> Plain = FSCMeshes::BuildPlain(Mesh, Error);
     if (!TestNotNull(TEXT("build a plain shore mesh"), Plain.Get())) return false;
-    UCPlanetSea::SetSectionFlags(*Plain);
     const auto& Sections = Plain->Render->LODResources[0].Sections;
     if (!TestEqual(TEXT("plain shore renders all three sections"), Sections.Num(), 3)) return false;
     TestTrue(TEXT("land casts shadows onto water"), Sections[0].bCastShadow);
-    TestTrue(TEXT("the sea surface casts its horizon shadow"), Sections[1].bCastShadow);
-    TestEqual(TEXT("the casting sea surface has only grid triangles"), Sections[1].NumTriangles, uint32(2 * Quads * Quads));
+    TestFalse(TEXT("sea surface stays out of shadow maps"), Sections[1].bCastShadow);
+    TestEqual(TEXT("the sea surface has only grid triangles"), Sections[1].NumTriangles, uint32(2 * Quads * Quads));
     TestFalse(TEXT("sea skirts cast no shadows onto water"), Sections[2].bCastShadow);
+#if RHI_RAYTRACING && WITH_EDITOR
+    if (!TestNotNull(TEXT("plain shore has a ray-tracing proxy"), Plain->Render->RayTracingProxy)) return false;
+    FRayTracingGeometryInitializer PlainRayTracing;
+    Plain->Render->RayTracingProxy->LODs[0].SetupRayTracingGeometryInitializer(PlainRayTracing, {}, NAME_None);
+    uint32 PlainRayTracingTriangles = 0;
+    for (const auto& Segment : PlainRayTracing.Segments)
+        if (Segment.bEnabled) PlainRayTracingTriangles += Segment.NumPrimitives;
+    TestEqual(TEXT("plain shore includes only land in the ray-tracing proxy"), PlainRayTracingTriangles, Sections[0].NumTriangles);
+#endif
 
 #if WITH_EDITOR || SC_WITH_MESH_BUILDER
-    // Verify the Nanite build path keeps the same 3 slots (ground, sea surface, sea skirt), skirt shadow exclusion,
+    // Verify the Nanite build path keeps the same 3 slots, sea shadow exclusion,
     // and signed-depth vertex colours for wet sand/foam.
     FSCMeshes::PrepareNaniteBuilder();
     FSCDerivedMesh NaniteShore;
@@ -85,7 +99,8 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
                   UCPlanetTileMesh::Describe(Tile, Posts, RadiusM, NaniteShore, NanitePlacement, Error, 1000, true)))
         return false;
     TestTrue(TEXT("Nanite shore tile enables Nanite"), NaniteShore.bEnableNanite);
-    TestTrue(TEXT("Nanite shore marks skirt slot non-shadow-casting"), NaniteShore.NoShadowSlots.Contains(2));
+    TestTrue(TEXT("Nanite shore marks both sea slots non-shadow-casting"),
+        NaniteShore.NoShadowSlots.Contains(1) && NaniteShore.NoShadowSlots.Contains(2));
     FSCNaniteBuildCheck NaniteCheck;
     if (!TestTrue(TEXT("build Nanite shore tile: ") + Error,
                   FSCMeshes::BuildNaniteForGate(NaniteShore, TEXT("SeaDepthNaniteShore"), NaniteCheck, Error)))
@@ -93,11 +108,15 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     if (TestEqual(TEXT("Nanite shore keeps all 3 sections"), NaniteCheck.SectionCastShadows.Num(), 3))
     {
         TestTrue(TEXT("Nanite land section casts shadows"), NaniteCheck.SectionCastShadows[0]);
-        TestTrue(TEXT("Nanite sea surface section casts shadows"), NaniteCheck.SectionCastShadows[1]);
+        TestFalse(TEXT("Nanite sea surface stays out of shadow maps"), NaniteCheck.SectionCastShadows[1]);
         TestFalse(TEXT("Nanite sea skirt stays out of shadow maps"), NaniteCheck.SectionCastShadows[2]);
     }
     TestEqual(TEXT("Nanite shore kept all triangles including sea skirts"),
               NaniteCheck.NumKeptTriangles, NaniteCheck.NumSourceTriangles);
+#if RHI_RAYTRACING
+    if (TestEqual(TEXT("Nanite shore has one enabled ray-tracing segment"), NaniteCheck.RayTracingMaterialSlots.Num(), 1))
+        TestEqual(TEXT("Nanite shore keeps the land segment"), NaniteCheck.RayTracingMaterialSlots[0], 0);
+#endif
     TestEqual(TEXT("Nanite shore preserves vertex colours for every corner"),
               NaniteCheck.InputColors.Num(), NaniteCheck.InputPositions.Num());
     bool bFoundWetColor = false, bFoundDryColor = false;
@@ -120,33 +139,14 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
             return false;
     const TUniquePtr<FSCPlainMeshData> Ocean = FSCMeshes::BuildPlain(Mesh, Error);
     if (!TestNotNull(TEXT("build a plain open ocean tile"), Ocean.Get())) return false;
-    UCPlanetSea::SetSectionFlags(*Ocean);
     const auto& OceanSections = Ocean->Render->LODResources[0].Sections;
     TestEqual(TEXT("ocean draws surface and skirt only"), OceanSections.Num(), 2);
     if (OceanSections.Num() == 2)
     {
-        TestTrue(TEXT("open water still casts its horizon shadow"), OceanSections[0].bCastShadow);
+        TestFalse(TEXT("open water stays out of shadow maps"), OceanSections[0].bCastShadow);
         TestFalse(TEXT("its skirts remain out of shadow maps"), OceanSections[1].bCastShadow);
     }
     return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetSeaClockTest, "UnrealCitizen.Planet.SeaClock",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-bool FUCPlanetSeaClockTest::RunTest(const FString&)
-{
-    constexpr uint64 Period = 64 * 60;
-    constexpr uint64 Late = (uint64(1) << 42) * Period;
-    TestEqual(TEXT("the same tick gives the same phase after many periods"), UCPlanetSea::PhaseAtTick(Late + 11), UCPlanetSea::PhaseAtTick(11));
-    TestNearlyEqual(TEXT("one tick advances the late clock by one phase step"),
-                    UCPlanetSea::PhaseAtTick(Late + 12) - UCPlanetSea::PhaseAtTick(Late + 11), 1.f / Period, 1e-8f);
-    TestEqual(TEXT("a full period wraps to zero"), UCPlanetSea::PhaseAtTick(Late), 0.f);
-    UMaterialInstanceDynamic* Sea = UCPlanetSea::CreateMaterial(*GetTransientPackage());
-    if (!TestNotNull(TEXT("load the sea master"), Sea)) return false;
-    TestTrue(TEXT("the saved sea master supports Nanite"), Sea->GetMaterial()->GetUsageByFlag(MATUSAGE_Nanite));
-    float Phase = -1.f;
-    TestTrue(TEXT("the sea master has a shared phase scalar"), Sea->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("WavePhase")), Phase));
-    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetSeaPhaseTest, "UnrealCitizen.Planet.SeaPhase",
@@ -206,6 +206,49 @@ bool FUCPlanetSeaPhaseTest::RunTest(const FString&)
             TestTrue(TEXT("the skirt overlaps the neighbour and keeps the surface wave phase"), bSkirtOverlaps);
         }
     }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetSeaWavesTest, "UnrealCitizen.Planet.SeaWaves",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FUCPlanetSeaWavesTest::RunTest(const FString&)
+{
+    UMaterialInstanceDynamic* Sea = UCPlanetSea::CreateMaterial(*GetTransientPackage());
+    if (!TestNotNull(TEXT("load the sea master"), Sea)) return false;
+    TestTrue(TEXT("sea master supports Nanite"), Sea->GetMaterial()->GetUsageByFlag(MATUSAGE_Nanite));
+    TestTrue(TEXT("sea master expands WPO bounds"),
+        Sea->GetMaterial()->MaxWorldPositionOffsetDisplacement >= UCPlanetSea::MaxWpoDisplacementCm - 1.f);
+#if WITH_EDITOR
+    TestTrue(TEXT("sea master connects WPO"), Sea->GetMaterial()->GetEditorOnlyData()->WorldPositionOffset.IsConnected());
+#endif
+    for (const TCHAR* Name : {TEXT("WaveDisplacement"), TEXT("PrevWaveDisplacement"), TEXT("WaveSurface"),
+        TEXT("WaveBreaking"), TEXT("WaveFoamMap"), TEXT("WaveBubbles")})
+    {
+        UTexture* Texture = nullptr;
+        TestTrue(FString::Printf(TEXT("sea master has texture %ls"), Name),
+            Sea->GetTextureParameterValue(FHashedMaterialParameterInfo(Name), Texture));
+    }
+
+    constexpr uint64 Seed = 4139;
+    constexpr uint64 Tick = 731;
+    const FVector Position = FVector(0.73, 0.21, 0.42).GetSafeNormal() * 1000000.0;
+    const FVector Wind = UCSky::DefaultWind().Direction;
+    float Start[UCPlanetSea::WpoBandCount], End[UCPlanetSea::WpoBandCount];
+    UCPlanetSea::WpoFadeRanges(1000000.0, 15, Start, End);
+    for (int32 Band = 0; Band < UCPlanetSea::WpoBandCount; ++Band)
+    {
+        TestEqual(TEXT("large body preserves the fade limit"), End[Band], UCPlanetSea::DefaultFadeEndM[Band]);
+        const FVector Inner = UCPlanetSea::EvaluateWave(Position, 50.f, End[Band], Band + 1, Seed, Tick, Wind, 18.f, Start, End);
+        const FVector Outer = UCPlanetSea::EvaluateWave(Position, 50.f, End[Band], Band, Seed, Tick, Wind, 18.f, Start, End);
+        TestTrue(TEXT("displacement agrees across the tier boundary"), Inner.Equals(Outer, 1e-5));
+    }
+    const FVector Wpo = UCPlanetSea::EvaluateWave(Position, 50.f, 10.f, 3, Seed, Tick, Wind, 18.f, Start, End);
+    TestTrue(TEXT("near waves displace the surface"), Wpo.Size() > 0.01);
+    TestTrue(TEXT("displacement stays inside the material bound"), Wpo.Size() <= UCPlanetSea::MaxWpoDisplacementCm * 0.01);
+    const FVector Shallow = UCPlanetSea::EvaluateWave(Position, 0.12f, 10.f, 3, Seed, Tick, Wind, 18.f, Start, End);
+    TestTrue(TEXT("vertical displacement respects the shoreline depth"), FMath::Abs(FVector::DotProduct(Shallow, Position.GetSafeNormal())) <= 0.55 * 0.12);
+    UCPlanetSea::WpoFadeRanges(100000.0, 12, Start, End);
+    TestTrue(TEXT("small bodies shrink the finest fade"), End[2] < UCPlanetSea::DefaultFadeEndM[2]);
     return !HasAnyErrors();
 }
 #endif

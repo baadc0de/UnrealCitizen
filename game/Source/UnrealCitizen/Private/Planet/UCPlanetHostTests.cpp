@@ -23,10 +23,12 @@
 #include "Planet/SCPlanetLattice.h"
 #include "Planet/UCPlanetGround.h"
 #include "Planet/UCPlanetHost.h"
+#include "Planet/UCPlanetSea.h"
 #include "Planet/UCPlanetOrbitKey.h"
 #include "Planet/UCPlanetRpc.h"
 #include "Planet/UCPlanetTileBuilder.h"
 #include "Planet/UCPlanetTileMesh.h"
+#include "Planet/UCSky.h"
 #include "SCTerrainLayerAtlas.h"
 #include "SCTerrainTile.h"
 #include "SCViewerSubsystem.h"
@@ -277,6 +279,65 @@ bool FUCPlanetDryBodyTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetSeaWindTest, "UnrealCitizen.Planet.SeaWind", HostTestFlags)
+bool FUCPlanetSeaWindTest::RunTest(const FString&)
+{
+    FEnablePlanetGuard Enable;
+    FPlanetTestWorld TestWorld;
+    ON_SCOPE_EXIT { UCPlanetRpc::Dispatch(TestWorld.World, TEXT("/planet/unload"), MakeShared<FJsonObject>()); };
+
+    const TSharedRef<FJsonObject> Loaded = UCPlanetRpc::Dispatch(TestWorld.World, TEXT("/planet/load"), MakeCorpusLoadJson(false));
+    if (!TestTrue(TEXT("/planet/load ok"), Loaded->GetBoolField(TEXT("ok")))) return false;
+    const FUCSkyWind DefaultWind = UCSky::DefaultWind();
+    const TSharedPtr<FJsonObject> InitWind = Loaded->GetObjectField(TEXT("wind"));
+    TestNearlyEqual(TEXT("default wind speed comes from UCSky"), float(InitWind->GetNumberField(TEXT("speed_mps"))), DefaultWind.SpeedMps, 1e-4f);
+    AUCPlanetHost* Host = AUCPlanetHost::Find(TestWorld.World);
+    if (!Host || !TestNotNull(TEXT("the wet planet has a sea material"), Host->SeaMaterial.Get())) return false;
+    TestTrue(TEXT("loading in orbit supplies unresolved variance before any view"),
+             Host->SeaMaterial->K2_GetScalarParameterValue(TEXT("WaveUnresolvedSlope")) > 0.f);
+
+    TSharedRef<FJsonObject> WindReq = MakeShared<FJsonObject>();
+    WindReq->SetNumberField(TEXT("speed"), 18.0);
+    WindReq->SetNumberField(TEXT("azimuth_deg"), 90.0);
+    WindReq->SetNumberField(TEXT("rain"), 0.5);
+    const TSharedRef<FJsonObject> Updated = UCPlanetRpc::Dispatch(TestWorld.World, TEXT("/planet/wind"), WindReq);
+    if (!TestTrue(TEXT("/planet/wind ok"), Updated->GetBoolField(TEXT("ok")))) return false;
+    const TSharedPtr<FJsonObject> NextWind = Updated->GetObjectField(TEXT("wind"));
+    TestNearlyEqual(TEXT("wind speed updated"), float(NextWind->GetNumberField(TEXT("speed_mps"))), 18.f, 1e-4f);
+    TestNearlyEqual(TEXT("rain updated"), float(NextWind->GetNumberField(TEXT("rain"))), 0.5f, 1e-4f);
+    TestNearlyEqual(TEXT("storm variance reaches the material without a near sea view"),
+                    Host->SeaMaterial->K2_GetScalarParameterValue(TEXT("WaveUnresolvedSlope")), 0.003f + 0.00512f * 18.f);
+
+    TSharedRef<FJsonObject> BadWind = MakeShared<FJsonObject>();
+    BadWind->SetNumberField(TEXT("speed"), -5.0);
+    TestFalse(TEXT("negative wind speed refused"), UCPlanetRpc::Dispatch(TestWorld.World, TEXT("/planet/wind"), BadWind)->GetBoolField(TEXT("ok")));
+
+    if (!TestTrue(TEXT("settle planet tiles in orbit"), PumpUntil(Host, [Host] { return Host->IsSettled(); }))) return false;
+    TArray<AUCPlanetHost::FDrawnTileInfo> Drawn;
+    Host->GetDrawnTiles(Drawn);
+    TestTrue(TEXT("orbit draws coarse tiles with WPO disabled"), Drawn.Num() > 0);
+    for (const AUCPlanetHost::FDrawnTileInfo& Info : Drawn)
+    {
+        const int32 ExpectTier = UCPlanetSea::WaveTierForLevel(Info.Node.Level, uint8(Host->GetLeafLevel()));
+        TestEqual(TEXT("orbit WPO enabled iff WPO tier > 0"), bool(Info.Component->bEvaluateWorldPositionOffset), ExpectTier > 0);
+    }
+    TSharedRef<FJsonObject> LowReq = MakePoseJson(0.0, 0.0, 5.0, 0.0, -30.0);
+    LowReq->SetBoolField(TEXT("ride_sea"), true);
+    const TSharedRef<FJsonObject> LowPose = UCPlanetRpc::Dispatch(TestWorld.World, TEXT("/planet/pose"), LowReq);
+    if (!TestTrue(TEXT("low pose ok"), LowPose->GetBoolField(TEXT("ok")))) return false;
+    if (!TestTrue(TEXT("settle leaf tiles"), PumpUntil(Host, [Host] { return Host->IsSettled(); }))) return false;
+    Host->GetDrawnTiles(Drawn);
+    int32 LeafCount = 0;
+    for (const AUCPlanetHost::FDrawnTileInfo& Info : Drawn)
+    {
+        const int32 ExpectTier = UCPlanetSea::WaveTierForLevel(Info.Node.Level, uint8(Host->GetLeafLevel()));
+        LeafCount += (ExpectTier == 3) ? 1 : 0;
+        TestEqual(TEXT("low pose WPO enabled iff WPO tier > 0"), bool(Info.Component->bEvaluateWorldPositionOffset), ExpectTier > 0);
+    }
+    TestTrue(TEXT("low pose draws leaf tiles with WPO tier 3"), LeafCount > 0);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetEnvironmentTest, "UnrealCitizen.Planet.Environment", HostTestFlags)
 bool FUCPlanetEnvironmentTest::RunTest(const FString&)
 {
@@ -461,12 +522,13 @@ bool FUCPlanetGroundMaterialTest::RunTest(const FString&)
         for (const AUCPlanetHost::FDrawnTileInfo& Info : Drawn)
         {
             const TArray<float>& Cpd = Info.Component->GetCustomPrimitiveData().Data;
-            const int32 WantCpd = bHasPreparedPlanet ? 6 : 4;
-            if (!TestTrue(TEXT("tile carries GroundOffset + layer atlas CPD"), Cpd.Num() >= WantCpd)) break;
+            if (!TestTrue(TEXT("tile carries ground and sea CPD"), Cpd.IsValidIndex(UCPlanetSea::WaveTierCpd))) break;
             for (int32 Slot = 0; Slot < 3; ++Slot)
             {
                 TestTrue(TEXT("GroundOffset in [0, P)"), Cpd[Slot] >= 0.f && Cpd[Slot] < PeriodM);
             }
+            TestEqual(TEXT("SeaWaveEnable slot matches WPO tier"), Cpd[UCPlanetSea::WaveTierCpd],
+                      float(UCPlanetSea::WaveTierForLevel(Info.Node.Level, uint8(Host->GetLeafLevel()))));
             if (Cpd[0] > 0.f || Cpd[1] > 0.f || Cpd[2] > 0.f) ++NonZeroOffsetTiles;
             if (bHasPreparedPlanet)
             {

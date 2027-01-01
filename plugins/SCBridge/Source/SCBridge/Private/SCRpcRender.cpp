@@ -457,11 +457,6 @@ bool FSCRpcRender::CaptureFrame(bool bWrite, FString& Error)
     Frame->SetNumberField(TEXT("fov"), View.FOV);
     Frame->SetNumberField(TEXT("holds"), Holds);
     Frame->SetNumberField(TEXT("viewport_exposure"), MainLook->MainExposure);
-    // Both targets use the same temporal sample. Warm-up advances renderer time while authored
-    // world time stays at frame zero. Streaming holds repeat the current sample.
-    MainLook->OutputIndex = Index;
-    MainLook->SampleIndex = uint32(Warmup - Remaining) + uint32(Index);
-    MainLook->FrameTime = CaptureTime(Index, MainLook->SampleIndex, Fps);
     FSceneViewProjectionData Projection;
     Projection.SetViewRectangle(FIntRect(0, 0, Width, Height));
     FMinimalViewInfo::CalculateProjectionMatrixGivenView(View, PC->GetLocalPlayer()->AspectRatioAxisConstraint,
@@ -549,6 +544,13 @@ void FSCRpcRender::Tick(bool bSceneReady, bool bStreaming)
         bFixed = true;
         return;
     }
+    // Warm-up advances render history. World time holds at frame zero or the pending output frame.
+    MainLook->OutputIndex = Index;
+    MainLook->SampleIndex = uint32(Warmup - Remaining) + uint32(Index);
+    MainLook->FrameTime = CaptureTime(Index, MainLook->SampleIndex, Fps);
+    if (USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(World.Get()))
+        Viewer->SetCaptureClock(Started, MainLook->FrameTime.GetWorldTimeSeconds());
+
     FString Error;
     if (Remaining > 0)
     {

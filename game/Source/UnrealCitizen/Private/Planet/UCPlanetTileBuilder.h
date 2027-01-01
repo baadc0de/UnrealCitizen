@@ -73,7 +73,7 @@ class FUCPlanetTileBuilder final : public ISCPlanetTileBuilder
 public:
     FUCPlanetTileBuilder(AActor* InOwner, TSharedPtr<FUCPlanet> InPlanet, double InBodyRadiusM,
                          UMaterialInterface* InGroundMaterial, UMaterialInterface* InSeaMaterial = nullptr,
-                         TOptional<int32> InSeaMm = {}, bool bInUseLayerAtlas = false);
+                         TOptional<int32> InSeaMm = {}, uint8 InLeafLevel = 15, bool bInUseLayerAtlas = false);
     ~FUCPlanetTileBuilder() override;
 
     // ISCPlanetTileBuilder
@@ -110,6 +110,7 @@ public:
 
     /** Lookup a registered component by opaque ComponentHandle (for GetDrawnTiles / 1 cm gate). */
     const UStaticMeshComponent* FindComponent(uint64 ComponentHandle) const;
+    bool HasSeaInView(const class FSceneView& View) const;
     /** True when Comp has a standing scene proxy, or when no proxy is expected (no rendering, hidden actor/component). */
     static bool IsComponentProxyReady(const UPrimitiveComponent* Comp, bool bNoRendering);
 
@@ -161,6 +162,7 @@ private:
     TSharedPtr<FUCPlanet> Planet;
     double BodyRadiusM = 1000000.0;
     TOptional<int32> SeaMm;
+    uint8 LeafLevel = 15;
     bool bUseLayerAtlas = false;
     TStrongObjectPtr<UMaterialInterface> GroundMaterial;
     TStrongObjectPtr<UMaterialInterface> SeaMaterial;
@@ -179,6 +181,7 @@ private:
     TMap<uint64, FMeshRecord> Meshes;
     TMap<uint64, FCompRecord> Components;
     TMap<uint64, FRetiredComponent> RetiredComponents;
+    TSet<uint64> SeaComponents;
 
     // Test hooks and counters
     TFunction<bool(const FSCPlanetNode&)> TileFailFilterForTest;

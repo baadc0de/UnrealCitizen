@@ -1,113 +1,240 @@
-"""Body-space wave packets for the planet's deferred sea material."""
+"""Material expressions for the spectral sea and the sheltered rain rings."""
 
-SEA_SURFACE = """
-struct FSeaNoise
-{
-    float4 Corner(int3 Cell)
-    {
-        uint3 c = asuint(Cell);
-        uint h = c.x * 1597334677u ^ c.y * 3812015801u ^ c.z * 2798796415u;
-        h = (h ^ (h >> 16)) * 0x7feb352du;
-        h = (h ^ (h >> 15)) * 0x846ca68bu;
-        h ^= h >> 16;
-        return float4(h & 255u, (h >> 8) & 255u, (h >> 16) & 255u, h >> 24) / 255.0;
-    }
+from pathlib import Path
+import re
 
-    float4 Sample(int3 Origin, float3 Local)
-    {
-        int3 c = Origin + int3(floor(Local));
-        float3 t = frac(Local);
-        t = t * t * (3 - 2 * t);
-        float4 a = lerp(Corner(c), Corner(c + int3(1, 0, 0)), t.x);
-        float4 b = lerp(Corner(c + int3(0, 1, 0)), Corner(c + int3(1, 1, 0)), t.x);
-        float4 d = lerp(Corner(c + int3(0, 0, 1)), Corner(c + int3(1, 0, 1)), t.x);
-        float4 e = lerp(Corner(c + int3(0, 1, 1)), Corner(c + int3(1, 1, 1)), t.x);
-        return lerp(lerp(a, b, t.y), lerp(d, e, t.y), t.z);
-    }
-};
 
-// XYZ are whole cycles per 256 m cell. W is the component's peak slope.
-// The bands span 14–40 m, 1.8–7.2 m and 0.22–0.86 m.
-const float4 waves[15] = {
-    float4(4, 0, -5, .033), float4(5, 3, -6, .036), float4(5, 7, -6, .044),
-    float4(3, 14, -3, .035), float4(-1, 18, 3, .029),
-    float4(22, -5, -28, .031), float4(31, 10, -38, .041), float4(34, 42, -40, .044),
-    float4(30, 84, -31, .038), float4(6, 142, 5, .028),
-    float4(181, -36, -234, .025), float4(244, 126, -300, .031), float4(244, 420, -272, .028),
-    float4(170, 768, -146, .027), float4(-185, 1098, 338, .021)
-};
-const float3 wind = float3(.453, .731, -.511);
-const float periodSeconds = 64.0;
-const int cells[3] = { 8, 64, 512 };
-// Envelopes drift at half the representative deep-water phase speed of each band.
-const float groupSpeed[3] = { 3.06, 1.25, .40 };
-const float shallowDepth[3] = { 6, 2.5, 1.1 };
+_header = (Path(__file__).resolve().parents[2] /
+           "game/Source/UnrealCitizen/Private/Planet/UCPlanetSea.h").read_text(encoding="utf-8")
 
+
+def _constants(name):
+    value = re.search(rf"\b{name}(?:\[[^]]+\])?\s*=\s*([^;]+);", _header)[1]
+    return tuple(float(x) for x in re.findall(r"\d+(?:\.\d+)?", value))
+
+
+SEA_CONSTANTS = {
+    "max_wpo_cm": _constants("MaxWpoDisplacementCm")[0],
+    "wave_tier_cpd": int(_constants("WaveTierCpd")[0]),
+    "fade_start": _constants("DefaultFadeStartM"),
+    "fade_end": _constants("DefaultFadeEndM"),
+}
+SEA_INCLUDE = "/Plugin/SCBridge/Private/SCSeaPatch.ush"
+SEA_FOAM_INCLUDE = "/Plugin/SCBridge/Private/SCSeaFoam.ush"
+
+_BODY_COORDS = """
 float3 p = float3(XY, ZCell.x);
 int3 origin = int3(round(float3(CellXY, ZCell.y)));
 float3 up = normalize(float3(origin) + p);
-float3 dx = ddx(p), dy = ddy(p);
-float pixel = max(length(dx), length(dy));
-float shorePixel = min(fwidth(Depth), .35);
-float distanceFade = 1 - smoothstep(450, 2000, Metres);
-float farRough = lerp(.75, .24, smoothstep(.05, 3.0, Depth));
-if (distanceFade <= 0)
-    return float4(0, 0, farRough, 0);
+"""
 
-FSeaNoise noise;
-float3 slope = 0;
-float variance = 0;
-float foam = 0;
+SEA_WPO = _BODY_COORDS + """
+float3 fade = (1.0 - smoothstep(FadeStartM, FadeEndM, Metres)) *
+              step(float3(0.5, 1.5, 2.5), SeaWaveEnable);
+[branch] if (WaveReady < 0.5 || Depth <= 0.0 || fade.x + fade.y + fade.z <= 0.0)
+    return 0.0;
 
-[unroll] for (int band = 0; band < 3; ++band)
+FSCSeaBlend blend = SCSeaCells(origin, p);
+float height = 0.0;
+float3 chop = 0.0;
+[unroll] for (int corner = 0; corner < 4; ++corner)
 {
-    float packetPixels = pixel * cells[band];
-    float packetDetail = 1 - smoothstep(.16, .55, packetPixels);
-    float4 packet = .5;
-    [branch] if (packetDetail > 0)
+    float w = blend.Weight[corner];
+    [branch] if (w > 0.0)
     {
-        float3 travel = wind * (periodSeconds * groupSpeed[band] / 256.0);
-        float3 sampleAt = (p - WavePhase * travel) * cells[band];
-        int3 cell = origin * cells[band];
-        float4 pattern = noise.Sample(cell, sampleAt);
-        // Wrap the travelling packets with a smooth crossfade. The noise never repeats in space.
-        [branch] if (WavePhase > .875)
-            pattern = lerp(pattern, noise.Sample(cell, sampleAt + cells[band] * travel), smoothstep(.875, 1, WavePhase));
-        packet = lerp(.5, pattern, packetDetail);
-    }
-    float damping = smoothstep(.04, shallowDepth[band], Depth);
-
-    [unroll] for (int wave = 0; wave < 5; ++wave)
-    {
-        float4 w = waves[5 * band + wave];
-        float3 k = w.xyz - up * dot(w.xyz, up);
-        float squaredProjection = dot(k, k) / dot(w.xyz, w.xyz);
-        float gate = lerp(.09, 1.30, smoothstep(.17, .81, packet[(wave + 1) & 3]));
-        float amplitude = w.w * damping * gate;
-        // Count cycles across the pixel in both screen axes, including packet distortion.
-        float footprint = max(abs(dot(w.xyz, dx)), abs(dot(w.xyz, dy))) + 1.15 * packetPixels;
-        float visible = 1 - smoothstep(.25, .50, footprint);
-        variance += .5 * amplitude * amplitude * squaredProjection * (1 - visible * visible);
-        [branch] if (visible > 0)
+        float3 along, across;
+        SCSeaFrame(blend.Cell[corner], up, WindDirection, along, across);
+        float3 delta = blend.RelativeM[corner];
+        float2 localM = float2(dot(delta, along), dot(delta, across));
+        [unroll] for (int band = 0; band < 3; ++band)
         {
-            // Round each carrier's deep-water frequency to whole cycles per period.
-            float cycles = round(periodSeconds * sqrt(1.5607765 * length(w.xyz) / 256.0));
-            float phase = frac(dot(w.xyz, p)) + 1.85 * (packet[wave & 3] - .5) - frac(WavePhase * cycles);
-            slope += k * (rsqrt(dot(w.xyz, w.xyz)) * amplitude * visible * cos(6.2831853 * phase));
+            [branch] if (fade[band] > 0.0)
+            {
+                float2 uv = localM / SCSeaPatchLength[band] + SCSeaOffset(blend.Cell[corner], WaveSeed, band);
+                float4 field = WaveTex.SampleLevel(WaveTexSampler, SCSeaTexel(uv, band), 0);
+                float scale = w * fade[band] * smoothstep(0.04, SCSeaShallowDepth[band], Depth);
+                height += field.w * scale;
+                if (band != 2)
+                    chop += (field.x * along + field.y * across) * scale;
+            }
         }
     }
-    if (band == 1)
+}
+float limit = 0.55 * Depth;
+float cap = limit * rsqrt(limit * limit + height * height + 1e-6);
+float3 displacement = (up * height + chop - up * dot(chop, up)) * (100.0 * cap);
+return displacement * min(1.0, MaxWpoCm * rsqrt(max(1e-6, dot(displacement, displacement))));
+"""
+
+SEA_SURFACE = _BODY_COORDS + """
+float3 dpdx = 256.0 * ddx(p), dpdy = 256.0 * ddy(p);
+float pixelM = max(length(dpdx), length(dpdy));
+float shorePixel = min(fwidth(Depth), 0.35);
+float base = lerp(0.68, 0.07, smoothstep(0.05, 3.0, Depth));
+float width = base * base;
+float variance = UnresolvedSlope * smoothstep(0.04, 0.8, Depth);
+float2 tangentSlope = 0.0;
+float crestElevM = 0.0;
+float swellCompression = 0.0;
+FoamAlbedo = 0.75;
+BubbleWater = 0.0;
+SunGlitter = 0.0;
+Reflection = 1.0;
+TroughLight = 1.0;
+float distanceFade = 1.0 - smoothstep(750.0, SURFACE_FADE_END_M, Metres);
+float foamFade = (1.0 - smoothstep(630.0, 1800.0, Metres)) * (1.0 - smoothstep(6.0, 16.0, pixelM));
+float crestFade = 1.0 - smoothstep(140.0, 320.0, Metres);
+
+// Long swells keep their normals as long as a wavelength covers several pixels.
+float softPixel = max(pixelM, 1e-5);
+float3 visible = float3(1.0 - smoothstep(5.0, 20.0, softPixel),
+                       1.0 - smoothstep(0.6, 2.0, softPixel),
+                       1.0 - smoothstep(0.35, 0.65, softPixel)) * distanceFade;
+[branch] if (WaveReady > 0.5)
+{
+    float3 damp = smoothstep(0.04, float3(16, 7, 2.5), Depth);
+    variance += dot(BandSlope * damp * damp, 1.0 - visible * visible);
+    [branch] if (distanceFade > 0.0 && Depth > 0.0)
     {
-        float crest = Depth - lerp(.07, .46, packet.b);
-        float ribbon = 1 - smoothstep(.045, .12 + shorePixel, abs(crest));
-        foam = .38 * ribbon * smoothstep(.48, .73, packet.a) * packetDetail;
+        FSCSeaBlend blend = SCSeaCells(origin, p);
+        [unroll] for (int corner = 0; corner < 4; ++corner)
+        {
+            float w = blend.Weight[corner];
+            [branch] if (w > 0.0)
+            {
+                float3 along, across;
+                SCSeaFrame(blend.Cell[corner], up, WindDirection, along, across);
+                float3 delta = blend.RelativeM[corner];
+                float2 localM = float2(dot(delta, along), dot(delta, across));
+                float2 slope = 0.0;
+                float3 deformation = 0.0;
+                float3 resolve = damp * SCSeaBreakingResolve(pixelM);
+                [unroll] for (int band = 0; band < 3; ++band)
+                {
+                    float2 uv = localM / SCSeaPatchLength[band] + SCSeaOffset(blend.Cell[corner], WaveSeed, band);
+                    float bandWeight = damp[band] * visible[band];
+                    [branch] if (bandWeight > 0.0)
+                    {
+                        float2 s;
+                        if (band == 2 && pixelM > 0.03125)
+                        {
+                            float4 moment = SCSeaFineMoments(SurfaceTex, SurfaceTexSampler, uv, softPixel);
+                            float resolved = w * bandWeight;
+                            variance += resolved * resolved * max(0.0, moment.z - dot(moment.xy, moment.xy));
+                            s = moment.xy;
+                        }
+                        else
+                        {
+                            float4 field = SurfaceTex.SampleLevel(SurfaceTexSampler, SCSeaTexel(uv, band), 0);
+                            s = field.xy;
+                            if (band == 0)
+                            {
+                                TroughLight = min(TroughLight, 1.0 - 0.63 * sqrt(w) * visible[0] * field.w);
+                                crestElevM += w * damp[0] * field.z;
+                            }
+                        }
+                        slope += s * bandWeight;
+                    }
+                    [branch] if (band < 2 && resolve[band] > 0.0)
+                    {
+                        float4 fold = BreakTex.SampleLevel(BreakTexSampler, SCSeaTexel(uv, band), 0);
+                        deformation += fold.xyz * resolve[band];
+                        if (band == 0 && FoamMeanCover > 0.0)
+                            swellCompression += w * (1.0 - SCSeaJacobian(fold.xyz * resolve[band]));
+                    }
+                }
+                // The horizontal deformation pinches the crest and stretches the trough.
+                float3 j = deformation * distanceFade;
+                float invDet = rcp(max(0.42, SCSeaJacobian(j)));
+                float2 deformedSlope = float2((1.0 + j.z) * slope.x - j.y * slope.y,
+                                             (1.0 + j.x) * slope.y - j.y * slope.x) * invDet;
+                float3 grad = deformedSlope.x * along + deformedSlope.y * across;
+                tangentSlope -= w * float2(dot(grad, TangentX), dot(grad, TangentY));
+
+            }
+        }
     }
 }
 
-// In Substrate the slope width is roughness squared. Add filtered slope variance to its square.
-float base = lerp(.74, .19, smoothstep(.05, 3.0, Depth));
-float width = base * base;
-float roughness = sqrt(sqrt(width * width + .75 * variance));
-float2 tangentSlope = float2(dot(slope, TangentX), dot(slope, TangentY));
-return float4(tangentSlope * distanceFade, lerp(farRough, roughness, distanceFade), foam * distanceFade);
-"""
+
+// Readable rain rings at 2 m, fading cleanly out by ~15 m (strictly zero work when dry).
+// Each ring fades to zero before any of the 6 faces of its 3D integer cell so zero grid seams ever appear on a sphere.
+[branch] if (RainIntensity > 0.001 && Metres < 18.0)
+{
+    float openToSky = 1.0;
+    [branch] if (ShelterActive > 0.5)
+    {
+        float2 suv = float2(dot(ShelterRelPos, ShelterRight), dot(ShelterRelPos, ShelterForward)) * ShelterInvWidth + 0.5;
+        if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0)
+        {
+            float sd = Texture2DSampleLevel(ShelterTex, ShelterTexSampler, suv, 0).r;
+            float sh = dot(ShelterRelPos, ShelterUp);
+            if (sd > 0.0 && sh < (ShelterTopOffset - sd) - ShelterBias)
+                openToSky = 0.0;
+        }
+    }
+    [branch] if (openToSky > 0.0)
+    {
+        float rainFade = saturate(RainIntensity) * openToSky * (1.0 - smoothstep(6.0, 16.0, Metres)) * smoothstep(0.05, 0.35, Depth);
+        float2 rainSlope = 0.0;
+        static const float rainScales[3] = { 512.0, 384.0, 640.0 };
+        [unroll] for (int layer = 0; layer < 3; ++layer)
+        {
+            float scale = rainScales[layer];
+            float3 rp = p * scale + float3(0.37, 0.71, 0.19) * layer;
+            int3 rc = origin * int(scale) + int3(floor(rp));
+            float3 rf = frac(rp);
+            float3 faceDist = min(rf, 1.0 - rf);
+            float cellMask = smoothstep(0.0, 0.16, min(faceDist.x, min(faceDist.y, faceDist.z)));
+            float4 h = SCSeaRainCorner(rc);
+            float age = frac(WeatherTime * (0.85 + 0.40 * h.w) + h.z);
+            float3 delta = rf - (0.36 + 0.28 * h.xyz);
+            delta -= up * dot(delta, up);
+            float dist = length(delta);
+            float ringR = age * 0.34;
+            // Two crisp concentric expanding ripples + early splash impact dimple, strictly seamless across 3D cells.
+            float env = exp(-abs(dist - ringR) * 16.0) * (1.0 - age) * smoothstep(0.0, 0.06, age) * cellMask;
+            float wave = (cos((dist - ringR) * 56.0) + 0.35 * cos((dist - ringR * 0.65) * 76.0)) * env;
+            float splash = exp(-dist * 34.0) * (1.0 - smoothstep(0.0, 0.22, age)) * 0.85 * cellMask;
+            float3 dir = dist > 1e-4 ? (delta / dist) : float3(0.0, 0.0, 0.0);
+            rainSlope += float2(dot(dir, TangentX), dot(dir, TangentY)) * ((wave + splash) * 0.48);
+        }
+        tangentSlope += rainSlope * rainFade;
+    }
+}
+
+float shoreFoam = 0.32 * (1.0 - smoothstep(0.06, 0.16 + shorePixel, abs(Depth - 0.24)));
+float openFoam = 0.0;
+[branch] if (FoamMeanCover > 0.0 && foamFade > 0.0 && Depth > 0.05)
+{
+    float3 fromAnchor = 256.0 * (float3(origin - int3(round(FoamAnchor))) + p - FoamOffset);
+    float2 driftingM = float2(dot(fromAnchor, FoamAlong) - FoamDrift, dot(fromAnchor, FoamAcross));
+    float swellSigma = max(0.025, 1.2 * sqrt(BandSlope.x));
+    float3 mapped = SCSeaFoamAmount(FoamMap, FoamMapSampler, driftingM, FoamOrigins,
+                                   swellCompression / swellSigma, FoamMeanCover, softPixel);
+    float2 film = SCSeaShadeFoam(BubbleTex, BubbleTexSampler, driftingM, softPixel, mapped.xy);
+    openFoam = film.x * foamFade * smoothstep(0.05, 1.5, Depth);
+    BubbleWater = smoothstep(0.013, 0.17, mapped.z) * foamFade * smoothstep(0.10, 2.0, Depth);
+    if (openFoam > shoreFoam * distanceFade) FoamAlbedo = film.y;
+}
+float totalFoam = saturate(max(shoreFoam * distanceFade, openFoam));
+CrestThin = smoothstep(0.18, 1.35, crestElevM) * smoothstep(0.06, 0.25, length(tangentSlope)) *
+            (1.0 - saturate(totalFoam * 1.15)) * smoothstep(2.0, 14.0, Depth) * crestFade;
+float roughness = sqrt(sqrt(width * width + 0.75 * variance));
+float matte = 1.0 - totalFoam;
+Reflection = matte * matte;
+float eyeHeight = dot(ViewDirWS, up) * Metres;
+float replacement = smoothstep(7.0, 28.0, eyeHeight) * smoothstep(0.008, 0.035, variance)
+    * smoothstep(0.04, 0.13, dot(SunDir, up)) * smoothstep(1.0, 1000.0, SunLux);
+[branch] if (replacement > 0.0)
+{
+    float3 n = normalize(up + TangentX * tangentSlope.x + TangentY * tangentSlope.y);
+    float glare = SCSeaSunGlitter(BubbleTex, BubbleTexSampler, origin, p, softPixel, up, n, ViewDirWS, SunDir, variance);
+    SunGlitter = (SunLux * replacement * Reflection * glare) * float3(0.92, 0.97, 1.0);
+    float sunward = smoothstep(-0.3, 0.38, dot(-ViewDirWS, SunDir));
+    Reflection *= 1.0 - 0.94 * replacement * sunward;
+    roughness = lerp(roughness, max(base, 0.72 * roughness), replacement);
+}
+roughness = lerp(roughness, 0.92, saturate(totalFoam * 1.25));
+return float4(tangentSlope, roughness, totalFoam);
+""".replace("SURFACE_FADE_END_M", str(_constants("SurfaceFadeEndM")[0]))
