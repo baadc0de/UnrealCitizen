@@ -17,6 +17,20 @@
 #include "Serialization/MemoryReader.h"
 #include "StaticMeshAttributes.h"
 
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Engine/GameInstance.h"
+#include "HAL/Event.h"
+#include "HAL/FileManager.h"
+#include "HAL/PlatformProcess.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
+#include "SCOutdoors.h"
+#include "SCViewerSubsystem.h"
+
+class FSCBiomePatchTeardownTest;
+#endif
+
 DEFINE_LOG_CATEGORY_STATIC(LogSCBiomePatch, Log, All);
 
 namespace
@@ -47,7 +61,7 @@ struct FGrid
     int32 Along() const { return (Posts - 1) / Quads; }
     int32 Coordinate(int32 Post) const { return Post * StepMm - HalfMm(); }
 
-    bool Read(const FSCPackageSource& Source, const FJsonObject& Manifest, const TCHAR* Name, FString& Error)
+    bool ReadSpec(const FJsonObject& Manifest, const TCHAR* Name, FString& Error)
     {
         const TSharedPtr<FJsonObject>* Object = nullptr;
         if (!Manifest.TryGetObjectField(Name, Object) || !(*Object)->TryGetNumberField(TEXT("posts"), Posts) ||
@@ -58,6 +72,11 @@ struct FGrid
             Error = FString(TEXT("invalid terrain grid ")) + Name;
             return false;
         }
+        return true;
+    }
+
+    bool Load(const FSCPackageSource& Source, const TCHAR* Name, FString& Error)
+    {
         auto Load = [&](const TCHAR* Kind, TArray<uint8>& Bytes, int32 BytesPerPost) {
             const FString Path = FString::Printf(TEXT("%ls_%ls.bin"), Kind, Name);
             if (!Source.ReadBytes(Path, Bytes, Error)) return false;
@@ -136,8 +155,10 @@ struct FKitMesh
     {
         Error = TEXT("invalid biome contact mesh");
         const TArray<TSharedPtr<FJsonValue>> *Points = nullptr, *Triangles = nullptr;
+        // Bound the collision cooker input before allocating any mesh storage.
+        constexpr int32 MaxPoints = 1 << 18, MaxTriangles = 1 << 20;
         if (!Record->TryGetArrayField(TEXT("points_mm"), Points) || !Record->TryGetArrayField(TEXT("triangles"), Triangles)
-            || Points->IsEmpty() || Triangles->IsEmpty()) return nullptr;
+            || Points->IsEmpty() || Points->Num() > MaxPoints || Triangles->IsEmpty() || Triangles->Num() > MaxTriangles) return nullptr;
         FSCDerivedMesh Data;
         Data.bEnableNanite = false;
         Data.bHasGeometry = true;
@@ -155,8 +176,12 @@ struct FKitMesh
             FVector P;
             if (!Point->TryGetArray(Row) || Row->Num() != 3 || !(*Row)[0]->TryGetNumber(P.X)
                 || !(*Row)[1]->TryGetNumber(P.Y) || !(*Row)[2]->TryGetNumber(P.Z) || P.ContainsNaN()) return nullptr;
+            const FVector Cm = P / 10.;
+            if (Cm.GetAbsMax() > MAX_flt) return nullptr;
+            const FVector3f Position(Cm);
+            if (Position.ContainsNaN()) return nullptr;
             const auto Vertex = Data.Description.CreateVertex();
-            Attr.GetVertexPositions()[Vertex] = FVector3f(P / 10.);
+            Attr.GetVertexPositions()[Vertex] = Position;
             const auto Corner = Data.Description.CreateVertexInstance(Vertex);
             Attr.GetVertexInstanceNormals()[Corner] = FVector3f::UpVector;
             Attr.GetVertexInstanceTangents()[Corner] = FVector3f::ForwardVector;
@@ -190,6 +215,7 @@ struct FPreparedTile
 
 struct FBuild
 {
+    static constexpr const TCHAR* GridNames[] = {TEXT("core"), TEXT("ring"), TEXT("far")};
     TSharedPtr<FSCTarPackageSource> Source;
     FSCMaterialDesc Ground;
     SCGroundArrays::FRuntimeData Arrays;
@@ -203,6 +229,32 @@ struct FBuild
     int32 Instances = 0;
     int64 TarBytes = 0;
     double ScatterMs = 0, ArraysMs = 0;
+
+    bool ReadGridSpecs(const FJsonObject& Valley, int32& TileCount)
+    {
+        int64 Total = 0;
+        for (int32 I = 0; I < UE_ARRAY_COUNT(GridNames); ++I)
+        {
+            FGrid& Grid = Grids[I];
+            if (!Grid.ReadSpec(Valley, GridNames[I], Error)) return false;
+            const int32 Inside = I > 0 ? Grids[I - 1].HalfMm() : 0;
+            const int32 Span = Grid.Quads * Grid.StepMm;
+            if (Inside >= Grid.HalfMm() || (Grid.HalfMm() - Inside) % Span != 0)
+            {
+                Error = TEXT("terrain grids do not share tile edges");
+                return false;
+            }
+            const int64 Along = Grid.Along(), InnerAlong = 2 * Inside / Span;
+            Total += Along * Along - InnerAlong * InnerAlong;
+        }
+        if (Total > FSCTerrainLayerAtlas::MaxTiles)
+        {
+            Error = TEXT("biome terrain exceeds the atlas tile limit");
+            return false;
+        }
+        TileCount = int32(Total);
+        return true;
+    }
 
     TArray<FPreparedTile> PrepareTiles(const FSCExportProgress& Progress) const
     {
@@ -239,18 +291,15 @@ struct FBuild
             Error = TEXT("unsupported biome patch format");
             return false;
         }
-        if (!FSCMaterialBuilder::DescribeGround(KitJson, ValleyJson, Ground, Error)) return false;
-        const TCHAR* Names[] = {TEXT("core"), TEXT("ring"), TEXT("far")};
-        for (int32 I = 0; I < UE_ARRAY_COUNT(Names); ++I)
+        int32 TileCount = 0;
+        if (!ReadGridSpecs(*Valley, TileCount) ||
+            !FSCMaterialBuilder::DescribeGround(KitJson, ValleyJson, Ground, Error)) return false;
+        Tiles.Reserve(TileCount);
+        for (int32 I = 0; I < UE_ARRAY_COUNT(GridNames); ++I)
         {
             FGrid& Grid = Grids[I];
-            if (!Grid.Read(*Source, *Valley, Names[I], Error)) return false;
+            if (!Grid.Load(*Source, GridNames[I], Error)) return false;
             const int32 Inside = I > 0 ? Grids[I - 1].HalfMm() : 0;
-            if (Inside >= Grid.HalfMm() || (Grid.HalfMm() - Inside) % (Grid.Quads * Grid.StepMm) != 0)
-            {
-                Error = TEXT("terrain grids do not share tile edges");
-                return false;
-            }
             for (int32 Y = 0; Y < Grid.Along(); ++Y)
                 for (int32 X = 0; X < Grid.Along(); ++X)
                     if (FMath::Max(FMath::Abs(Grid.Coordinate(X * Grid.Quads) + Grid.Quads * Grid.StepMm / 2),
@@ -272,6 +321,7 @@ struct FBuild
         int32 StandingHeightMm = 0;
         Error = TEXT("invalid biome meshes or scatter records");
         if (!Kit.TryGetArrayField(TEXT("meshes"), Rows) || !Kit.TryGetArrayField(TEXT("species"), Species)
+            || Rows->Num() > int32(MAX_uint16) + 1
             || !Kit.TryGetNumberField(TEXT("standing_height_mm"), StandingHeightMm) || StandingHeightMm <= 0) return false;
         for (const auto& Row : *Rows)
         {
@@ -284,7 +334,9 @@ struct FBuild
             if (!Object->TryGetArrayField(TEXT("min_mm"), Min) || !Object->TryGetArrayField(TEXT("max_mm"), Max) ||
                 Min->Num() != 3 || Max->Num() != 3 || !(*Min)[2]->TryGetNumber(BaseMm) || !(*Max)[2]->TryGetNumber(TopMm)) return false;
             const double Height = TopMm - BaseMm;
-            Meshes.Add({{FName(*Mesh), FName(*Material)}, float(BaseMm / 10.), float(10. / FMath::Max(Height, 10.)), Height, Object});
+            const float BaseCm = float(BaseMm / 10.), InvHeightCm = float(10. / FMath::Max(Height, 10.));
+            if (!FMath::IsFinite(BaseCm) || !FMath::IsFinite(Height) || !FMath::IsFinite(InvHeightCm)) return false;
+            Meshes.Add({{FName(*Mesh), FName(*Material)}, BaseCm, InvHeightCm, Height, Object});
         }
         Living.Init(false, Meshes.Num());
         for (const auto& Row : *Species)
@@ -365,12 +417,7 @@ public:
         }, UE::Tasks::ETaskPriority::BackgroundNormal);
     }
 
-    ~FPatch() override
-    {
-        Progress->RequestCancel();
-        if (Import && !Import->IsFinished()) Import->Cancel();
-        if (Place.IsValid() && World.IsValid() && !World->bIsTearingDown) Place->Destroy();
-    }
+    ~FPatch() override { Release(); }
 
     bool Tick() override
     {
@@ -378,8 +425,7 @@ public:
         FString Error;
         if (!Step(Error))
         {
-            if (Place.IsValid()) Place->Destroy();
-            Place.Reset();
+            Release();
             UE_LOGF(LogSCBiomePatch, Warning, "BIOME failed: %ls", *Error);
             Phase = Error;
             bDone = true;
@@ -388,6 +434,8 @@ public:
     }
 
     AActor* GetActor() const override { return bDone ? Place.Get() : nullptr; }
+    int32 GetMeshBuilds() const { return MeshBuilds; }
+    int32 GetCachedMeshes() const { return CachedMeshes; }
     float GetProgress() const override
     {
         if (bDone) return Place.IsValid() ? 1.f : 0.f;
@@ -404,6 +452,29 @@ public:
     }
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class ::FSCBiomePatchTeardownTest;
+    explicit FPatch(UWorld& InWorld) : World(&InWorld), FloorZ(0.) {}
+#endif
+    void Release()
+    {
+        Progress->RequestCancel();
+        if (Import && !Import->IsFinished()) Import->Cancel();
+        if (Prepare.IsValid()) Prepare.Wait();
+        if (PrepareTiles.IsValid()) PrepareTiles.Wait();
+        Prepare = {};
+        PrepareTiles = {};
+        Import.Reset();
+        Atlas.Reset();
+        Data.Reset();
+        PreparedTiles.Empty();
+        Parts.Empty();
+        Groups.Empty();
+        GroundMaterial.Reset();
+        if (Place.IsValid() && World.IsValid() && !World->bIsTearingDown) Place->Destroy();
+        Place.Reset();
+    }
+
     bool Step(FString& Error)
     {
         if (!Data)
@@ -437,6 +508,8 @@ private:
             if (!bFinished) return true;
             Place = Import->GetResult().Vehicle;
             Error = Import->GetResult().Error;
+            MeshBuilds = Import->GetResult().MeshBuilds;
+            CachedMeshes = Import->GetResult().CachedMeshes;
             Import.Reset();
             if (!Place.IsValid()) return false;
             if (!SetUp(Error)) return false;
@@ -465,9 +538,9 @@ private:
                 bDone = true;
                 Phase = TEXT("Ready");
                 UE_LOGF(LogSCBiomePatch, Display,
-                    "BIOME ready cached=%d seconds=%.3f tar_bytes=%lld tiles=%d groups=%d instances=%d scatter_ms=%.1f arrays=%dx%d arrays_ms=%.1f",
+                    "BIOME ready cached=%d seconds=%.3f tar_bytes=%lld tiles=%d groups=%d instances=%d scatter_ms=%.1f arrays=%dx%d arrays_ms=%.1f builds=%d mesh_hits=%d",
                     Data->bCacheHit, FPlatformTime::Seconds() - StartTime, Data->TarBytes, TileIndex, GroupIndex, Data->Instances,
-                    Data->ScatterMs, Data->Arrays.Edge, Data->Arrays.Slices, Data->ArraysMs);
+                    Data->ScatterMs, Data->Arrays.Edge, Data->Arrays.Slices, Data->ArraysMs, MeshBuilds, CachedMeshes);
                 Data.Reset();
                 PreparedTiles.Reset();
                 Parts.Reset();
@@ -603,6 +676,7 @@ private:
     TMap<FPartsKey, TArray<UStaticMeshComponent*>> Parts;
     TArray<FIntPoint> Groups;
     int32 TileIndex = 0, GroupIndex = 0;
+    int32 MeshBuilds = 0, CachedMeshes = 0;
     bool bDone = false;
 };
 } // namespace
@@ -613,3 +687,157 @@ TSharedPtr<ISCBiomePatch> SCBiomePatchImport::Start(UWorld& World, double FloorZ
 {
     return MakeShared<FPatch>(World, FloorZ, KeyJson, ArchiveBuild, MoveTemp(Archive), StaticCastSharedPtr<FSCProcessedCache>(Cache));
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCBiomePatchInputTest, "SCBridge.Import.BiomePatch.DamagedInput",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCBiomePatchInputTest::RunTest(const FString&)
+{
+    TSharedPtr<FJsonObject> Valley;
+    const TCHAR* GridJson = TEXT(R"({
+        "core":{"posts":2049,"tile_quads":1,"step_mm":1},
+        "ring":{"posts":2049,"tile_quads":1,"step_mm":2},
+        "far":{"posts":2049,"tile_quads":1,"step_mm":4}
+    })");
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(GridJson), Valley)) return false;
+    FBuild Build;
+    int32 TileCount = 0;
+    TestFalse(TEXT("oversized patch rejected from its grid specifications"), Build.ReadGridSpecs(*Valley, TileCount));
+    TestEqual(TEXT("atlas tile limit"), Build.Error, FString(TEXT("biome terrain exceeds the atlas tile limit")));
+    TestEqual(TEXT("no tile array was allocated"), Build.Tiles.GetAllocatedSize(), SIZE_T(0));
+    TestEqual(TEXT("no post array was allocated"), Build.Grids[0].Heights.GetAllocatedSize(), SIZE_T(0));
+
+    FKitMesh Mesh;
+    const TCHAR* ContactJson = TEXT(R"({"points_mm":[[1e40,0,0],[10,0,0],[0,10,0]],"triangles":[[0,1,2]]})");
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(ContactJson), Mesh.Record)) return false;
+    FString Error;
+    TestNull(TEXT("nonfinite float contact coordinate rejected"), Mesh.BuildContact(GetTransientPackage(), Error));
+    TestEqual(TEXT("rejected before collision cooking"), Error, FString(TEXT("invalid biome contact mesh")));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCBiomePatchTeardownTest, "SCBridge.Import.BiomePatch.Teardown",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCBiomePatchTeardownTest::RunTest(const FString&)
+{
+    for (bool bTiles : {false, true})
+    {
+        USCViewerSubsystem* Viewer = USCViewerSubsystem::CreateHeadless();
+        if (!TestNotNull(TEXT("viewer world"), Viewer)) return false;
+        UWorld* World = Viewer->GetGameInstance()->GetWorld();
+        Viewer->Outdoors = MakeShared<FSCOutdoors>();
+        auto* Patch = new FPatch(*World);
+        Viewer->Outdoors->BiomePatch = MakeShareable(Patch);
+        FEventRef Started;
+        std::atomic<bool> Exited = false;
+        const auto WaitForCancel = [Progress = Patch->Progress, &Started, &Exited] {
+            Started->Trigger();
+            const double Until = FPlatformTime::Seconds() + 2.;
+            while (!Progress->IsCancelRequested() && FPlatformTime::Seconds() < Until)
+                FPlatformProcess::SleepNoStats(.001f);
+            Exited = Progress->IsCancelRequested();
+        };
+        if (bTiles)
+        {
+            Patch->Data = MakeShared<FBuild>();
+            Patch->PrepareTiles = UE::Tasks::Launch(UE_SOURCE_LOCATION, [WaitForCancel] {
+                WaitForCancel();
+                return TArray<FPreparedTile>();
+            });
+        }
+        else
+            Patch->Prepare = UE::Tasks::Launch(UE_SOURCE_LOCATION, [WaitForCancel]() -> TSharedPtr<FBuild> {
+                WaitForCancel();
+                return MakeShared<FBuild>();
+            });
+        const auto Export = Patch->Prepare;
+        const auto Tiles = Patch->PrepareTiles;
+        TestTrue(TEXT("preparation worker started"), Started->Wait(2000));
+        bool bJoinedBeforeWorldCleanup = false;
+        const auto Handle = FWorldDelegates::OnWorldCleanup.AddLambda([&](UWorld* Cleaning, bool, bool) {
+            if (Cleaning == World) bJoinedBeforeWorldCleanup = Exited && (bTiles ? Tiles.IsCompleted() : Export.IsCompleted());
+        });
+        USCViewerSubsystem::DestroyHeadless(Viewer);
+        FWorldDelegates::OnWorldCleanup.Remove(Handle);
+        if (bTiles) Tiles.Wait(); else Export.Wait();
+        TestTrue(bTiles ? TEXT("tile preparation joined before world cleanup") : TEXT("export joined before world cleanup"),
+            bJoinedBeforeWorldCleanup);
+    }
+
+    USCViewerSubsystem* Viewer = USCViewerSubsystem::CreateHeadless();
+    if (!TestNotNull(TEXT("viewer world"), Viewer)) return false;
+    ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
+    UWorld& World = *Viewer->GetGameInstance()->GetWorld();
+    FPatch Patch(World);
+    Patch.Data = MakeShared<FBuild>();
+    Patch.Place = World.SpawnActor<ASCVehicle>();
+    if (!TestTrue(TEXT("placing atlas initialized"), Patch.Place.IsValid() && Patch.Atlas.Init(2, 2, 0, Patch.Place.Get())))
+        return false;
+    Patch.Parts.FindOrAdd(FPartsKey{}).Add(Patch.Add<UStaticMeshComponent>());
+    Patch.Data->Tiles.SetNum(2);
+    Patch.PreparedTiles.SetNum(2);
+    Patch.TileIndex = 1;
+    Patch.PreparedTiles[1].Error = TEXT("damaged second tile");
+    TestTrue(TEXT("placement stopped"), Patch.Tick());
+    TestEqual(TEXT("placement failure retained"), Patch.GetPhase(), FString(TEXT("damaged second tile")));
+    TestNull(TEXT("partial place destroyed"), Patch.Place.Get());
+    TestNull(TEXT("atlas released"), Patch.Atlas.GetTexture());
+    TestFalse(TEXT("patch data released"), Patch.Data.IsValid());
+    TestTrue(TEXT("parts and prepared tiles released"), Patch.Parts.IsEmpty() && Patch.PreparedTiles.IsEmpty());
+    return !HasAnyErrors();
+}
+#endif
+
+#if SC_WITH_MESH_BUILDER && WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCForestRuntimeMeshTest, "SCBridge.RuntimeMesh.Forest",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCForestRuntimeMeshTest::RunTest(const FString&)
+{
+    const FString Root = FPaths::AutomationTransientDir() / FGuid::NewGuid().ToString();
+    ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Root, false, true); };
+    const auto Archive = ISCArchive::Create();
+    if (!TestTrue(TEXT("archive reader is available"), Archive.IsValid())) return false;
+    const FSCOpenResult Open = Archive->Open({}, FPaths::ConvertRelativePathToFull(Root / TEXT("archive"))).GetResult();
+    const FString OpenError = Open.Error.ToString();
+    if (!Open.bOK && (OpenError.Contains(TEXT("Star Citizen not found in default locations")) ||
+        OpenError.Contains(TEXT("found in any channel"))))
+    {
+        UE_LOGF(LogSCBiomePatch, Display, "FOREST_RUNTIME skipped: no Star Citizen archive");
+        return true;
+    }
+    if (!TestTrue(*OpenError, Open.bOK)) return false;
+    TSharedPtr<FSCProcessedCache> Cache = MakeShared<FSCProcessedCache>(Root / TEXT("processed"), 2ll << 30);
+    if (!TestTrue(TEXT("processed cache is empty and enabled"), Cache->IsEnabled() && Cache->Stats().Entries == 0)) return false;
+    USCViewerSubsystem* Viewer = USCViewerSubsystem::CreateHeadless();
+    if (!TestNotNull(TEXT("viewer world"), Viewer)) return false;
+    ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
+    UWorld& World = *Viewer->GetGameInstance()->GetWorld();
+    const TCHAR* Key = TEXT("{\"biome\":\"forest\",\"seed\":1}");
+    const auto Visit = [&]() {
+        auto Patch = MakeUnique<FPatch>(World, 0., Key, Open.ArchiveBuildId, Archive.ToSharedRef(), Cache);
+        const double Until = FPlatformTime::Seconds() + 240.;
+        while (!Patch->Tick() && FPlatformTime::Seconds() < Until) FPlatformProcess::SleepNoStats(.001f);
+        return Patch;
+    };
+    auto Cold = Visit();
+    const auto* Place = Cast<ASCVehicle>(Cold->GetActor());
+    if (!TestNotNull(*Cold->GetPhase(), Place)) return false;
+    TestTrue(TEXT("built the forest meshes"), Cold->GetMeshBuilds() > 0);
+    TestTrue(TEXT("all imported forest meshes have Nanite data"), !Place->Meshes.IsEmpty() &&
+        !Place->Meshes.ContainsByPredicate([](const auto& Mesh) { return !Mesh || !Mesh->HasValidNaniteData(); }));
+    TestTrue(TEXT("processed Nanite payloads were written"), Cache->Stats().Entries > 1);
+    const int32 ColdMeshes = Place->Meshes.Num();
+    Cold.Reset();
+    CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+    Cache.Reset();
+    Cache = MakeShared<FSCProcessedCache>(Root / TEXT("processed"), 2ll << 30);
+    const auto Warm = Visit();
+    TestNotNull(*Warm->GetPhase(), Warm->GetActor());
+    TestEqual(TEXT("restored every mesh from the reopened disk cache"), Warm->GetCachedMeshes(), ColdMeshes);
+    TestEqual(TEXT("built no meshes on the cached visit"), Warm->GetMeshBuilds(), 0);
+    return !HasAnyErrors();
+}
+#endif

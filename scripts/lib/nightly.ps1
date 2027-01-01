@@ -104,13 +104,16 @@ function Invoke-SimIdentityGate([string]$Gate, [string]$Extra) {
     & "$root\scripts\ue_tests.ps1" -NoRebuild -Filter (Get-SimIdentityFilter $Gate) -Extra $Extra -RequireWitness -TimeoutMin 120 -Engine $engine
 }
 
-function Invoke-RuntimeMeshTests {
+function Invoke-RuntimeMeshTests([switch]$StageOnly, [switch]$SkipStage) {
     $stage = "$out\runtime-mesh"
     # The Development game needs cooked shaders and a map. Stage loose files for this run.
-    Invoke-Checked {
-        & "$engine\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun "-project=$root\viewer\SCViewer.uproject" -platform=Win64 -clientconfig=Development -cook -stage -skipzenstore -nocompileeditor -nodebuginfo -unattended `
-            "-stagingdirectory=$stage" '-map=/Game/Maps/Viewer' '-AdditionalCookerOptions=-NoDefaultMaps -Cook.AllowLooseCookedPackageWriter=true'
+    if (!$SkipStage) {
+        Invoke-Checked {
+            & "$engine\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun "-project=$root\viewer\SCViewer.uproject" -platform=Win64 -clientconfig=Development -cook -stage -skipzenstore -nocompileeditor -nodebuginfo -unattended `
+                "-stagingdirectory=$stage" '-map=/Game/Maps/Viewer' '-AdditionalCookerOptions=-NoDefaultMaps -Cook.AllowLooseCookedPackageWriter=true'
+        }
     }
+    if ($StageOnly) { return }
     & "$root\scripts\ue_tests.ps1" -Project viewer -NoRebuild -Filter SCBridge.RuntimeMesh -RequireWitness -Engine $engine `
         -GameClient "$stage\Windows\SCViewer\Binaries\Win64\SCViewer.exe"
 }

@@ -489,6 +489,7 @@ public:
     void SyncOutdoorsForCapture(const FVector& Eye);
 
 private:
+    friend class FSCBiomePatchTeardownTest;
     bool Tick(float DeltaSeconds);
     /** LoadEntity's body: Cooked, when set, is the level streamed instead of an export from the archive. */
     bool StartLoad(const FString& Entity, USCViewOptions* InOptions, const FString& Cooked, uint64 ShipIdentity = 0, bool bBesidePreparedEnvironment = false);

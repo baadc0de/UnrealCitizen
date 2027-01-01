@@ -178,6 +178,8 @@ The first native forest export took 16.37 s on the shared machine. The kit uses 
 and drops one texture mip. Full-resolution grass coverage masks add 1 MiB to the 96.6 MiB first export.
 The viewer instances the kit's contact shapes for rocks and trunks. Cover and plants shorter than the archive's standing capsule
 are passable. Leaving a biome destroys its terrain and scatter and schedules a full purge of their transient assets.
+The Win64 game target builds the forest's plant and rock render meshes on workers and installs their Nanite data before showing
+the patch. Reopening the forest restores the meshes from the processed cache.
 Full-detail plant variants took over 12 s each to build in the editor host. The changed sources compiled individually for the
 Win64 viewer game target. The rendering witness ran in the editor host with `-game`.
 

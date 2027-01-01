@@ -550,6 +550,18 @@ struct FSCImportJob::FState
     TMap<FString, TMap<int32, FSCScreenFaceGeometry>> MeshScreenGeometry; // WP-P5 floor panel: per mesh asset, screen slot -> triangles
     TMap<FString, TMap<int32, TArray<int32>>> MeshScreenOwners, MeshSoftScreenOwners; // WP-I1: per mesh asset, screen slot -> owning rig nodes (rigid / skinned)
 
+#if SC_WITH_MESH_BUILDER
+    struct FBiomeBuild
+    {
+        FSCRuntimeMeshCancel Cancel;
+        TUniquePtr<FSCRuntimeMeshData> Data;
+        TArray<uint8> Blob;
+        FString Error;
+    };
+    TUniquePtr<FBiomeBuild> BiomeBuild;
+    UE::Tasks::FTask BiomeTask;
+#endif
+
     void Warn(const FString& Path, const FString& Message)
     {
         Result.Warnings.Add(Path + TEXT(": ") + Message);
@@ -563,6 +575,14 @@ struct FSCImportJob::FState
     }
     void Drain()
     {
+#if SC_WITH_MESH_BUILDER
+        if (BiomeBuild)
+        {
+            BiomeBuild->Cancel.Cancel();
+            BiomeTask.Wait();
+            BiomeBuild.Reset();
+        }
+#endif
         if (ReadTask.IsValid()) ReadTask.Wait();
         if (MaterialPrep.IsValid()) MaterialPrep.Wait();
         if (CacheFlush.IsValid()) CacheFlush.Wait(); // it writes with the cache that Options keep
@@ -593,7 +613,7 @@ struct FSCImportJob::FState
         const TSet<int32>& TranslucentSlots, const FString& BaseKey);
     void ProbeMeshCache(FPart::FCacheVariant& Variant, const FString& Key);
     void BeginBuild(FMeshSlot& Slot);
-    void BuildNextVariant(FMeshSlot& Slot);
+    bool BuildNextVariant(FMeshSlot& Slot, bool bBlocking);
     void FinishBuild(FMeshSlot& Slot);
     bool HasPendingWorkers() const;
     bool StepMaterials(double Deadline);
@@ -841,6 +861,9 @@ ASCVehicle* FSCImportJob::GetSpawnedVehicle() const { return S->Spawned.Get(/*bE
 bool FSCImportJob::HasPendingWorkers() const { return S->HasPendingWorkers(); }
 bool FSCImportJob::FState::HasPendingWorkers() const
 {
+#if SC_WITH_MESH_BUILDER
+    if (BiomeTask.IsValid() && !BiomeTask.IsCompleted()) return true;
+#endif
     auto Pending = [](const auto& Future) { return Future.IsValid() && !Future.IsReady(); };
     if (Pending(ReadTask) || Pending(MaterialPrep) || Pending(CacheFlush)) return true;
     for (const FMeshSlot& Slot : Slots)
@@ -1530,8 +1553,8 @@ bool FSCImportJob::FState::StepMesh(bool bBlocking)
     ON_SCOPE_EXIT { Timings.Build += FPlatformTime::Seconds() - BuildStart; };
     if (!Slot.bBuildBegun)
         BeginBuild(Slot); // package + rig: one step
-    else if (!Slot.bBuildFailed && Slot.NextPart < Slot.Parts.Num())
-        BuildNextVariant(Slot); // one UStaticMesh build per step: the budget and cancellation are checked between them
+    else if (!Slot.bBuildFailed && Slot.NextPart < Slot.Parts.Num() && !BuildNextVariant(Slot, bBlocking))
+        return false;
     if (Slot.bBuildFailed || Slot.NextPart >= Slot.Parts.Num())
     {
         FinishBuild(Slot);
@@ -1608,7 +1631,7 @@ bool FSCImportJob::FState::RebuildIndexedVariant(FMeshSlot& Slot, FPart& Part, b
     return true;
 }
 
-void FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot)
+bool FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot, bool bBlocking)
 {
     const FString& Path = Slot.Path;
     FPart& Part = Slot.Parts[Slot.NextPart];
@@ -1628,6 +1651,26 @@ void FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot)
     if (Cached.Pin) Timings.MeshRestore += FPlatformTime::Seconds() - RestoreStart;
     Cached.Pin.Reset();
     const bool bIndexReference = Slot.bFromIndex && Cached.bIndexReference;
+#if SC_WITH_MESH_BUILDER
+    if (BiomeBuild)
+    {
+        if (!bBlocking && !BiomeTask.IsCompleted()) return false;
+        BiomeTask.Wait();
+        if (BiomeBuild->Data)
+            Mesh = FSCMeshes::InstallRuntimeNanite(*BiomeBuild->Data, Slot.Package, Variant.MaterialNames.Num(),
+                Variant, nullptr, Stats, BiomeBuild->Error);
+        if (!Mesh)
+        {
+            Fail(Path + Suffix + TEXT(": ") + BiomeBuild->Error);
+            return false;
+        }
+        ++Result.MeshBuilds;
+        if (!BiomeBuild->Blob.IsEmpty()) ProcessedCacheOf(Options)->WriteBlob(Cached.Key, BiomeBuild->Blob);
+        BiomeBuild.Reset();
+        BiomeTask = {};
+    }
+    else
+#endif
     if (Mesh)
     {
         ++Result.CachedMeshes;
@@ -1670,6 +1713,22 @@ void FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot)
             }
             Timings.Collision += Variant.CollisionDeriveSeconds;
         }
+#if SC_WITH_MESH_BUILDER
+        // The forest stays hidden until its exact render meshes are installed.
+        if (Options.bBiomeKit && Variant.bHasGeometry && Variant.bEnableNanite && !Part.bGamePhysics)
+        {
+            SCRuntimeMesh::Prepare();
+            BiomeBuild = MakeUnique<FBiomeBuild>();
+            BiomeTask = UE::Tasks::Launch(UE_SOURCE_LOCATION,
+                [Build = BiomeBuild.Get(), Source = &Variant, Label = Path + Suffix, bStore = !Cached.Key.IsEmpty()] {
+                    Build->Data = FSCMeshes::BuildRuntimeNanite(*Source, Label, Build->Error, &Build->Cancel);
+                    if (Build->Data && bStore && !Build->Cancel.IsCancelled() &&
+                        !SCProcessedMeshCache::EncodeRuntime(*Build->Data, *Source, Build->Blob))
+                        Build->Blob.Reset();
+                }, UE::Tasks::ETaskPriority::BackgroundNormal);
+            return false;
+        }
+#endif
         Result.MeshBuilds += Variant.bHasGeometry;
         Result.CollisionBuilds += bNeedsCollision && Variant.bHasGeometry;
         const FName Name(*(SafeName(FPaths::GetBaseFilename(Path)) + Suffix));
@@ -1746,11 +1805,12 @@ void FSCImportJob::FState::BuildNextVariant(FMeshSlot& Slot)
     {
         Part.Mesh = FSCDerivedMesh();
         Slot.bTranslucentNext = true;
-        return;
+        return true;
     }
     Part = FPart();
     Slot.bTranslucentNext = false;
     ++Slot.NextPart;
+    return true;
 }
 
 void FSCImportJob::FState::FinishBuild(FMeshSlot& Slot)

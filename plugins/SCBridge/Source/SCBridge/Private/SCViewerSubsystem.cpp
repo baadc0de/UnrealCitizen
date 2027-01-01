@@ -278,6 +278,7 @@ void USCViewerSubsystem::Deinitialize()
     FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
     SCLook::EndRunQuality();
     Automation.Reset();
+    Outdoors.Reset();
     if (ExportProgress) ExportProgress->RequestCancel();
     if (ExportTask.IsValid()) ExportTask.Wait();
     if (ParseTask.IsValid()) ParseTask.Wait();

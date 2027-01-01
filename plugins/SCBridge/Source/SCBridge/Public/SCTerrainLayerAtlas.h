@@ -31,6 +31,7 @@ class SCBRIDGE_API FSCTerrainLayerAtlas
 {
 public:
     static constexpr int32 MaxLayers = 32;
+    static constexpr int32 MaxTiles = 16384;
     static constexpr int32 CpdSlotIndex = 3;        ///< GroundAtlasSlot (1-based; 0 = vertex-color fallback)
     static constexpr int32 CpdStepIndex = 4;        ///< GroundTileStepM
     static constexpr int32 CpdQuadsIndex = 5;       ///< GroundTileQuads

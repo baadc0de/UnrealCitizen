@@ -65,6 +65,7 @@ public:
     float GetDrying() const { return SkyState.Weather.Drying; }
 
 private:
+    friend class FSCBiomePatchTeardownTest;
     FSCSky Sky;
     FSCSkyState SkyState;
     TWeakObjectPtr<AActor> Ground;
