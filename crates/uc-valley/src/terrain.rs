@@ -8,6 +8,7 @@ use crate::{
     PatchTerrain,
     integer::{ONE, bands, mul, noise, ramp, round},
     kit::{GroundUse, Key, Kit},
+    land_shape::Shape,
     rotation::slope_mdeg,
     scatter::Fields,
 };
@@ -184,6 +185,14 @@ impl<'a> Terrain<'a> {
         ramp(27_000, -9_000, i64::from(z) - mean)
     }
 
+    pub(crate) fn landform(&self, point: [i32; 2]) -> Shape {
+        let Some(patch) = self.patch else { return Shape::default() };
+        let [x, y] = point.map(i64::from);
+        let change = ramp(110_000, 240_000, (x * x + y * y).isqrt());
+        let Shape { wet, crest, talus } = patch.shape(point);
+        Shape { wet: mul(wet, change), crest: mul(crest, change), talus: mul(talus, change) }
+    }
+
     pub fn spec(&self, grid: Grid) -> Spec {
         self.specs[grid.index()]
     }
@@ -307,14 +316,17 @@ impl<'a> Terrain<'a> {
         let rain = bands(key.seed, p, 33, [110, 30, 7]);
         let soil = bands(key.seed, p, 34, [420, 230, 35]);
         let rock = bands(key.seed, p, 35, [90_000, 75_000, 18_000]);
-        let soil_mm = (i64::from(key.soil_mm) - z / 200 - slope / 36 + soil).max(0);
+        let shape = self.landform(p);
+        let soil_mm = (i64::from(key.soil_mm) - z / 200 - slope / 36 + soil
+            + mul(480, shape.wet) - mul(320, shape.crest)).max(0);
         let exposed = (i64::from(key.soil_mm) - soil_mm).max(0) * 120;
         Fields {
             height_mm: i64::from(key.height_mm) + z,
             temperature_mc: i64::from(key.temperature_mc) - round(z * 3, 1000) + temperature,
             rain_mm: (i64::from(key.rain_mm) - z / 750 + rain).max(0),
             soil_mm,
-            rock_ppm: (slope * 9 + exposed + rock).clamp(0, ONE),
+            rock_ppm: (slope * 9 + exposed + rock + mul(390_000, shape.crest)
+                + mul(280_000, shape.talus) - mul(200_000, shape.wet)).clamp(0, ONE),
             slope_mdeg: slope,
             light_ppm: ONE,
             canopy_ppm: 0,
@@ -364,7 +376,10 @@ impl<'a> Terrain<'a> {
             gradient = [b - a, d - c].map(|v| round(i64::from(v) * ONE, 5_000));
         }
         let f = self.fields([x, y], z, gradient);
-        let [soil, scree, bedrock] = surface_mix(self.bedrock_slope_mdeg, f.slope_mdeg, f.rock_ppm);
+        let shape = self.landform([x, y]);
+        let [soil, scree, bedrock] = surface_mix(
+            self.bedrock_slope_mdeg - mul(9_000, shape.crest), f.slope_mdeg, f.rock_ppm,
+        );
         let weight = |usage| match usage {
             GroundUse::Soil => soil,
             GroundUse::Scree => scree,
@@ -381,7 +396,8 @@ impl<'a> Terrain<'a> {
         {
             values[last] = mul(
                 values[first],
-                ramp(-80, 80, f.rain_mm - i64::from(self.key.rain_mm)),
+                ramp(-80, 80, f.rain_mm - i64::from(self.key.rain_mm))
+                    .max(mul(shape.wet, 900_000)),
             );
             values[first] -= values[last];
         }

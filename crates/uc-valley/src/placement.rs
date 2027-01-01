@@ -554,6 +554,13 @@ impl<'a> Placement<'a> {
                     if self.terrain.is_viewer_patch() {
                         let patches = noise(self.terrain.key.seed, 0, [x, y], 155_000, 47);
                         value[0] = mul(i64::from(value[0]), 480_000 + mul(520_000, patches)) as u8;
+                        let shape = self.terrain.landform([x, y]);
+                        let grass = if shape.wet == 0 { 0 } else {
+                            let (_, gradient) = self.terrain.sample(grid, [x, y]);
+                            let slope = crate::rotation::slope_mdeg(gradient);
+                            mul(shape.wet, ramp(30_000, 12_000, slope))
+                        };
+                        value[0] = value[0].max(mul(224, grass) as u8);
                     }
                     bytes.extend(value);
                 }

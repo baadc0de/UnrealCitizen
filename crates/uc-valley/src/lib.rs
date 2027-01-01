@@ -3,6 +3,7 @@
 
 mod integer;
 mod kit;
+mod land_shape;
 mod patch;
 mod placement;
 mod rotation;

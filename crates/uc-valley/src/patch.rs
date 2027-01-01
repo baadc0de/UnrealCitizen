@@ -4,6 +4,7 @@ use uc_planet::erode::{Landscape, local_square};
 
 use crate::{
     integer::{lerp, ramp},
+    land_shape::{LandShape, Shape},
     terrain::{valley_relief, valley_relief_with_detail},
 };
 
@@ -14,6 +15,11 @@ const SHELTER_MM: i64 = 110_000;
 const JOIN_MM: i64 = 600_000;
 
 pub struct PatchTerrain {
+    relief: Relief,
+    shape: LandShape,
+}
+
+struct Relief {
     seed: u64,
     datum_mm: i32,
     centre: [i32; 2],
@@ -57,7 +63,7 @@ impl PatchTerrain {
                 .map(|m| libm::round(m * 1_000.0) as i32)
                 .collect(),
         };
-        let mut patch = Self {
+        let mut relief = Relief {
             seed,
             datum_mm: 0,
             centre: [0; 2],
@@ -66,15 +72,28 @@ impl PatchTerrain {
             detail: surface(worn.detail, worn.detail_side, STEP_MM / 2),
         };
         if landscape == Landscape::Fluvial {
-            (patch.centre, patch.datum_mm) = patch.fit_shelter();
+            (relief.centre, relief.datum_mm) = relief.fit_shelter();
         } else {
-            patch.datum_mm = patch.worn([0; 2]);
+            relief.datum_mm = relief.worn([0; 2]);
         }
-        Ok(patch)
+        let half = (first as i32 - 8).max(4) * 128_000;
+        let shape = LandShape::new(half, |point| relief.height_mm(point));
+        Ok(Self { relief, shape })
     }
 
     pub fn height_mm(&self, point: [i32; 2]) -> i32 {
-        let worn = |[x, y]: [i32; 2]| self.worn([x + self.centre[0], y + self.centre[1]]) - self.datum_mm;
+        self.relief.height_mm(point)
+    }
+
+    pub(crate) fn shape(&self, point: [i32; 2]) -> Shape {
+        self.shape.sample(point)
+    }
+}
+
+impl Relief {
+    fn height_mm(&self, point: [i32; 2]) -> i32 {
+        let worn =
+            |[x, y]: [i32; 2]| self.worn([x + self.centre[0], y + self.centre[1]]) - self.datum_mm;
         if self.landscape != Landscape::Fluvial {
             return worn(point);
         }
