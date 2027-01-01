@@ -44,6 +44,9 @@ constexpr FRayPreset Presets[] = {
     {true, 0.032f, 0.013f, 0.85f, 1.0f, 0.009f, 0.32f, 10000.f, 0.70f, 8.5f, 0.040f, 10.0f, 4.0f},
     // Storm (solid overcast: keeps cloud shadow on air at 1 so the deck darkens the air beneath it)
     {false, 0.005f, 0.004f, 0.80f, 1.0f, 0.004f, 0.30f, 10000.f, 0.65f, 2.5f, 0.f, 10.0f, 4.0f},
+    // Snow, Blizzard: use the existing atmosphere and ground fog.
+    {true, 0.032f, 0.013f, 0.85f, 1.0f, 0.009f, 0.32f, 10000.f, 0.70f, 8.5f, 0.040f, 10.0f, 4.0f},
+    {false, 0.045f, 0.035f, 0.72f, 1.0f, 0.070f, 0.05f, 40000.f, 0.30f, 2.5f, 0.f, 10.0f, 4.0f},
 };
 
 const FColor WarmSunBloomTint(255, 244, 224, 255);
@@ -132,7 +135,8 @@ void FSCSky::ApplyRays(const FSCSkyState& State)
     const FRayPreset& Preset = Presets[uint8(Weather)];
 
     const bool bClearNoon = Weather == ESCSkyWeather::Clear && LowSun <= 0.f;
-    if (AboveHorizon <= 0.f || bClearNoon)
+    const bool bBlizzardHaze = Weather == ESCSkyWeather::Blizzard && !bLow;
+    if ((AboveHorizon <= 0.f && !bBlizzardHaze) || bClearNoon)
     {
         RemoveRays();
         return;
@@ -207,8 +211,8 @@ void FSCSky::ApplyRays(const FSCSkyState& State)
         if (!FMath::IsNearlyEqual(C->MieAnisotropy, TargetAniso, 1e-4f)) C->SetMieAnisotropy(TargetAniso);
     }
 
-    // 2. Thin ground volumetric fog (Default quality only, fading out with high sun).
-    const float FogDensity = bLow ? 0.f : Preset.FogDensity * LowSun;
+    // Blizzard visibility holds through noon and night. Fair-weather mist follows the low sun.
+    const float FogDensity = bLow ? 0.f : Preset.FogDensity * (bBlizzardHaze ? 1.f : LowSun);
     if (USCVolumetricFog* Host = World->GetSubsystem<USCVolumetricFog>())
     {
         TOptional<FSCVolumetricFogSky> SkyFog;

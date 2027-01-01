@@ -15,7 +15,7 @@ class USCCloudCoverageData;
 class UVolumetricCloudComponent;
 class UWorld;
 
-enum class ESCSkyWeather : uint8 { Clear, Broken, Deck, Storm };
+enum class ESCSkyWeather : uint8 { Clear, Broken, Deck, Storm, Snow, Blizzard };
 
 struct FSCSkyCloudState
 {

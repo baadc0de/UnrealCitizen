@@ -483,7 +483,8 @@ TSharedRef<SWidget> SSCViewerPicker::MakeWeatherRow(TFunction<void(ESCSkyWeather
 {
     auto Row = SNew(SHorizontalBox);
     const FText Labels[] = {LOCTEXT("Clear", "Clear"), LOCTEXT("Broken", "Broken cloud"),
-        LOCTEXT("Deck", "Closed deck"), LOCTEXT("Storm", "Storm")};
+        LOCTEXT("Deck", "Closed deck"), LOCTEXT("Storm", "Storm"),
+        LOCTEXT("Snow", "Snow"), LOCTEXT("Blizzard", "Blizzard")};
     for (uint8 I = 0; I < UE_ARRAY_COUNT(Labels); ++I)
     {
         const auto Weather = ESCSkyWeather(I);

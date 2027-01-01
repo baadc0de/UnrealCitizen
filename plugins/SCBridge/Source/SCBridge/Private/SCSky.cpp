@@ -237,8 +237,8 @@ FLinearColor FSCSky::ComputeSkyAmbient(const FSCSkyState& State, float SunIntens
     const float DayMask = FMath::SmoothStep(-4.0f, 2.5f, SunDeg);
     if (DayMask <= 0.f) return FLinearColor(0.f, 0.f, 0.f, 0.f);
 
-    static constexpr float WeatherFactor[4] = {1.0f, 0.72f, 0.42f, 0.22f};
-    const float CloudScale = WeatherFactor[FMath::Clamp(int32(State.Clouds.Weather), 0, 3)];
+    static constexpr float WeatherFactor[] = {1.0f, 0.72f, 0.42f, 0.22f, 0.42f, 0.29f};
+    const float CloudScale = WeatherFactor[uint8(State.Clouds.Weather)];
     const float ElevScale = FMath::Lerp(0.035f, 1.0f, FMath::Pow(FMath::Clamp(SunUp, 0.f, 1.f), 0.72f));
     const float WarmBlend = 1.f - FMath::SmoothStep(1.5f, 14.0f, SunDeg);
     const FLinearColor CoolTint(0.88f, 0.93f, 1.00f, 1.f);

@@ -42,7 +42,7 @@ public:
     ~FSCOutdoors() { Leave(); }
     void Enter(UWorld& World, double FloorZ);
     void SetSun(float Height, float Heading);
-    void SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double> CloudTime = {});
+    void SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double> CloudTime = {}, bool bInstant = false);
     void UpdateView(const FVector& Position, bool bImmediateShelter = false);
     void Leave();
     AActor* GetGround() const { return Ground.Get(); }
@@ -51,6 +51,7 @@ public:
     float GetDrying() const { return SkyState.Weather.Drying; }
 
 private:
+    void AdvanceWeather(double DeltaSec, bool bInstant = false);
     FSCSky Sky;
     FSCSkyState SkyState;
     TWeakObjectPtr<AActor> Ground;
