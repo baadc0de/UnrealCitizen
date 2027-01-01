@@ -184,11 +184,11 @@ void ConfigurePrecipComponent(UStaticMeshComponent* Comp, UStaticMesh* Mesh, UMa
     Comp->SetMobility(EComponentMobility::Movable);
 }
 
-bool FindCabin(UWorld& World, const FVector& Eye, FMatrix& ToCabin, FBox& Bounds)
+ASCVehicle* FindCabin(UWorld& World, const FVector& Eye, FMatrix& ToCabin, FBox& Bounds)
 {
     for (TActorIterator<ASCVehicle> It(&World); It; ++It)
     {
-        const ASCVehicle& Ship = **It;
+        ASCVehicle& Ship = **It;
         if (Ship.IsHidden()) continue;
         for (const FSCLightArea& Area : Ship.LightAreas)
         {
@@ -204,17 +204,17 @@ bool FindCabin(UWorld& World, const FVector& Eye, FMatrix& ToCabin, FBox& Bounds
                 for (const FSCRoomVolume& Segment : Area.Volumes)
                     if (&Segment != &Room && Segment.Room == Room.Room)
                         Bounds += Segment.SegmentBounds().TransformBy(Segment.FromContainer.Inverse() * Room.FromContainer);
-                return true;
+                return &Ship;
             }
         }
         if (Ship.PhysicsGridBounds.IsValid && Ship.IsInPhysicsGrid(Eye))
         {
             ToCabin = Ship.GetActorTransform().ToInverseMatrixWithScale();
             Bounds = Ship.PhysicsGridBounds;
-            return true;
+            return &Ship;
         }
     }
-    return false;
+    return nullptr;
 }
 } // namespace
 
@@ -429,13 +429,25 @@ void FSCSkyPrecip::PlaceField(const FVector& Position)
     FBox Bounds(ForceInit);
     UWorld* World = Installed.Get();
     if (!World) return;
-    const bool bClip = FindCabin(*World, Position, ToCabin, Bounds);
+    ASCVehicle* Cabin = FindCabin(*World, Position, ToCabin, Bounds);
+    if (Cabin != CachedCabin.Get())
+    {
+        CachedCabin = Cabin;
+        CabinHullBounds = Cabin ? Cabin->CalculateComponentsBoundingBoxInLocalSpace(true) : FBox(ForceInit);
+    }
+    if (Cabin && CabinHullBounds.IsValid)
+    {
+        // The visible frame and consoles can extend past the room volume used for lighting.
+        const FMatrix ToHull = Cabin->GetActorTransform().ToInverseMatrixWithScale();
+        Bounds = Bounds.TransformBy(ToCabin.Inverse() * ToHull) + CabinHullBounds;
+        ToCabin = ToHull;
+    }
     const FName Names[] = {TEXT("CabinX"), TEXT("CabinY"), TEXT("CabinZ")};
-    const FVector Eye = bClip ? FVector(ToCabin.TransformPosition(Position)) : FVector::ZeroVector;
+    const FVector Eye = Cabin ? FVector(ToCabin.TransformPosition(Position)) : FVector::ZeroVector;
     for (int32 Axis = 0; Axis < 3; ++Axis)
     {
         FLinearColor Plane(0, 0, 0, 2);
-        if (bClip)
+        if (Cabin)
         {
             const FVector Normal = ToCabin.GetColumn(Axis);
             // Room geometry can end just inside the glazing. Pad its clip bounds by 15 cm.
@@ -468,6 +480,8 @@ void FSCSkyPrecip::DestroyActors()
     SplashMesh.Reset();
     RainMid.Reset();
     SplashMid.Reset();
+    CachedCabin.Reset();
+    CabinHullBounds.Init();
     ActiveDropCount = 0;
     ActiveSplashCount = 0;
     SmoothedCamVelCmS = FVector::ZeroVector;

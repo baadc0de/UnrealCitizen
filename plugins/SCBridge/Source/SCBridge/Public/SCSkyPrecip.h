@@ -117,6 +117,8 @@ private:
     TWeakObjectPtr<UStaticMesh> SplashMesh;
     TWeakObjectPtr<UMaterialInstanceDynamic> RainMid;
     TWeakObjectPtr<UMaterialInstanceDynamic> SplashMid;
+    TWeakObjectPtr<AActor> CachedCabin;
+    FBox CabinHullBounds{ForceInit};
 
     FSCSkyWeatherState WeatherState;
     FSCSkyPrecipStyle Style = FSCSkyPrecipStyle::Rain();

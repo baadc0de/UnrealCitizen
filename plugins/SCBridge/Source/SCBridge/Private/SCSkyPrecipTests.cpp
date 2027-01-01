@@ -8,6 +8,7 @@
 #include "SCVehicle.h"
 #include "SCViewerSettings.h"
 #include "Components/PostProcessComponent.h"
+#include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
@@ -68,6 +69,11 @@ bool FSCWeatherMovingCabinTest::RunTest(const FString&)
     Room.Room = TEXT("test cabin");
     Room.Min = FVector(-250, -90, -110);
     Room.Max = FVector(170, 90, 110);
+    auto* Trim = NewObject<UBoxComponent>(Ship);
+    Trim->SetupAttachment(Ship->GetRootComponent());
+    Trim->SetRelativeLocation(FVector(205, 0, 0));
+    Trim->InitBoxExtent(FVector(25, 100, 120));
+    Trim->RegisterComponent();
 
     FSCSkyPrecip Precip;
     FSCSkyState State;
@@ -107,7 +113,8 @@ bool FSCWeatherMovingCabinTest::RunTest(const FString&)
                 return true;
             };
             TestTrue(TEXT("the end of a streak ahead of the eye is clipped"), Inside(FVector(150, 25, 30)));
-            TestFalse(TEXT("the same streak outside the hull stays visible"), Inside(FVector(220, 25, 30)));
+            TestTrue(TEXT("the canopy frame outside the authored room is still protected"), Inside(FVector(224, 25, 30)));
+            TestFalse(TEXT("the same streak outside the hull stays visible"), Inside(FVector(280, 25, 30)));
         }
     };
     CheckPose(1.0, FVector(500, 300, 1200), FRotator::ZeroRotator);
