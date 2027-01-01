@@ -53,6 +53,25 @@ bool FUCPlanetSeaShoreTest::RunTest(const FString&)
     TestTrue(TEXT("a breaking crest stands above the former depth cap"), HighestBreaker > 0.55f * 0.9f);
     TestEqual(TEXT("no sea lift on dry rock"), Elevation(PositionM, -0.07f, 0.35f, 10.f, 1.8f, 2.f), 0.f);
 
+    constexpr float SampleM = 0.5f;
+    constexpr float BeachSlope = 0.03f;
+    for (float WindMps : {5.f, 10.f, 15.f})
+        for (float DepthM : {0.35f, 1.2f, 3.5f})
+        {
+            const auto Surface = [&](float X, float Y)
+            {
+                const FVector Point = PositionM + FVector(0, X, Y);
+                return Point + UCPlanetSea::EvaluateWave(Point, DepthM + X * BeachSlope, 25.f, 2, 4139, 731,
+                    FVector::YAxisVector, WindMps, UCPlanetSea::DefaultFadeStartM, UCPlanetSea::DefaultFadeEndM,
+                    FVector::YAxisVector * BeachSlope);
+            };
+            const FVector Reference = Surface(0, 0);
+            const FVector DX = (Surface(SampleM, 0) - Reference) / SampleM;
+            const FVector DY = (Surface(0, SampleM) - Reference) / SampleM;
+            const double Determinant = DX.Y * DY.Z - DX.Z * DY.Y;
+            TestNearlyEqual(TEXT("the breaking surface keeps its horizontal chart"), Determinant, 1.0, 0.0001);
+        }
+
     FSCSeaShorePatch Chart;
     constexpr int32 Half = FSCSeaShorePatch::Side / 2;
     const auto BuildChart = [&](bool bChannel)
@@ -71,6 +90,12 @@ bool FUCPlanetSeaShoreTest::RunTest(const FString&)
     TestTrue(TEXT("an open beach admits incoming waves"), Chart.ExposureAt(FVector::ZeroVector) > 0.9f);
     BuildChart(true);
     TestTrue(TEXT("an opposing bank shelters the channel"), Chart.ExposureAt(FVector::ZeroVector) < 0.1f);
+    for (int32 Y = -Half; Y <= Half; ++Y)
+        for (int32 X = -Half; X <= Half; ++X)
+            Chart.DepthExposure[(Y + Half) * FSCSeaShorePatch::Side + X + Half] =
+                FVector2f(2.f - 0.06f * FMath::Abs(X * FSCSeaShorePatch::StepM), 1.f);
+    Chart.BuildExposure();
+    TestTrue(TEXT("submerged shoulders also shelter the channel"), Chart.ExposureAt(FVector::ZeroVector) < 0.2f);
     return true;
 }
 

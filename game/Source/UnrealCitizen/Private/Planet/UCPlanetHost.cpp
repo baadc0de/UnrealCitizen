@@ -661,6 +661,7 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Famil
     const FVector PrevWind = Frame.PreviousDisplacement != Frame.Displacement ? RenderedSeaWind : WindDirection;
     UCPlanetSea::ApplySpectrum(*SeaMaterial, Frame, State, LoadParams.Seed, WindDirection, PrevWind,
                               SeaFadeStartM, SeaFadeEndM);
+    SeaMaterial->SetScalarParameterValue(TEXT("SeaLeafPostM"), UCPlanetSea::LeafSpacingM(SelectionBody.RadiusM, SelectionBody.LeafLevel));
     const float ShoreTime = float(Tick % SCSeaSpectrum::PeriodTicks) / 60.f;
     const FLinearColor ShoreState(ShoreTime, WindSpeedMps, State.SignificantHeightM);
     if (Family && LastShoreRenderFrame != GFrameCounter)
@@ -1008,7 +1009,8 @@ double AUCPlanetHost::QuerySurfaceHeightM(const FVector& UnitDir, uint64 Tick) c
     }
     const float ShoreExposure = MaterialShorePatch ? MaterialShorePatch->ExposureAt(SeaPosM) : 1.f;
     const FVector Wave = UCPlanetSea::EvaluateWave(SeaPosM, float(DepthM), 0.f, 3, LoadParams.Seed, Tick,
-        WindDirection, WindSpeedMps, SeaFadeStartM, SeaFadeEndM, ShoreGradient, ShoreExposure);
+        WindDirection, WindSpeedMps, SeaFadeStartM, SeaFadeEndM, ShoreGradient, ShoreExposure,
+        UCPlanetSea::LeafSpacingM(SelectionBody.RadiusM, SelectionBody.LeafLevel));
     return FMath::Max(GroundM, SeaM - UCPlanetSea::SurfaceBiasCm * 0.01 + FVector::DotProduct(Wave, Up));
 }
 

@@ -53,6 +53,11 @@ void UCPlanetSea::WpoFadeRanges(double RadiusM, uint8 LeafLevel, float (&OutStar
     }
 }
 
+float UCPlanetSea::LeafSpacingM(double RadiusM, uint8 LeafLevel)
+{
+    return float(SCPlanetLattice::NominalEdgeM(RadiusM, LeafLevel) / (UC_PLANET_TILE_SIDE - 3));
+}
+
 void UCPlanetSea::ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSeaFrame& Frame, const SCSeaSpectrum::FSeaState& State,
                                uint64 Seed, const FVector& Wind, const FVector& PrevWind,
                                const float (&FadeStartM)[WpoBandCount], const float (&FadeEndM)[WpoBandCount])
@@ -89,7 +94,7 @@ void UCPlanetSea::ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSea
 FVector UCPlanetSea::EvaluateWave(const FVector& BodyPositionM, float DepthM, float CameraDistanceM, int32 WpoTier,
                                  uint64 Seed, uint64 Tick, const FVector& Wind, float WindSpeedMps,
                                  const float (&FadeStartM)[WpoBandCount], const float (&FadeEndM)[WpoBandCount],
-                                 const FVector& ShoreGradient, float ShoreExposure)
+                                 const FVector& ShoreGradient, float ShoreExposure, float LeafPostM)
 {
     using namespace SCSeaSpectrum;
     if (DepthM < -SCSeaShore::RunupLimitM || WpoTier <= 0) return FVector::ZeroVector;
@@ -98,10 +103,11 @@ FVector UCPlanetSea::EvaluateWave(const FVector& BodyPositionM, float DepthM, fl
     const FIntVector Origin(FMath::FloorToInt(Grid.X), FMath::FloorToInt(Grid.Y), FMath::FloorToInt(Grid.Z));
     const FCellBlend Blend = CellBlend(Origin, FVector3f(Grid - FVector(Origin.X, Origin.Y, Origin.Z)));
     const FSeaState State(WindSpeedMps);
-    const double ExposedSwell = FMath::Lerp(ShoreExposure, 1.f, FMath::SmoothStep(8.f, 16.f, DepthM));
+    const double ExposedSwell = SCSeaShore::ExposedSwell(DepthM, ShoreExposure);
+    const float ShoreDrive = SCSeaShore::Drive(ShoreExposure);
     const FVector Up = BodyPositionM.GetSafeNormal();
     const float Slope = float(ShoreGradient.Size());
-    const FVector Refraction = -ShoreGradient.GetSafeNormal() * SCSeaShore::PhaseShift(DepthM, Slope);
+    const FVector Refraction = -ShoreGradient.GetSafeNormal() * (SCSeaShore::PhaseShift(DepthM, Slope) * ShoreDrive);
     FVector ChopM = FVector::ZeroVector;
     double HeightM = 0.0;
     for (const FCell& Cell : Blend.Cells)
@@ -126,15 +132,18 @@ FVector UCPlanetSea::EvaluateWave(const FVector& BodyPositionM, float DepthM, fl
 
     const double DepthCap = ShallowDepthCapRatio * FMath::Max(0.f, DepthM);
     const double Damp = DepthCap / FMath::Sqrt(DepthCap * DepthCap + HeightM * HeightM + 1e-6);
-    HeightM *= Damp;
+    HeightM *= Damp * FMath::Lerp(0.32f, 1.f, FMath::SmoothStep(2.0f, 5.0f, DepthM));
     if (DepthM < 4.f && Slope > 0.002f)
     {
+        const float PostM = SCSeaShore::PostSpacing(LeafPostM,
+            FMath::SmoothStep(FadeStartM[2], FadeEndM[2], CameraDistanceM),
+            FMath::SmoothStep(FadeStartM[1], FadeEndM[1], CameraDistanceM));
         HeightM += (1.0 - FMath::SmoothStep(FadeStartM[0], FadeEndM[0], CameraDistanceM))
-            * SCSeaShore::Elevation(BodyPositionM, DepthM, Slope, WindSpeedMps * ShoreExposure,
-                                    State.SignificantHeightM * ShoreExposure,
-                                    float(Tick % PeriodTicks) / 60.f);
+            * SCSeaShore::Elevation(BodyPositionM, DepthM, Slope, WindSpeedMps * ShoreDrive,
+                                    State.SignificantHeightM * ShoreDrive,
+                                    float(Tick % PeriodTicks) / 60.f, PostM);
     }
-    const FVector Choppy = FVector::VectorPlaneProject(ChopM, Up) * (Damp * FMath::SmoothStep(0.20f, 3.0f, DepthM));
+    const FVector Choppy = FVector::VectorPlaneProject(ChopM, Up) * (Damp * SCSeaShore::Horizontal(DepthM));
     return (Up * HeightM + Choppy).GetClampedToMaxSize(MaxWpoDisplacementCm * 0.01);
 }
 

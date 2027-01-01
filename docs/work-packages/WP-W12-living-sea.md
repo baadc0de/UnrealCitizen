@@ -64,8 +64,9 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
    light, and thin crests transmit light. The sky shelter texture masks rain ripples.
 3. **Shore.** Signed depth, slope and bottom layers come from the tiles. The opaque water reflects the sky at grazing angles.
    Ripples refract sunlight onto the bottom in the first few metres. A short bathymetry chart attenuates waves in sheltered channels.
-   The canonical tick drives asymmetric breaker profiles and overlapping swash on the same sea mesh. The profiles use travel
-   time on the local slope. `M_SC_Ground` uses the peak run-up of the last minute for wet sand and the last fronts for residual rims.
+   Breaker phase follows depth. Mesh spacing limits the slope and width of the profile, and the breaking surface moves only radially.
+   Foam follows the distance along the face. The canonical tick drives overlapping swash on the same mesh.
+   `M_SC_Ground` uses the peak run-up of the last minute for wet sand and the last fronts for residual rims.
    Steep shores have reflected waves and backwash. Coastal foam decays in the drifting whitecap map.
 4. **Engine wash & wake.** Run one camera/ship-centred `256²` or `512²` ping-pong height+foam RT (`64–128 m`, texel-snapped), read as
    gradient in PS and height in VS, trailing rearward along velocity behind fast ships (`≥ 60 m/s`). **Multi-ship limit:** one window

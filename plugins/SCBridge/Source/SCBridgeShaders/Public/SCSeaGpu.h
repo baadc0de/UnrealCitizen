@@ -7,7 +7,7 @@ namespace SCSeaSpectrum { struct FSeaState; }
 
 struct FSCSeaShorePatch
 {
-    static constexpr int32 Side = 65;
+    static constexpr int32 Side = 97;
     static constexpr float StepM = 4.f;
     FVector CentreM = FVector::ZeroVector;
     FVector AxisX = FVector::ForwardVector;

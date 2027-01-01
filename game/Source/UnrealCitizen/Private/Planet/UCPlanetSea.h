@@ -20,6 +20,7 @@ inline constexpr float ShallowDepthM[WpoBandCount] = {16.f, 7.f, 2.5f};
 UMaterialInstanceDynamic* CreateMaterial(UObject& Owner);
 int32 WaveTierForLevel(uint8 Level, uint8 LeafLevel);
 void WpoFadeRanges(double RadiusM, uint8 LeafLevel, float (&OutStartM)[WpoBandCount], float (&OutEndM)[WpoBandCount]);
+float LeafSpacingM(double RadiusM, uint8 LeafLevel);
 void ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSeaFrame& Frame, const SCSeaSpectrum::FSeaState& State,
                    uint64 Seed, const FVector& Wind, const FVector& PrevWind,
                    const float (&FadeStartM)[WpoBandCount], const float (&FadeEndM)[WpoBandCount]);
@@ -27,7 +28,7 @@ FVector EvaluateWave(const FVector& BodyPositionM, float DepthM, float CameraDis
                      uint64 Seed, uint64 Tick, const FVector& Wind, float WindSpeedMps,
                      const float (&FadeStartM)[WpoBandCount] = DefaultFadeStartM,
                      const float (&FadeEndM)[WpoBandCount] = DefaultFadeEndM, const FVector& ShoreGradient = FVector::ZeroVector,
-                     float ShoreExposure = 1.f);
+                     float ShoreExposure = 1.f, float LeafPostM = 1.f);
 void DescribeShore(TConstArrayView<UcPlanetPost> Posts, int32 SeaMm, TArray<FVector2f>& Shore);
 void Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost> Posts, double RadiusM, int32 SeaMm,
             const FTransform& Placement, FSCDerivedMesh& Mesh, TConstArrayView<FVector2f> Shore = {});

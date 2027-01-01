@@ -17,6 +17,10 @@ SCBRIDGESHADERS_API FLimits Limits(float WindMps, float HeightM, float Slope, fl
                                   float PastStrength, float PastAgeS);
 SCBRIDGESHADERS_API float WaveAmplitude(float DepthM, float DeepM);
 SCBRIDGESHADERS_API float PhaseShift(float DepthM, float Slope);
+SCBRIDGESHADERS_API float Horizontal(float DepthM);
+SCBRIDGESHADERS_API float ExposedSwell(float DepthM, float Exposure);
+SCBRIDGESHADERS_API float Drive(float Exposure);
+SCBRIDGESHADERS_API float PostSpacing(float LeafM, float FineFade, float MiddleFade);
 SCBRIDGESHADERS_API float Elevation(const FVector& BodyPositionM, float DepthM, float Slope, float WindMps,
-                                    float HeightM, float Seconds);
+                                    float HeightM, float Seconds, float PostM = 0.f);
 }

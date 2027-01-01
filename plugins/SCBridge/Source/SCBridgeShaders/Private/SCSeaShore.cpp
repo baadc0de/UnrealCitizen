@@ -42,19 +42,24 @@ float SCSeaShore::PhaseShift(float DepthM, float Slope)
 }
 
 float SCSeaShore::Elevation(const FVector& BodyPositionM, float DepthM, float Slope, float WindMps,
-                            float HeightM, float Seconds)
+                            float HeightM, float Seconds, float PostM)
 {
     const FVector Wrapped(FMath::Fmod(BodyPositionM.X, 8192.0), FMath::Fmod(BodyPositionM.Y, 8192.0),
                           FMath::Fmod(BodyPositionM.Z, 8192.0));
     const FVector3f P(Wrapped);
     const float Set = SCShoreSet(P, Seconds);
-    return SCShoreElevation(DepthM, Slope, WindMps, HeightM, Set, SCShoreWave(P, Seconds, Set));
+    return SCShoreElevation(DepthM, Slope, WindMps, HeightM, Set, SCShoreWave(P, Seconds, Set), PostM);
 }
 
 float SCSeaShore::WaveAmplitude(float DepthM, float DeepM)
 {
     return SCShoreWaveAmplitude(DepthM, DeepM);
 }
+
+float SCSeaShore::Horizontal(float DepthM) { return SCShoreHorizontal(DepthM); }
+float SCSeaShore::ExposedSwell(float DepthM, float Exposure) { return SCShoreExposedSwell(DepthM, Exposure); }
+float SCSeaShore::Drive(float Exposure) { return SCShoreDrive(Exposure); }
+float SCSeaShore::PostSpacing(float LeafM, float FineFade, float MiddleFade) { return SCShorePosts(LeafM, FineFade, MiddleFade); }
 
 void FSCSeaShorePatch::BuildExposure()
 {
@@ -67,10 +72,31 @@ void FSCSeaShorePatch::BuildExposure()
             if (Depth < -SC_SHORE_RUNUP_LIMIT || Depth > 16.f) continue;
 
             const FVector2f P{float(X), float(Y)};
+            float OpposedBank = 0.f;
+            // A narrow channel can lose its downhill direction entirely at the bottom.
+            for (const FVector2f& Offset : {FVector2f(2.5f, 0.f), FVector2f(0.f, 2.5f),
+                                            FVector2f(1.77f, 1.77f), FVector2f(1.77f, -1.77f)})
+            {
+                const FVector2f Outside(Depth + 2.f, 1.f);
+                const float Banks = FMath::Max(SamplePatch(*this, P - Offset, Outside).X,
+                                               SamplePatch(*this, P + Offset, Outside).X);
+                const float DryBanks = 1.f - FMath::SmoothStep(-0.30f, -0.025f, Banks);
+                const float SubmergedBanks = FMath::SmoothStep(0.32f, 0.68f, Depth - Banks);
+                OpposedBank = FMath::Max(OpposedBank, FMath::Max(DryBanks, SubmergedBanks));
+            }
+            if (OpposedBank > 0.99f)
+            {
+                DepthExposure[I].Y = 0.f;
+                continue;
+            }
             const FVector2f Gradient(DepthExposure[I + 1].X - DepthExposure[I - 1].X,
                                     DepthExposure[I + Side].X - DepthExposure[I - Side].X);
             const FVector2f Down = Gradient.GetSafeNormal();
-            if (Down.IsNearlyZero()) continue;
+            if (Down.IsNearlyZero())
+            {
+                DepthExposure[I].Y = 1.f - OpposedBank;
+                continue;
+            }
             const FVector2f Across(-Down.Y, Down.X);
             float Exposure = 0.f;
             // A breaker needs a path to deeper water. An opposing bank hides a channel even at the same local slope.
@@ -86,7 +112,7 @@ void FSCSeaShorePatch::BuildExposure()
                 }
                 Exposure += Clear * FMath::Lerp(0.45f, 1.f, FMath::SmoothStep(0.10f, 1.10f, FarDepth - Depth));
             }
-            DepthExposure[I].Y = FMath::SmoothStep(0.24f, 0.89f, Exposure / 3.f);
+            DepthExposure[I].Y = (1.f - OpposedBank) * FMath::SmoothStep(0.24f, 0.89f, Exposure / 3.f);
         }
 }
 

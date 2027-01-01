@@ -56,29 +56,72 @@ float SCShoreWave(float3 p, float seconds, float strength)
         + 0.20f * broad + 0.085f * arc + 0.030f * edge;
 }
 
-float SCShoreBreakerPhase(float depth, float slope, float height, float wave)
+float SCShoreHorizontal(float depth)
 {
-    float surfM = SCShoreSurfWidth(height, slope);
-    float count = 2.1f + 1.8f * smoothstep(12.0f, 58.0f, surfM);
-    float outerDepth = max(0.12f, surfM * max(slope, 0.018f));
-    // Integrate 1/sqrt(g*h) on the local slope, with a finite speed at the toe of the swash.
-    float toe = 0.10f;
-    float travel = (sqrt(max(0.0f, depth) + toe) - sqrt(toe)) / (sqrt(outerDepth + toe) - sqrt(toe));
-    return wave + count * travel;
+    // Breakers use a vertical surface over a fixed horizontal chart.
+    return smoothstep(4.0f, 16.0f, depth);
 }
 
-float SCShoreBreakerHeight(float depth, float slope, float wind, float height, float strength, float wave)
+float SCShoreExposedSwell(float depth, float exposure)
 {
-    float phase = SCShoreBreakerPhase(depth, slope, height, wave);
-    float age = phase - floor(phase);
-    float crest = smoothstep(0.81f, 1.0f, age) + (1.0f - smoothstep(0.0f, 0.42f, age));
-    crest = min(1.0f, crest);
+    float retained = 0.22f + 0.78f * exposure;
+    return retained + (1.0f - retained) * smoothstep(8.0f, 16.0f, depth);
+}
+
+float SCShoreDrive(float exposure)
+{
+    return smoothstep(0.26f, 0.83f, exposure);
+}
+
+float SCShorePosts(float leafM, float fineFade, float middleFade)
+{
+    // The finer bands fade inside their mesh rings. Use the same spacing envelope on both sides of a tile edge.
+    return leafM * (1.0f + fineFade + 2.0f * middleFade);
+}
+
+struct FSCShoreProfile
+{
+    float Age;
+    float Event;
+    float CyclesPerM;
+    float Front;
+    float Back;
+    float Height;
+    float Shape;
+    float Grade;
+};
+
+FSCShoreProfile SCShoreProfile(float depth, float slope, float height, float wave, float postM)
+{
+    // Phase follows depth alone. A local change of slope changes the height envelope, not the crest's position.
+    float activeDepth = max(0.12f, 0.12f + 0.66f * height);
+    float count = 2.0f + 1.6f * smoothstep(0.35f, 2.15f, height);
+    float toe = 0.16f;
+    float root = sqrt(max(0.0f, depth) + toe);
+    float travel = count / (sqrt(activeDepth + toe) - sqrt(toe));
+    float phase = wave + travel * (root - sqrt(toe));
+
+    FSCShoreProfile profile;
+    profile.Age = phase - floor(phase);
+    profile.Event = floor(phase + 0.19f);
+    profile.CyclesPerM = 0.5f * travel * slope / root;
+    float footprint = postM * profile.CyclesPerM;
+    profile.Front = clamp(2.6f * footprint, 0.21f, 0.42f);
+    profile.Back = max(0.42f, profile.Front + 0.10f);
+
     float outerDepth = SCShoreSurfWidth(height, slope) * max(slope, 0.018f);
-    float shoal = smoothstep(0.0f, 0.22f, depth) * (1.0f - smoothstep(0.86f * outerDepth, 1.25f * outerDepth, depth));
-    float beach = 1.0f - smoothstep(0.11f, 0.24f, slope);
+    float shoal = smoothstep(0.0f, 0.22f, depth) * (1.0f - smoothstep(0.85f * outerDepth, 1.25f * outerDepth, depth));
     float amplitude = min(0.76f * height, 0.80f * max(0.0f, depth));
-    return shoal * beach * amplitude * (1.14f * crest - 0.14f) * (0.80f + 0.20f * strength)
-        * smoothstep(2.0f, 9.0f, wind);
+    float supported = 0.49f * profile.Front / max(0.001f, 1.71f * profile.CyclesPerM);
+    float resolved = 1.0f - smoothstep(0.16f, 0.38f, footprint);
+    profile.Height = shoal * min(amplitude, supported) * resolved * (1.0f - smoothstep(0.11f, 0.24f, slope));
+
+    float a = clamp((profile.Age - 1.0f) / profile.Front + 1.0f, 0.0f, 1.0f);
+    float b = clamp(profile.Age / profile.Back, 0.0f, 1.0f);
+    profile.Shape = a * a * (3.0f - 2.0f * a) + 1.0f - b * b * (3.0f - 2.0f * b);
+    float derivative = 6.0f * (a * (1.0f - a) / profile.Front - b * (1.0f - b) / profile.Back);
+    profile.Grade = -1.14f * profile.Height * derivative * profile.CyclesPerM;
+    return profile;
 }
 
 float SCShoreSwash(float wind, float height, float slope, float strength, float wave)
@@ -99,11 +142,14 @@ float SCShoreFilmLift(float depth, float runup)
     return (0.80f * ground + 0.20f * runup) * (1.0f - smoothstep(0.0f, 0.48f, depth));
 }
 
-float SCShoreElevation(float depth, float slope, float wind, float height, float strength, float wave)
+float SCShoreElevation(float depth, float slope, float wind, float height, float strength, float wave, float postM = 0.0f)
 {
     float film = SCShoreFilmLift(depth, SCShoreSwash(wind, height, slope, strength, wave));
     float rock = smoothstep(0.14f, 0.29f, slope) * smoothstep(0.0f, 0.22f, depth) * (1.0f - smoothstep(0.50f, 1.2f, depth));
     float reflected = 0.23f * min(max(0.0f, depth), height) * rock * smoothstep(1.0f, 9.0f, wind)
         * sin(6.2831853f * wave + 2.4f * depth);
-    return film + reflected + SCShoreBreakerHeight(depth, slope, wind, height, strength, wave);
+    FSCShoreProfile profile = SCShoreProfile(depth, slope, height, wave, postM);
+    float breaker = profile.Height * (1.14f * profile.Shape - 0.14f) * (0.80f + 0.20f * strength)
+        * smoothstep(2.0f, 9.0f, wind);
+    return film + reflected + breaker;
 }
