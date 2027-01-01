@@ -635,7 +635,7 @@ void ASCFirstPersonCharacter::OnJumped_Implementation()
 
 void ASCFirstPersonCharacter::Landed(const FHitResult& Hit)
 {
-    if (Body && JumpCurrentCount > 0 && !bNoclip)
+    if (Body && !bNoclip)
     {
         const auto* Movement = GetCharacterMovement();
         const float Speed = float(GetVelocity().Dot(Movement->GetGravityDirection()) / 100.);
@@ -1023,6 +1023,11 @@ bool ASCFirstPersonCharacter::HandleAction(ESCFirstPersonAction Action, bool bDo
     if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action == A::Up)
     {
         if (bDown && !bMenuOpen && !bTeleportMenuOpen) Jump();
+        if (!bDown)
+        {
+            if (Held.Remove(Action) && HoldSeconds <= 0) ApplyHeldInput();
+            StopJumping();
+        }
         return true;
     }
     if (!bClosesMenu && Ladder && Ladder->OwnsMovement() && Action != A::Forward && Action != A::Back && Action != A::Run &&
@@ -1141,8 +1146,9 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     if (Ladder && Ladder->OwnsMovement())
     {
         P.Key = TEXT("ladder:active");
-        if (const FString Offer = Ladder->ActivePrompt(*this); !Offer.IsEmpty()) Add(Offer);
-        P.Hint = TEXT("W / S: Climb");
+        auto Offer = Ladder->ActivePrompt(*this);
+        if (!Offer.Label.IsEmpty()) P.Options.Add(MoveTemp(Offer));
+        P.Hint = Ladder->ControlsHint();
         return P;
     }
     if (Usables && Usables->IsActive())
