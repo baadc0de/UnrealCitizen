@@ -1,10 +1,12 @@
 #include "SCPreparePlanetGroundCommandlet.h"
 
 #include "Engine/Texture2DArray.h"
+#include "Engine/VolumeTexture.h"
 #include "HAL/FileManager.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceBuildData.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
+#include "Math/RandomStream.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
@@ -141,6 +143,90 @@ UTexture2DArray* OrbitArray(const FString& Name, const TArray64<uint8>& Pixels, 
     return Save(*Texture, Error) ? Texture : nullptr;
 }
 
+constexpr int32 ReliefSide = 64;
+
+TArray<FColor> BakeMidRelief()
+{
+    constexpr int32 Cells = 8;
+    constexpr int32 Steps = ReliefSide / Cells;
+    const auto CellIndex = [](int32 X, int32 Y, int32 Z)
+    {
+        return (X & (Cells - 1)) + Cells * ((Y & (Cells - 1)) + Cells * (Z & (Cells - 1)));
+    };
+    const auto VoxelIndex = [](int32 X, int32 Y, int32 Z)
+    {
+        return (X & (ReliefSide - 1)) + ReliefSide * ((Y & (ReliefSide - 1)) + ReliefSide * (Z & (ReliefSide - 1)));
+    };
+    FRandomStream Random(7153);
+    FVector3f Sites[Cells * Cells * Cells];
+    for (FVector3f& Site : Sites)
+    {
+        const float X = Random.FRand(), Y = Random.FRand(), Z = Random.FRand();
+        Site = FVector3f(X, Y, Z) * .68f + FVector3f(.16f);
+    }
+
+    TArray<float> Height;
+    Height.SetNumUninitialized(ReliefSide * ReliefSide * ReliefSide);
+    double Sum = 0;
+    for (int32 Z = 0; Z < ReliefSide; ++Z)
+        for (int32 Y = 0; Y < ReliefSide; ++Y)
+            for (int32 X = 0; X < ReliefSide; ++X)
+            {
+                const FVector3f P = (FVector3f(X, Y, Z) + FVector3f(.5f)) / float(Steps);
+                const int32 CX = X / Steps, CY = Y / Steps, CZ = Z / Steps;
+                float First = 100.f, Second = 100.f;
+                for (int32 J = CZ - 1; J <= CZ + 1; ++J)
+                    for (int32 I = CY - 1; I <= CY + 1; ++I)
+                        for (int32 K = CX - 1; K <= CX + 1; ++K)
+                        {
+                            const FVector3f Site = Sites[CellIndex(K, I, J)] + FVector3f(K, I, J);
+                            const float D = (P - Site).SizeSquared();
+                            Second = FMath::Min(Second, FMath::Max(First, D));
+                            First = FMath::Min(First, D);
+                        }
+                // The trough between adjacent stones, plus the weathered crown of each stone.
+                const float Crown = FMath::Sqrt(First);
+                const float Gap = FMath::Sqrt(Second) - Crown;
+                const float H = FMath::SmoothStep(.015f, .29f, Gap) * .68f - .32f * Crown;
+                Height[VoxelIndex(X, Y, Z)] = H;
+                Sum += H;
+            }
+
+    const float Mean = float(Sum / Height.Num());
+    const auto Encode = [](float V)
+    {
+        return uint8(FMath::RoundToInt(FMath::Clamp(.5f + .5f * V, 0.f, 1.f) * 255.f));
+    };
+    TArray<FColor> Pixels;
+    Pixels.Reserve(Height.Num());
+    for (int32 Z = 0; Z < ReliefSide; ++Z)
+        for (int32 Y = 0; Y < ReliefSide; ++Y)
+            for (int32 X = 0; X < ReliefSide; ++X)
+            {
+                const float DX = Height[VoxelIndex(X + 1, Y, Z)] - Height[VoxelIndex(X - 1, Y, Z)];
+                const float DY = Height[VoxelIndex(X, Y + 1, Z)] - Height[VoxelIndex(X, Y - 1, Z)];
+                const float DZ = Height[VoxelIndex(X, Y, Z + 1)] - Height[VoxelIndex(X, Y, Z - 1)];
+                Pixels.Emplace(Encode(DX), Encode(DY), Encode(DZ), Encode(1.7f * (Height[VoxelIndex(X, Y, Z)] - Mean)));
+            }
+    return Pixels;
+}
+
+UVolumeTexture* PrepareMidRelief(FString& Error)
+{
+    auto* Texture = Asset<UVolumeTexture>(TEXT("T_PlanetGroundRelief"));
+    const TArray<FColor> Pixels = BakeMidRelief();
+    auto& Build = Texture->GetPartial<FTextureBuildData>();
+    Build.Source.Init(ReliefSide, ReliefSide, ReliefSide, 1, TSF_BGRA8, reinterpret_cast<const uint8*>(Pixels.GetData()));
+    Build.MipGenSettings = TMGS_SimpleAverage;
+    Texture->SRGB = false;
+    Texture->CompressionSettings = TC_VectorDisplacementmap;
+    Texture->Filter = TF_Trilinear;
+    Texture->NeverStream = true;
+    Texture->AddressMode = TA_Wrap;
+    Texture->PostEditChange();
+    return Save(*Texture, Error) ? Texture : nullptr;
+}
+
 bool Prepare(const FString& Folder, const FString& Orbit, FString& Error)
 {
     FSCMaterialDesc Desc;
@@ -164,7 +250,10 @@ bool Prepare(const FString& Folder, const FString& Orbit, FString& Error)
         return false;
     }
     auto* Parent = FSCMaterialBuilder::LoadMaster(*FSCMaterialBuilder::ParentPath(ESCMaster::Ground, ESCBlend::Opaque, true));
-    if (!Parent || !Parent->IsTwoSided())
+    const FMaterialParameterInfo ReliefParameter(TEXT("GroundRelief"));
+    UTexture* ReliefDefault = nullptr;
+    if (!Parent || !Parent->IsTwoSided() ||
+        !Parent->GetTextureParameterValue(ReliefParameter, ReliefDefault) || !Cast<UVolumeTexture>(ReliefDefault))
     {
         Error = TEXT("regenerate M_SC_Ground and its two-sided instance");
         return false;
@@ -179,6 +268,8 @@ bool Prepare(const FString& Folder, const FString& Orbit, FString& Error)
     auto* BodyColour = OrbitArray(TEXT("T_PlanetOrbitColour"), Albedo, Edge, true, KeyHex, Error);
     auto* BodyNormal = BodyColour ? OrbitArray(TEXT("T_PlanetOrbitNormal"), Normal, Edge, false, KeyHex, Error) : nullptr;
     if (!BodyNormal) return false;
+    auto* Relief = PrepareMidRelief(Error);
+    if (!Relief) return false;
 
     auto* Material = Asset<UMaterialInstanceConstant>(TEXT("MI_SC_PlanetGround"));
     auto& Edit = Material->GetPartial<FMaterialInstanceConstantBuildData>();
@@ -188,6 +279,7 @@ bool Prepare(const FString& Folder, const FString& Orbit, FString& Error)
     for (const auto& Pair : Desc.Scalars) Scalar(Pair.Key, Pair.Value);
     for (const auto& Pair : Desc.Vectors) Edit.SetVectorParameterValueEditorOnly(FMaterialParameterInfo(Pair.Key), Pair.Value);
     GroundArrays.ApplyToConstant(Edit);
+    Edit.SetTextureParameterValueEditorOnly(ReliefParameter, Relief);
     Scalar(TEXT("GroundWrapM"), float(SCTerrainTile::PeriodMm) / 1000.f);
     Scalar(TEXT("GroundMacroM"), 208.f);
     Scalar(TEXT("CoreHalfM"), 0.f);
@@ -230,6 +322,28 @@ int32 USCPreparePlanetGroundCommandlet::Main(const FString& Params)
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlanetMidReliefTest, "UnrealCitizen.Prepare.PlanetGround.MidRelief",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCPlanetMidReliefTest::RunTest(const FString&)
+{
+    const TArray<FColor> Pixels = BakeMidRelief();
+    FVector4d Sum(0.0, 0.0, 0.0, 0.0);
+    int32 Min = 255, Max = 0;
+    for (FColor Pixel : Pixels)
+    {
+        Sum += FVector4d(Pixel.R, Pixel.G, Pixel.B, Pixel.A);
+        Min = FMath::Min(Min, int32(Pixel.A));
+        Max = FMath::Max(Max, int32(Pixel.A));
+    }
+    const FVector4d Mean = Sum * (2.0 / (255.0 * Pixels.Num()));
+    TestTrue(TEXT("signed relief and its gradients average to zero"),
+             FMath::Abs(Mean.X - 1.0) < .003 && FMath::Abs(Mean.Y - 1.0) < .003 &&
+             FMath::Abs(Mean.Z - 1.0) < .003 && FMath::Abs(Mean.W - 1.0) < .003);
+    TestTrue(TEXT("bake keeps distinct cracks and crowns"), Max - Min > 100);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlanetGroundKitVersionTest, "UnrealCitizen.Prepare.PlanetGround.KitVersion",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

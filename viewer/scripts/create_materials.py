@@ -26,6 +26,7 @@ import unreal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from planet_ground import FACE, FACE_FRAME, FACE_GRADIENTS, GROUND_SAMPLE, NEAR_COLOUR, PALETTE, ROCK_AXES, WRAP
+from planet_mid_ground import MID_GROUND
 from planet_sea import SEA_CONSTANTS, SEA_FOAM_INCLUDE, SEA_INCLUDE, SEA_SURFACE, SEA_WPO
 from sea_foam import foam_png
 
@@ -1940,6 +1941,29 @@ def ground_array(name, source, compression=None, srgb=None):
     return texture
 
 
+def planet_mid_ground(g, world, distance, up, world_normal, z, dzx, dzy, weights, climate, albedo, rough, normal):
+    f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
+    f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
+    path = TEX + "/T_SC_GroundReliefDefault"
+    fallback = unreal.load_asset(path) if eal.does_asset_exist(path) else None
+    if not fallback:
+        fallback = tools.create_asset("T_SC_GroundReliefDefault", TEX, unreal.VolumeTexture, unreal.VolumeTextureFactory())
+        fallback.set_editor_property("srgb", False)
+        eal.save_loaded_asset(fallback)
+    relief = (g.node(unreal.MaterialExpressionTextureObjectParameter, parameter_name="GroundRelief",
+                     texture=fallback, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR, group="Planet"), "")
+    translated = (g.node(unreal.MaterialExpressionWorldPosition, world_position_shader_offset=
+                         unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE), "")
+    dx, dy = [g.op(cls, translated, names=("",)) for cls in
+              (unreal.MaterialExpressionDDX, unreal.MaterialExpressionDDY)]
+    detail = g.custom(MID_GROUND, f1, outputs=(("OutGradient", f3), ("OutRoughness", f1)),
+                      Position=world, DX=dx, DY=dy, Distance=distance, Up=up, Normal=world_normal,
+                      Height=z, HeightDX=dzx, HeightDY=dzy, Weights=weights, Climate=climate, Relief=relief)
+    gradient = g.transform((detail[0], "OutGradient"), "WORLD", "TANGENT")
+    perturbed = g.custom("return normalize(N - float3(G.xy, 0));", f3, N=normal, G=gradient)
+    return g.mul(albedo, detail), g.saturate(g.sub(rough, (detail[0], "OutRoughness"))), perturbed
+
+
 def ground_master():
     """M_SC_Ground (WP-W10 PR 1): up to 32 ground layers packed into 3 Texture2DArrays (GroundColorArray BC1 sRGB,
     GroundNormalArray BC5, GroundSmoothHeightArray BC5 R=smooth G=height) + GroundMediumNormalArray + shared 2D
@@ -2088,6 +2112,9 @@ def ground_master():
         float2 xy = N.xy * Boost;
         return float3(xy, sqrt(max(1e-6, 1.0 - min(dot(xy, xy), 0.9999))));
         """, f3, N=out_normal, Boost=g.lerp(g.const(1.0), g.const(1.6), forest_bed))
+    mid = planet_mid_ground(g, world, distance, planet_up, world_normal, planet_z, dzx, dzy,
+                            out_role_w, climate, albedo, rough, normal)
+    albedo, rough, normal = [planet_value(added, base) for added, base in zip(mid, (albedo, rough, normal))]
 
     def orbit_map(parameter, fallback, sampler):
         node = g.node(unreal.MaterialExpressionTextureSampleParameter2DArray, parameter_name=parameter,
