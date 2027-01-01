@@ -1037,15 +1037,21 @@ CANOPY_RAIN = """
 OutWater = 0;
 [branch] if (Amount <= 0.001 || Active <= 0.5 || Axis < 0.5) return 0;
 
+float3 Rel = WSSubtractDemote(GetWorldPosition(Parameters), WSPromote(OriginHi)) - OriginLo;
 float2 uv = float2(dot(Rel, Right), dot(Rel, Forward)) * InvWidth + 0.5;
 [branch] if (any(uv <= 0) || any(uv >= 1)) return 0;
 // Sloping glass can sit below its own proxy depth in an adjacent texel.
 // Check for a roof above the pane's upper bound at this XY.
+float3 PaneCentre = WSSubtractDemote(GetObjectWorldPosition(Parameters), WSPromote(OriginHi)) - OriginLo;
+FPrimitiveSceneData Primitive = GetPrimitiveData(Parameters);
+float3 PaneExtent = float3(Primitive.ObjectBoundsX, Primitive.ObjectBoundsY, Primitive.ObjectBoundsZ);
 float depth = Top - dot(PaneCentre, Up) - dot(PaneExtent, abs(Up));
 float roof = Shelter.SampleLevel(ShelterSampler, uv, 0).r;
 [branch] if (depth - roof > Bias) return 0;
 
 // The projection axis is chosen once from the unrotated mesh bounds.
+float3 Local = WSMultiplyDemote(GetWorldPosition(Parameters), GetWorldToLocal(Parameters));
+float3 LocalNormal = normalize(WSMultiplyVector(Parameters.TangentToWorld[2], GetWorldToLocal(Parameters)));
 float2 p = Axis < 1.5 ? Local.yz : (Axis < 2.5 ? Local.zx : Local.xy);
 float3 planar = Run.xyz - LocalNormal * dot(Run.xyz, LocalNormal);
 float2 run = Axis < 1.5 ? planar.yz : (Axis < 2.5 ? planar.zx : planar.xy);
@@ -1075,7 +1081,8 @@ float bead = saturate(1 - dot(dp, dp) / (radius * radius));
 // A smaller bead closes the gap before both move as one.
 float2 small = dp - cross * (1 - smoothstep(0.1, 0.62, phase)) * radius * (1.45 - 2.9 * r.y);
 float join = saturate(1 - dot(small, small) / (radius * radius * 0.41)) * r.z;
-float2 slope = (-dp * bead * bead - small * join * join) / radius * (1 - 0.92 * fast);
+float held = (1 - 0.70 * moving) * (1 - fast);
+float2 slope = (-dp * bead * bead - small * join * join) * (held / radius);
 // The receding tail breaks into small wet sections. The cell never moves with the wind or the camera.
 float along = dot(d, dir);
 float lane = dot(d, cross) - (0.017 + 0.012 * fast) * sin(72 * along + 6 * r.x + fast * Clock * 12);
@@ -1083,23 +1090,21 @@ float width = radius * lerp(0.48, 0.17, fast);
 float trail = saturate(1 - abs(lane) / width)
             * smoothstep(-0.27 + 0.15 * fast, -0.044, along) * (1 - smoothstep(0, 0.035, along))
             * smoothstep(-0.32, 0.55, sin(89 * along + 13 * r.y)) * (0.25 + 0.75 * released) * flow;
-slope -= cross * (lane / width) * trail * 0.45;
+slope -= cross * (lane / width) * trail * lerp(0.45, 0.75, moving);
 float show = smoothstep(r.x * 0.68, r.x * 0.68 + 0.24, Amount) * smoothstep(0.13, 0.23, r.z);
 float footprint = max(length(ddx(q)), length(ddy(q)));
 show *= 1 - smoothstep(radius * 0.5, radius * 2.1, footprint);
 float lens = smoothstep(0, 0.52, max(bead, join));
-OutWater = show * saturate(lens * (1 - fast) + trail);
+OutWater = show * saturate(lens * held + trail);
 slope *= show * 0.47;
-return Axis < 1.5 ? float3(0, slope) : (Axis < 2.5 ? float3(slope.y, 0, slope.x) : float3(slope, 0));
+float3 localSlope = Axis < 1.5 ? float3(0, slope) : (Axis < 2.5 ? float3(slope.y, 0, slope.x) : float3(slope, 0));
+float3 worldSlope = WSMultiplyVector(localSlope, GetLocalToWorld(Parameters));
+float3 tangentSlope = mul((float3x3)Parameters.TangentToWorld, worldSlope);
+return float3(tangentSlope.xy, 0);
 """
 
 
 def canopy_rain(g, normal):
-    rel, _ = _weather_rel_pos(g, exclude_wpo=True)
-    centre, _ = _weather_rel_pos(g, exclude_wpo=True, position=(g.node(unreal.MaterialExpressionObjectPositionWS), ""))
-    extent = (g.node(unreal.MaterialExpressionObjectBounds), "")
-    local = (g.node(unreal.MaterialExpressionLocalPosition, local_origin=unreal.LocalPositionOrigin.INSTANCE,
-                    included_offsets=unreal.PositionIncludedOffsets.EXCLUDE_OFFSETS), "")
     run = (g.node(unreal.MaterialExpressionVectorParameter, parameter_name="CanopyRun",
                   default_value=unreal.LinearColor(0, 0, 0, 0), use_custom_primitive_data=True,
                   primitive_data_index=28), "RGBA")
@@ -1109,15 +1114,13 @@ def canopy_rain(g, normal):
         return g.collection(name, vector=vector, of=Graph.weather_collection)
 
     f1, f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT1, unreal.CustomMaterialOutputType.CMOT_FLOAT3
-    slope = g.custom(CANOPY_RAIN, f3, outputs=(("OutWater", f1),),
+    wet_bump = g.custom(CANOPY_RAIN, f3, outputs=(("OutWater", f1),),
                      Amount=weather("CanopyWetness"), Active=weather("ShelterActive"), Axis=g.primitive_scalar("CanopyAxis", 32, 0),
-                     Rel=rel, PaneCentre=centre, PaneExtent=extent,
-                     Local=local, LocalNormal=g.normalize(g.transform(g.const3((0, 0, 1)), "TANGENT", "LOCAL")),
+                     OriginHi=weather("ShelterOriginHi", True), OriginLo=weather("ShelterOriginLo", True),
                      Run=run, Clock=weather("WeatherTime"), Shelter=shelter,
                      Right=weather("ShelterRight", True), Forward=weather("ShelterForward", True), Up=weather("ShelterUp", True),
                      Top=weather("ShelterTopOffset"), InvWidth=weather("ShelterInvWidth"), Bias=weather("ShelterBias"))
-    tangent = g.transform(slope, "LOCAL", "TANGENT")
-    return g.add(normal, g.mul(tangent, g.const3((1, 1, 0)))), (slope[0], "OutWater")
+    return g.add(normal, wet_bump), (wet_bump[0], "OutWater")
 
 
 def glass_master():
@@ -3584,10 +3587,10 @@ float crown = saturate(max(cup, max(max(p1, p2), p3) * 0.85)) * edgeMask;
 return saturate(alpha * env * crown * pixOpen);"""
 
 
-def _weather_rel_pos(g, exclude_wpo, position=None):
+def _weather_rel_pos(g, exclude_wpo):
     mode = (unreal.WorldPositionIncludedOffsets.WPT_EXCLUDE_ALL_SHADER_OFFSETS
             if exclude_wpo else unreal.WorldPositionIncludedOffsets.WPT_DEFAULT)
-    wp = position or (g.node(unreal.MaterialExpressionWorldPosition, world_position_shader_offset=mode), "")
+    wp = (g.node(unreal.MaterialExpressionWorldPosition, world_position_shader_offset=mode), "")
     hi = g.op(unreal.MaterialExpressionComponentMask, g.collection("ShelterOriginHi", vector=True, of=Graph.weather_collection),
               names=("",), r=True, g=True, b=True, a=False)
     lo = g.collection("ShelterOriginLo", vector=True, of=Graph.weather_collection)
