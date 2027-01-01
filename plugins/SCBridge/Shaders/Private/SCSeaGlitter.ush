@@ -11,7 +11,7 @@ float SCSeaGlintRank(Texture2D grain, SamplerState grainSampler, float2 uv)
 float SCSeaGlintPattern(Texture2D grain, SamplerState grainSampler, int3 origin, float3 p,
                         float3 up, float pixelM)
 {
-    float unresolved = smoothstep(36.0, 96.0, pixelM);
+    float unresolved = smoothstep(-1.5, 0.7, log2(max(pixelM, 0.002)));
     [branch] if (unresolved >= 1.0) return 1.0;
     float octave = clamp(log2(max(pixelM, 0.002) * 112.0), -2.0, 12.0);
     float scale = exp2(8.0 - floor(octave));
