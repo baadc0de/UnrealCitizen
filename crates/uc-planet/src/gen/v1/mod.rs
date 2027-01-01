@@ -224,6 +224,8 @@ pub(crate) struct Ground {
     sand: Vec<u8>,
     wind_phase: relief::WindPhase,
     choice: Vec<u32>,
+    /// Interior piece cells that neither a large nor a small stamp can reach.
+    clear_of_pieces: Vec<bool>,
     pieces: Arc<Pieces>,
     hops: [[FaceEdge; 4]; 6],
     /// How far a face's line moves along the edge a texel beyond it, Q16, by the texel along the edge: the sine of twice the angle.
@@ -244,7 +246,8 @@ pub(crate) struct Ground {
     bends: [Noise; 6],
     channel_seed: u64,
     shore_noise: [Noise; 5],
-    lake_noise: Noise,
+    marsh_noise: [Noise; 5],
+    lake_bank: Noise,
     lines: Vec<i64>,
     /// Rounded-up Q64 reciprocals of the widths between lattice lines.
     interval_reciprocals: Vec<u64>,
@@ -273,10 +276,13 @@ fn between(h: i64, d1: i64, m1: i64, m2: i64, t: i64) -> i64 {
 }
 
 /// This curve stays between the two texels adjacent to the post.
+#[inline]
 fn curve(h: [i64; 4], t: i64) -> i64 {
     let (d0, d1, d2) = (h[1] - h[0], h[2] - h[1], h[3] - h[2]);
     between(h[1], d1, slope(d0, d1), slope(d1, d2), t)
 }
+
+const COAST_FIT_LIMIT_MM: i64 = 440_000;
 
 #[inline]
 fn radial_fit(rows: &[[Texel; 4]; 4], x: i64, y: i64) -> (i64, i64, i64) {
@@ -303,8 +309,11 @@ fn coastal_base(rows: &[[Texel; 4]; 4], x: i64, y: i64, height: i64, face_weight
     if face_weight == 0 {
         return height;
     }
+    let share = (noise::smooth16(COAST_FIT_LIMIT_MM - shore, 0, 215_000) * face_weight) >> 16;
+    if share == 0 {
+        return height;
+    }
     let (smooth, dry, sum) = radial_fit(rows, x, y);
-    let share = (noise::smooth16(440_000 - shore, 0, 215_000) * face_weight) >> 16;
     let fitted = height + ((smooth - height) * share >> 16);
     // At a steep intertidal shoulder the fitted profile can leave a narrow
     // ridge at sea level. Wave cutting lowers this part of the shelf.
@@ -329,7 +338,7 @@ fn coastal_base(rows: &[[Texel; 4]; 4], x: i64, y: i64, height: i64, face_weight
         let u = (over + 512).max(0);
         u * u / 2048
     };
-    fitted - ((correction * face_weight) >> 16)
+    fitted - ((correction * share) >> 16)
 }
 
 /// 0 for no river, 1 for a brook of 24 texels drained .. 255 from 2,048 texels.
@@ -562,6 +571,7 @@ impl Ground {
             sand: Vec::new(),
             wind_phase: relief::WindPhase::new(body.radius_m),
             choice: Vec::new(),
+            clear_of_pieces: Vec::new(),
             pieces,
             hops: hops(),
             slant: (0..=texels as i64)
@@ -584,7 +594,8 @@ impl Ground {
             bends: std::array::from_fn(|k| Noise::new(stream(800 + k as u32), [22, 24][k / 3])),
             channel_seed: stream(806),
             shore_noise: shore::noise_fields(stream(806)),
-            lake_noise: Noise::new(stream(806) ^ 0xb270, 17),
+            marsh_noise: marsh::noise_fields(stream(806)),
+            lake_bank: Noise::new(stream(806) ^ 0xb270, 17),
             lines,
             interval_reciprocals,
             guess,
@@ -1041,7 +1052,28 @@ impl Ground {
             tick(progress, slice_weight(match_weight, slices, chunk))?;
         }
         self.choice = choice;
+        self.mark_clear_cells();
         Ok(())
+    }
+
+    fn mark_clear_cells(&mut self) {
+        let side = self.texels / PIECE_SPACING;
+        self.clear_of_pieces = vec![false; self.choice.len()];
+        for face in 0..6 {
+            for y in 1..side - 1 {
+                for x in 1..side - 1 {
+                    let cell = (face * side + y) * side + x;
+                    if self.choice[cell] != NONE {
+                        continue;
+                    }
+                    // Even with a small stamp's offset, its large source cell
+                    // is at most one cell away in either direction.
+                    self.clear_of_pieces[cell] = [cell - side, cell, cell + side]
+                        .into_iter()
+                        .all(|mid| self.choice[mid - 1..=mid + 1].iter().all(|&c| c == NONE));
+                }
+            }
+        }
     }
 
     /// Bound each piece at every mip from the full-resolution samples that feed it.
@@ -1531,7 +1563,7 @@ impl Ground {
 
     pub(crate) fn post(&self, p: [i64; 3], detail: u8) -> i64 {
         let (q, at, coast) = self.map_place(p);
-        self.height::<false>(
+        self.height::<false, false>(
             &at,
             q,
             p,
@@ -1545,7 +1577,8 @@ impl Ground {
     pub(crate) fn water_post(&self, p: [i64; 3], detail: u8) -> (i64, Option<i32>, Option<i32>) {
         let (q, at, coast) = self.map_place(p);
         let mut fields = crate::SurfaceFields::default();
-        let height = self.height::<true>(&at, q, p, detail, coast, &self.rows(&at), &mut fields);
+        let height =
+            self.height::<true, false>(&at, q, p, detail, coast, &self.rows(&at), &mut fields);
         (height, fields.lake_level_mm, fields.marsh_level_mm)
     }
 
@@ -1558,14 +1591,14 @@ impl Ground {
         let rows = self.rows(&at);
         let mut fields = crate::SurfaceFields::default();
         self.sample_land(&at, &mut fields);
-        let fine = self.height::<true>(&at, q, p, 16, coast, &rows, &mut fields);
-        let middle = self.height::<false>(&at, q, p, 13, coast, &rows, &mut fields);
-        let coarse = self.height::<false>(&at, q, p, 9, coast, &rows, &mut fields);
+        let fine = self.height::<true, true>(&at, q, p, 16, coast, &rows, &mut fields);
+        let middle = self.height::<false, true>(&at, q, p, 13, coast, &rows, &mut fields);
+        let coarse = self.height::<false, true>(&at, q, p, 9, coast, &rows, &mut fields);
         let height = match detail {
             0..=9 => coarse,
             13 => middle,
             16 => fine,
-            _ => self.height::<false>(&at, q, p, detail, coast, &rows, &mut fields),
+            _ => self.height::<false, true>(&at, q, p, detail, coast, &rows, &mut fields),
         };
         (height, [coarse, middle, fine], fields)
     }
@@ -1573,7 +1606,10 @@ impl Ground {
     #[inline]
     fn rows(&self, at: &Spot) -> [[Texel; 4]; 4] {
         let first = self.index(at.f, at.ti - 1, at.tj - 1);
-        std::array::from_fn(|b| std::array::from_fn(|a| self.map[first + b * self.stride + a]))
+        std::array::from_fn(|b| {
+            let row = first + b * self.stride;
+            self.map[row..row + 4].try_into().unwrap()
+        })
     }
 
     fn face_fit_weight(&self, at: &Spot) -> i64 {
@@ -1598,7 +1634,7 @@ impl Ground {
             std::array::from_fn(|b| curve(rows[b].map(|t| i64::from(t.h)), qi)),
             qj,
         );
-        if h.abs() < 390_000 {
+        if h.abs() < COAST_FIT_LIMIT_MM {
             h = coastal_base(rows, qi, qj, h, self.face_fit_weight(at));
         }
         // The map-only levels retain drainage cuts. Detailed posts get their
@@ -1665,8 +1701,25 @@ impl Ground {
         (root::floor_sqrt((quad * w / ((uu * vv) >> 15)) as u64) as i64) << 4
     }
 
+    fn clear_seabed(&self, at: &Spot, rows: &[[Texel; 4]; 4]) -> bool {
+        let side = self.texels / PIECE_SPACING;
+        let cell =
+            (at.f * side + at.tj as usize / PIECE_SPACING) * side + at.ti as usize / PIECE_SPACING;
+        self.clear_of_pieces.get(cell).copied().unwrap_or(false)
+            && rows
+                .iter()
+                .flatten()
+                .all(|t| t.link & (LAKE | rivers::LINK) == 0)
+    }
+
+    fn fine_roughness(&self, p: [i64; 3], amp: i64, fine_k: i64, down: i64) -> i64 {
+        let strength = octave_strength(amp, fine_k);
+        let roughness = self.roughness.sample_at::<15>(p) * ROUGHNESS_MM >> 22;
+        ((roughness * strength / (64 << 8)) * down) >> 16
+    }
+
     /// The ground in millimetres at a shifted place on a face.
-    fn height<const FIELDS: bool>(
+    fn height<const FIELDS: bool, const LAND: bool>(
         &self,
         at: &Spot,
         p: [i64; 3],
@@ -1686,6 +1739,31 @@ impl Ground {
         let base = self.base(at, rows, detail >= 12);
         if detail < 12 || base <= -900_000 {
             return base;
+        }
+        let [si, sj] = [qi, qj].map(|t| (t * t * (3 * Q - 2 * t)) >> 32);
+        let mix_corner = |near: [Texel; 4], get: fn(&Texel) -> u8| {
+            let v = near.map(|t| i64::from(get(&t)));
+            ((v[0] * (Q - si) + v[1] * si) * (Q - sj) + (v[2] * (Q - si) + v[3] * si) * sj) >> 24
+        };
+        let near = [rows[1][1], rows[1][2], rows[2][1], rows[2][2]];
+        if !FIELDS
+            && base < -(shore::COAST_WINDOW_MM + 4 * ROUGHNESS_MM)
+            && self.clear_seabed(at, rows)
+        {
+            // This deep, only the fine roughness can change a bare seabed.
+            if detail < 18 {
+                return base;
+            }
+            let down = smooth16(mix_corner(near, |t| t.over), 3);
+            if down == 0 {
+                return base;
+            }
+            let far = self.field[0].sample_at::<22>(p);
+            let mid = self.field[1].sample_at::<20>(p);
+            let fine_k = fine_strength(((2 * mid - far) >> 5).clamp(-Q, Q));
+            let roughness = self.fine_roughness(p, mix_corner(near, |t| t.amp), fine_k, down);
+            let share = noise::smooth16(base, -900_000, -620_000);
+            return base + (roughness * share >> 16);
         }
         let mid = self.field[1].sample_at::<20>(p);
         let (mut big_choices, mut small) = ([PieceHit::default(); 4], [PieceHit::default(); 4]);
@@ -1720,7 +1798,6 @@ impl Ground {
         let fine_k = fine_strength(w);
         let beds = self.rivers::<FIELDS>(at, p, rows, base, Q + v / 4, Q - coast);
         let base = beds.base;
-        let near = [rows[1][1], rows[1][2], rows[2][1], rows[2][2]];
         let links = near[0].link | near[1].link | near[2].link | near[3].link;
         let (near, lake) = if links & LAKE != 0 {
             let lake = lake_at(near, qi, qj);
@@ -1734,11 +1811,9 @@ impl Ground {
             (near, None)
         };
         // Smooth from texel to texel: these scale tens of metres of relief, and a straight mix bends on every line of the lattice.
-        let [si, sj] = [qi, qj].map(|t| (t * t * (3 * Q - 2 * t)) >> 32);
         let mix = |get: fn(&Texel) -> u8| {
-            let v = near.map(|t| i64::from(get(&t)));
             // With 8 more places than the bytes have: whole steps of amp (1/64 of the relief) drew lines along its contours.
-            ((v[0] * (Q - si) + v[1] * si) * (Q - sj) + (v[2] * (Q - si) + v[3] * si) * sj) >> 24
+            mix_corner(near, get)
         };
         let over = mix(|t| t.over);
         // Relief above the base comes back up to 60 m over the river, relief below it up to 20 m.
@@ -1763,7 +1838,7 @@ impl Ground {
         };
         // no hollow far below what the ground here can drain to, the lowest of the texels around: a piece whose valleys lie where the
         // map has none dug pits up to 320 m deep. The four lows (each of 3 x 3 texels) are mixed as `amp` is, so this has no step.
-        let depth = {
+        let depth = || {
             let h = |b: usize, a: usize| i64::from(rows[b][a].h);
             let triple: [[i64; 2]; 4] = std::array::from_fn(|b| {
                 let m = h(b, 1).min(h(b, 2));
@@ -1775,7 +1850,8 @@ impl Ground {
                 / Q;
             (base - low).max(0) * HOLLOW_ROOM_Q8 / 256 + HOLLOW_ROOM_MM
         };
-        let limited = |d: i64| {
+        let mut depth_mm = None;
+        let mut limited = |d: i64| {
             if d >= 0 {
                 return d;
             }
@@ -1787,7 +1863,10 @@ impl Ground {
                 .min((n - tj << 16) - qj)
                 .clamp(0, Q);
             let inside = (inside * inside * (3 * Q - 2 * inside)) >> 32;
-            d + (((-rivers::under(-d, depth) - d) * inside) >> 16)
+            if inside == 0 {
+                return d;
+            }
+            d + (((-rivers::under(-d, *depth_mm.get_or_insert_with(depth)) - d) * inside) >> 16)
         };
         // The great and the small pieces each by itself: together, a great one held at its limit took the small one's ribs with it, and the
         // walls of the valleys were smooth.
@@ -1839,9 +1918,7 @@ impl Ground {
         }
         let mut fine = 0;
         if detail >= 18 && down > 0 {
-            let strength = octave_strength(amp, fine_k);
-            let roughness = self.roughness.sample_at::<15>(p) * ROUGHNESS_MM >> 22;
-            fine = ((roughness * strength / (64 << 8)) * down) >> 16;
+            fine = self.fine_roughness(p, amp, fine_k, down);
         }
         // Fine roughness returns within four metres of the bank.
         fine = (fine * beds.share(4_000)) >> 16;
@@ -1876,7 +1953,7 @@ impl Ground {
         let share = lake.map_or(share, |lake| {
             let near_water = Q - noise::smooth16((base - lake.level).abs(), 0, SHORE_FADE_MM);
             let bank = noise::smooth16(lake.weight, 0, Q / 3) * near_water >> 16;
-            let bank_noise = self.lake_noise.sample_at::<17>(body_place);
+            let bank_noise = self.lake_bank.sample_at::<17>(body_place);
             let fitted = radial_fit(rows, qi, qj).0;
             let ledge = (fitted - base).clamp(-7500, 7500) * self.face_fit_weight(at) >> 17;
             let shelves = ((bank_noise * 2100 + mid * 1450) >> 22) + ledge;
@@ -1908,8 +1985,16 @@ impl Ground {
             && (over < 11_000 || base.abs() < 7800 || lake.is_some())
             && !self.land.is_empty()
         {
-            let (h, wet, creek) =
-                self.floodplain(at, body_place, [base, height], slope, lake, &beds, over);
+            let (h, wet, creek) = self.floodplain(
+                at,
+                body_place,
+                [base, height],
+                slope,
+                lake,
+                &beds,
+                over,
+                LAND.then_some(&*fields),
+            );
             if FIELDS {
                 fields.marsh = wet;
                 fields.marsh_level_mm = creek;
@@ -2023,6 +2108,7 @@ impl Ground {
         ground.land = cached.land;
         ground.init_sand();
         ground.choice = cached.choice;
+        ground.mark_clear_cells();
         ground.init_piece_tables(threads, progress)?;
         Ok(ground)
     }

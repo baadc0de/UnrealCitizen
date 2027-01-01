@@ -245,11 +245,28 @@ fn the_corpus_body_through_the_abi_equals_the_crate() {
     assert_eq!(old_info.orbit_key, [0xA5; 32]);
 
     // A tile: positions, heights, painted records and rock tints, bit for bit.
-    let (code, head, posts) = tile(planet, 0, 1, 4, 3, 2);
+    let k = ground.k();
+    let stride = 1 << (k - 6);
+    let ice = (4..6)
+        .flat_map(|face| {
+            (16..48).flat_map(move |i| {
+                (16..48).map(move |j| PostAddr::new(0, face, k, i * stride, j * stride))
+            })
+        })
+        .find(|&post| ground.post(post, k).surface == uc_planet::Surface::Ice)
+        .expect("an ice post on the corpus body");
+    let (_, face, _, i, j) = ice.parts();
+    let (level, i, j) = (k - 6, i >> 6, j >> 6);
+    let (code, head, posts) = tile(planet, 0, u32::from(face), u32::from(level), i, j);
     assert_eq!(code, UC_OK);
-    let mesh = ground.tile(Node::new(0, 1, 4, 3, 2)).unwrap();
+    let mesh = ground.tile(Node::new(0, face, level, i, j)).unwrap();
     let records = ground.paint_tile(&mesh, &painter).unwrap();
     assert_eq!(posts.len(), UC_PLANET_TILE_POSTS as usize);
+    assert!(
+        posts
+            .iter()
+            .any(|post| post.reserved[0] == uc_planet::Surface::Ice as u8)
+    );
     for index in 0..TILE_SIDE * TILE_SIDE {
         assert_eq!(
             posts[index].position_mm, mesh.positions_mm[index],
@@ -273,7 +290,7 @@ fn the_corpus_body_through_the_abi_equals_the_crate() {
     assert_eq!(head.skirt_mm, mesh.skirt_mm);
     assert_eq!(
         (head.body, head.face, head.level, head.i, head.j),
-        (0, 1, 4, 3, 2)
+        (0, u32::from(face), u32::from(level), i, j)
     );
 
     // A bound.

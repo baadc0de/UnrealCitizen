@@ -3,6 +3,34 @@
 use super::{
     Body, Ground, NONE, PieceHit, Pieces, Q, RAIN_TILE, STARTS, Spot, Texel, coastal_base, maps,
 };
+
+#[test]
+fn coastal_fit_keeps_running_through_the_old_cutoff() {
+    let g = Ground::new(9, BODY, 16, 19, Arc::new(Pieces::sample()));
+    let at = g.on_face([1024 * 10_000, 5000, 1000], 0);
+    let sample = |height| {
+        let mut rows = [[Texel {
+            h: height + 100_000,
+            ..Texel::default()
+        }; 4]; 4];
+        for row in &mut rows[1..3] {
+            for texel in &mut row[1..3] {
+                texel.h = height;
+            }
+        }
+        let at = Spot {
+            ti: 4,
+            tj: 4,
+            x: Q / 2,
+            y: Q / 2,
+            ..at
+        };
+        g.base(&at, &rows, true)
+    };
+    for z in [-390_000, 390_000] {
+        assert!(sample(z - 1).abs_diff(sample(z)) < 10, "jump at {z} mm");
+    }
+}
 use crate::{PostAddr, SurfaceFields, lattice, paint::RockKind, progress::NoProgress};
 use std::{f64::consts::FRAC_PI_4, sync::Arc};
 
@@ -214,7 +242,7 @@ fn coastal_lookup_crosses_all_edges_and_corners_smoothly() {
                     .enumerate()
                     .map(|(axis, sign)| {
                         let at = ground.on_face(q, axis * 2 + usize::from(sign < 0));
-                        ground.height::<false>(
+                        ground.height::<false, false>(
                             &at,
                             q,
                             q,
@@ -336,7 +364,7 @@ fn slope_relief_is_continuous_across_missing_small_pieces() {
                 let sample = |ground: &Ground| {
                     std::array::from_fn::<_, 4, _>(|i| {
                         let mut fields = SurfaceFields::default();
-                        let height = ground.height::<true>(
+                        let height = ground.height::<true, false>(
                             &spans[i],
                             shifted[i],
                             p,

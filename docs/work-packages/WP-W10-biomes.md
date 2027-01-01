@@ -61,7 +61,7 @@ It adds up to 5.5 °C on warm dry ground, with the largest adjustment inland. Th
 | Coast distance | A flood from sea cells crosses all six faces, with finer encoding near shore and a 25 km cap. | One byte per 4×4 texels |
 | Soil depth and kind | Sediment, rain, drainage, slope, hollows, crests and frost give 0–2,000 mm and five soil kinds. | Derived per post |
 | Waterlogging | Gentle slopes with shallow drainage, flow and rain retain water. Filled basins contribute through sediment. Closed lakes belong to PR 5. | Derived per post |
-| Lasting snow and ice | Snow starts below about −2 °C and depends on snowfall and slope. Sea ice starts below −8 °C. | Derived per post |
+| Lasting snow and ice | Snow starts below about −2 °C and depends on snowfall and slope. Sea ice can form below −4 °C where the pack and lead fields allow it. | Derived per post |
 
 The three grids add **4,718,592 bytes**. Cache format 2 stores them and paint version 3 selects the new surface rule.
 `Planet::paint_post_with_land` returns the rock and soil kind along with the other local fields.

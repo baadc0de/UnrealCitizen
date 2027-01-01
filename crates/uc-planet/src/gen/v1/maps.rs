@@ -1518,6 +1518,88 @@ fn coast(
     }
     tick(progress, unit)
 }
+
+// The diagonal cut byte also holds the receiver and lake membership during the bake.
+const RECEIVER_SHIFT: u8 = 2;
+const RETAINED_BASIN: u8 = 1 << 5;
+
+/// Reopen the original receiver wherever the coastal pass interrupted drainage.
+fn restore_outfalls(
+    g: &Grid,
+    h: &mut [i32],
+    water: &mut [u32],
+    routes: &[u8],
+    lakes: &[lakes::LakeNode],
+    progress: &dyn Progress,
+) -> Result<(), BakeError> {
+    let adjacent = |c, way| g.owner_of(g.target(c, way));
+    for (start, &kind) in g.kind.iter().enumerate() {
+        if start & 65_535 == 0 {
+            check(progress)?;
+        }
+        if kind == 0 || routes[start] & RETAINED_BASIN != 0 {
+            continue;
+        }
+        let mut c = start;
+        while h[c] > 0 {
+            let flow = water[c];
+            let lake = |t: usize| {
+                (routes[t] & RETAINED_BASIN != 0).then(|| {
+                    let at = lakes
+                        .binary_search_by_key(&(t as u32), |node| node.index)
+                        .unwrap();
+                    lakes[at].level_mm
+                })
+            };
+            let lower = |t: usize| {
+                g.kind[t] != 0 && h[t] < h[c] && lake(t).is_none_or(|level| level < h[c])
+            };
+            let falls = |t: usize| {
+                lower(t)
+                    && (flow < 3
+                        || h[t] <= 0
+                        || routes[t] & RETAINED_BASIN != 0
+                        || water[t] >= flow)
+            };
+            if (0..8).any(|way| falls(adjacent(c, way))) {
+                break;
+            }
+            if g.kind[c] == 2 {
+                h[c] = 0;
+                water[c] = 0;
+                break;
+            }
+            let t = adjacent(c, usize::from((routes[c] >> RECEIVER_SHIFT) & 7));
+            let next = (0..8)
+                .map(|way| adjacent(c, way))
+                .filter(|&t| lower(t))
+                .min_by_key(|&next| (t != next, h[next], next));
+            let dry = |t: usize| t != c && g.kind[t] != 0 && routes[t] & RETAINED_BASIN == 0;
+            let next = next.or_else(|| dry(t).then_some(t)).or_else(|| {
+                (0..8)
+                    .map(|way| adjacent(c, way))
+                    .filter(|&t| dry(t))
+                    .min_by_key(|&t| (h[t], t))
+            });
+            let Some(t) = next else {
+                // A dry island surrounded by a lake drains at its lowest bank.
+                if let Some(stage) = (0..8)
+                    .map(|way| adjacent(c, way))
+                    .filter_map(|t| lake(t).map(|level| level.max(h[t])))
+                    .min()
+                {
+                    h[c] = h[c].max(stage.saturating_add(1));
+                }
+                break;
+            };
+            h[t] = h[t].min(h[c] - 1);
+            water[t] = if h[t] <= 0 { 0 } else { water[t].max(flow) };
+            c = t;
+        }
+    }
+    Ok(())
+}
+
 const NARROW: usize = 3;
 /// Rivers from this many texels of water get a smooth course.
 const STEMS: i64 = 48;
@@ -2750,15 +2832,19 @@ pub(super) fn build_with_progress(
                 (0..w)
                     .map(|x| {
                         let (i, j) = (x as i64 - 1, (r % w) as i64 - 1);
-                        if i < 0 || j < 0 || i >= g.n as i64 || j >= g.n as i64 {
-                            return 0;
-                        }
                         let c = r * w + x;
+                        let receiver = st.rdir[c].load(Relaxed) << RECEIVER_SHIFT;
+                        if i < 0 || j < 0 || i >= g.n as i64 || j >= g.n as i64 {
+                            return receiver;
+                        }
                         // Only where the river's two texels lie below both others: on an even slope the curves leave no dam, and a cut would
                         // crease it.
                         let hh = |x: usize| st.h[x].load(Relaxed);
                         let (a, b, d, e) = (hh(c), hh(c + w + 1), hh(c + 1), hh(c + w));
-                        u8::from((link(c, c + w + 1) || link(c + w + 1, c)) && d.min(e) > a.max(b))
+                        receiver
+                            | u8::from(
+                                (link(c, c + w + 1) || link(c + w + 1, c)) && d.min(e) > a.max(b),
+                            )
                             | u8::from(
                                 (link(c + 1, c + w) || link(c + w, c + 1)) && a.min(b) > d.max(e),
                             ) << 1
@@ -2826,7 +2912,15 @@ pub(super) fn build_with_progress(
     coast(
         &g, &mut h, &mut water, &rocks, &erosion, u_top, q_top, progress,
     )?;
+    restore_outfalls(&g, &mut h, &mut water, &cut, &[], progress)?;
     let lakes = lakes::retain(&g, &st, &mut h, &mut water, progress)?;
+    if !lakes.is_empty() {
+        for lake in &lakes {
+            cut[lake.index as usize] |= RETAINED_BASIN;
+        }
+        restore_outfalls(&g, &mut h, &mut water, &cut, &lakes, progress)?;
+    }
+    cut.iter_mut().for_each(|bits| *bits &= 3);
     let land = land_tiles(&g, &st, &h, &water, &rocks, threads, progress)?;
     let mut kl = vec![[0u8, 0, 0, 0, 0, 0, 0, 255]; len];
     for c in 0..len {
@@ -3175,8 +3269,22 @@ mod tests {
 
     #[test]
     fn water_runs_down() {
-        let maps = build(CORPUS_SEED, 0, CORPUS_RADIUS_M, TEXELS, 1);
-        let grid = Grid::new(TEXELS, i64::from(CORPUS_RADIUS_M));
+        check_drainage(CORPUS_SEED, CORPUS_RADIUS_M, TEXELS, 1);
+    }
+
+    #[test]
+    #[ignore = "walks the drainage on three production grids"]
+    fn full_bodies_drain_after_shaping_the_coast() {
+        let radius = 1_000_000;
+        let n = 1 << (crate::Planet::lattice_level(radius) - super::super::TEXEL_SHIFT);
+        for seed in [CORPUS_SEED, CORPUS_SEED ^ 1, CORPUS_SEED ^ 0x1020_3040] {
+            check_drainage(seed, radius, n, 8);
+        }
+    }
+
+    fn check_drainage(seed: u64, radius: u32, n: usize, threads: usize) {
+        let maps = build(seed, 0, radius, n, threads);
+        let grid = Grid::new(n, i64::from(radius));
         let sinks: std::collections::BTreeMap<_, _> = maps
             .lakes
             .iter()
@@ -3194,13 +3302,22 @@ mod tests {
             }
             let has_lower = (0..8).any(|d| {
                 let t = grid.owner_of(grid.target(c, d));
-                maps.h[t] < h
+                grid.kind[t] != 0
+                    && maps.h[t] < h
                     && (water < 3
                         || maps.h[t] <= 0
                         || maps.water[t] >= water
                         || sinks.contains_key(&t))
+                    && sinks.get(&t).is_none_or(|&level| level < h)
             });
-            assert!(has_lower, "texel {c}, {h} mm, flow {water}");
+            assert!(
+                has_lower,
+                "seed {seed:x}, texel {c}, {h} mm, flow {water}; neighbours {:?}",
+                std::array::from_fn::<_, 8, _>(|d| {
+                    let t = grid.owner_of(grid.target(c, d));
+                    (maps.h[t], maps.water[t], sinks.get(&t))
+                })
+            );
             rivers += usize::from(water >= 3);
         }
         assert!(rivers > 0);

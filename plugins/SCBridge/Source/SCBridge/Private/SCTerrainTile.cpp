@@ -78,9 +78,12 @@ bool SCTerrainTile::Describe(const FSCTerrainTile& Tile, FSCDerivedMesh& Out, FS
     const bool bRadialSkirt = !Tile.BodyCentreCm.IsZero();
     const auto Vertex = [&](int32 X, int32 Y, double Drop) {
         const FVector DX = Place(X + 1, Y) - Place(X - 1, Y);
-        const FVector Normal = FVector::CrossProduct(DX, Place(X, Y + 1) - Place(X, Y - 1)).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::UpVector);
-        const FVector Tangent = (DX - Normal * FVector::DotProduct(DX, Normal)).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::ForwardVector);
         const FVector Here = Place(X, Y);
+        const int32 Post = Index(X, Y);
+        const FVector Normal = bRadialSkirt && Tile.RadialNormals.IsValidIndex(Post) && Tile.RadialNormals[Post]
+            ? (Here - Tile.BodyCentreCm).GetSafeNormal()
+            : FVector::CrossProduct(DX, Place(X, Y + 1) - Place(X, Y - 1)).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::UpVector);
+        const FVector Tangent = (DX - Normal * FVector::DotProduct(DX, Normal)).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::ForwardVector);
         const FVertexID Id = Mesh.CreateVertex();
         Positions[Id] = FVector3f(Here + (bRadialSkirt && Drop > 0.0 ? (Tile.BodyCentreCm - Here).GetSafeNormal() : -Normal) * Drop);
         const FVertexInstanceID Corner = Mesh.CreateVertexInstance(Id);
