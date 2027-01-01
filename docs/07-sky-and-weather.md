@@ -98,7 +98,7 @@ Remap the broad 3D noise from `1 − coverAtHeight` to full density, then erode 
 
 **Air.** One SkyAtmosphere on the anchor body, planet centre at the component (docs/06 §10). Its parameters come from the manifest; the importer reads air colours from the game's data as it reads heights today. Above the air the engine marches every pixel by itself. The aerial perspective volume ends at 96 km [P `SkyAtmosphereRendering.cpp:203`], enough up to 4.6 km of altitude [C]; above, its depth rises with altitude. With Earth's air on 1,000 km the air mass at the horizon is 0.40 of Earth's and twilight 2.5 times wider [C]: density and colours are set by eye.
 
-**The bottom sphere** ends the sun for every lit pixel, cloud and fog. A point below it gets no sun even at noon [P `SkyAtmosphereCommon.ush:262-266`]. A lower sphere can let the sun through after sunset, by about 1.1° for 200 m or 5.7° for 5 km on a 1,000 km body [C]. It lies 200 m below the sea surface, or 200 m below the lowest ground on a dry body. Terrain and the sea surface cast shadows above that sphere. E1 and E3 test against the ground height at the camera instead.
+**The bottom sphere** ends the sun for every lit pixel, cloud and fog. A point below it gets no sun even at noon [P `SkyAtmosphereCommon.ush:262-266`]. A lower sphere can let the sun through after sunset, by about 1.1° for 200 m or 5.7° for 5 km on a 1,000 km body [C]. It lies 200 m below the sea surface, or 200 m below the lowest ground on a dry body. Terrain casts shadows above that sphere. E1 and E3 test against the ground height at the camera instead.
 
 **The drawn forms of cloud.**
 

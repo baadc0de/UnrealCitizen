@@ -1,0 +1,65 @@
+#pragma once
+#include "SCSeaPatch.ush"
+
+float SCSeaGlintRank(Texture2D grain, SamplerState grainSampler, float2 uv)
+{
+    float r = grain.SampleLevel(grainSampler, uv, 0).r;
+    // The inverse mean includes bilinear filtering of the ranked film texture.
+    return 13.57 * smoothstep(0.72, 0.97, r);
+}
+
+float SCSeaGlintPattern(Texture2D grain, SamplerState grainSampler, int3 origin, float3 p,
+                        float3 up, float pixelM)
+{
+    float unresolved = smoothstep(36.0, 96.0, pixelM);
+    [branch] if (unresolved >= 1.0) return 1.0;
+    float octave = clamp(log2(max(pixelM, 0.002) * 112.0), -2.0, 12.0);
+    float scale = exp2(8.0 - floor(octave));
+    float3 q = frac(p * (0.5 * scale) + frac(float3(origin) * (0.5 * scale)));
+    float blend = smoothstep(0.0, 1.0, frac(octave));
+    float3 w = abs(up);
+    w = max(0.0, w - 0.80 * max(w.x, max(w.y, w.z)));
+    float spot = 0.0;
+    [branch] if (w.x > 0.0)
+        spot += w.x * lerp(SCSeaGlintRank(grain, grainSampler, 2.0 * q.yz + 0.31),
+                          SCSeaGlintRank(grain, grainSampler, q.yz + 0.31), blend);
+    [branch] if (w.y > 0.0)
+        spot += w.y * lerp(SCSeaGlintRank(grain, grainSampler, 2.0 * q.zx + 0.47),
+                          SCSeaGlintRank(grain, grainSampler, q.zx + 0.47), blend);
+    [branch] if (w.z > 0.0)
+        spot += w.z * lerp(SCSeaGlintRank(grain, grainSampler, 2.0 * q.xy + 0.72),
+                          SCSeaGlintRank(grain, grainSampler, q.xy + 0.72), blend);
+    return lerp(spot / (w.x + w.y + w.z), 1.0, unresolved);
+}
+
+float SCSeaGlintDensity(float tanSquared, float cosSquared, float variance)
+{
+    return exp(-tanSquared / variance) / (3.14159265 * variance * cosSquared * cosSquared);
+}
+
+float SCSeaGlintMasking(float cosine, float variance)
+{
+    return 2.0 * cosine / (cosine + sqrt(lerp(cosine * cosine, 1.0, variance)));
+}
+
+float SCSeaSunGlitter(Texture2D grain, SamplerState grainSampler, int3 origin,
+                      float3 p, float pixelM, float3 up, float3 n, float3 v, float3 s, float variance)
+{
+    float noV = dot(n, v);
+    float noL = dot(n, s);
+    [branch] if (min(noV, noL) <= 0.01) return 0.0;
+    float3 h = normalize(v + s);
+    float noH = dot(n, h);
+    float cosSquared = max(0.001, noH * noH);
+    float tanSquared = rcp(cosSquared) - 1.0;
+    float width = clamp(0.70 * variance + 0.0016, 0.0016, 0.18);
+    [branch] if (noH <= 0.0 || tanSquared > 9.0 * width) return 0.0;
+
+    // Both scales are fixed in body space. The footprint only blends their weights.
+    float spot = SCSeaGlintPattern(grain, grainSampler, origin, p, up, pixelM);
+
+    float grazing = 1.0 - saturate(dot(v, h));
+    float fresnel = 0.0204 + 0.9796 * grazing * grazing * grazing * grazing * grazing;
+    float masking = SCSeaGlintMasking(noV, width) * SCSeaGlintMasking(noL, width);
+    return SCSeaGlintDensity(tanSquared, cosSquared, width) * fresnel * masking * spot / (4.0 * noV);
+}

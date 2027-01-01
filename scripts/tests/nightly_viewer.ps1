@@ -50,8 +50,8 @@ try {
     & git -C $scratch -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'game change'
     $commit = & git -C $scratch rev-parse HEAD
 
-    $required = 'engine', 'engine-last', 'viewer-editor', 'gpu-window', 'gpu-editor', 'gpu-route', 'runtime-mesh', 'viewer-package', 'viewer-check', 'rust', 'ue-viewer'
-    foreach ($missing in 'engine', 'engine-last', 'viewer-check') {
+    $required = 'engine', 'engine-last', 'viewer-editor', 'gpu-window', 'gpu-editor', 'gpu-sea', 'gpu-route', 'runtime-mesh', 'viewer-package', 'viewer-check', 'rust', 'ue-viewer'
+    foreach ($missing in 'engine', 'engine-last', 'gpu-sea', 'viewer-check') {
         $passed = @($required | Where-Object { $_ -ne $missing })
         $release = Invoke-FixtureRelease
         if ($release.Line -notmatch 'requires passing gates' -or $release.Line -notmatch "\b$missing$" -or $calls.Count) {
