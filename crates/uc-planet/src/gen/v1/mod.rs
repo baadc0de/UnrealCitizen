@@ -1662,12 +1662,17 @@ impl Ground {
         }
         let mid = self.field[1].sample_at::<20>(p);
         let (mut big_choices, mut small) = ([PieceHit::default(); 4], [PieceHit::default(); 4]);
-        // A stamp's source samples need several rendered posts between them.
-        // At detail 18 a finest small sheet would put a rib inside one post.
-        let small_mip = u32::from(REFERENCE_DETAIL.saturating_sub(detail));
-        let mb = small_mip.saturating_sub(SMALL_SCALE_SHIFT).min(3);
+        // Keep the broad part of the small sheets at mid-distance. The narrow
+        // ribs need the finer tiles, whose spacing is below the sheet spacing.
+        let small_mip = match detail {
+            REFERENCE_DETAIL.. => 0,
+            19..=20 => 1,
+            18 => 2,
+            _ => 3,
+        };
+        let mb = u32::from(15u8.saturating_sub(detail));
         let nb = self.gather::<false>(f, (ti << 16) + qi, (tj << 16) + qj, &mut big_choices);
-        let ns = if small_mip <= 3 {
+        let ns = if u32::from(detail) >= 12 + SMALL_SCALE_SHIFT {
             self.gather::<true>(f, (ti << 16) + qi, (tj << 16) + qj, &mut small)
         } else {
             0
