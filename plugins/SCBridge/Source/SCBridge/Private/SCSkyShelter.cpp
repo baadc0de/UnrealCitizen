@@ -562,6 +562,8 @@ void FSCSkyShelter::DestroyCaptureActor()
         Actor->Destroy();
     CaptureActor.Reset();
     Capture.Reset();
+    CanopyCapture.Reset();
+    bCanopyCaptureActive = false;
     DebugOverlay.Reset();
     RenderTarget.Reset();
 }
@@ -732,6 +734,38 @@ uint64 FSCSkyShelter::ComputeVehicleFingerprint(UWorld& World, const FSCSkyShelt
     return Hash;
 }
 
+bool FSCSkyShelter::UpdateCanopyCapture(const FSCSkyShelterBasis& Window)
+{
+    const float Rain = FSCSkyPrecip::GetRainOverride().Get(WeatherState.RainIntensity);
+    const bool bWasActive = bCanopyCaptureActive;
+    bCanopyCaptureActive = false;
+    if (CVarCanopyRain.GetValueOnGameThread() == 0 || (CanopyRainCover <= 0.f && Rain <= 0.001f)) return false;
+    for (const auto& [Source, Proxy] : GlassProxies)
+    {
+        if (Source.IsValid() && Proxy.IsValid() && SphereOverlapsWindow(Source->Bounds, Window))
+        {
+            const TArray<float>& Data = Source->GetCustomPrimitiveData().Data;
+            if (Data.IsValidIndex(CanopyAxisDataIndex) && Data[CanopyAxisDataIndex] > 0) { bCanopyCaptureActive = true; break; }
+        }
+    }
+    if (!bCanopyCaptureActive) return false;
+    if (!CanopyCapture.IsValid())
+    {
+        auto* Target = LoadObject<UTextureRenderTarget2D>(nullptr,
+            TEXT("/SCBridge/Materials/RT_SC_CanopyShelter.RT_SC_CanopyShelter"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+        if (!Target) { bCanopyCaptureActive = false; return false; }
+        auto* Cap = DuplicateObject<USceneCaptureComponent2D>(Capture.Get(), CaptureActor.Get(), TEXT("CanopyShelter"));
+        Cap->TextureTarget = Target;
+        Cap->bCaptureEveryFrame = false;
+        Cap->ProfilingEventName = TEXT("SCCanopyShelter");
+        CaptureActor->AddInstanceComponent(Cap);
+        Cap->RegisterComponent();
+        Cap->ShowFlags = Capture->ShowFlags;
+        CanopyCapture = Cap;
+    }
+    return !bWasActive;
+}
+
 void FSCSkyShelter::UpdateView(const FVector& ViewPosition, double NowSec, bool bImmediateCapture)
 {
     LastViewPosition = ViewPosition;
@@ -766,9 +800,10 @@ void FSCSkyShelter::UpdateView(const FVector& ViewPosition, double NowSec, bool 
     Cap->bCaptureEveryFrame = bEveryFrame;
 
     if (bVehiclesChanged || !bHasCapturedOnce) SyncGlassProxies(*World);
+    const bool bCanopyStarted = UpdateCanopyCapture(Window);
     if (CanopyRainCover > 0.f && CVarCanopyRain.GetValueOnGameThread() != 0) UpdateCanopyAir();
 
-    if (bImmediate || bMoverDue || bPeriodicDue || bFlushDeferred || bEveryFrame)
+    if (bImmediate || bMoverDue || bPeriodicDue || bFlushDeferred || bEveryFrame || bCanopyStarted)
     {
         LastVehicleHash = VehicleHash;
         TriggerCapture(*World, Snapped, Window.Up, TimeSec, bImmediateCapture);
@@ -809,6 +844,17 @@ void FSCSkyShelter::TriggerCapture(UWorld& World, const FVector& SnappedOrigin, 
         bDeferredPending = false;
     }
 
+    if (USceneCaptureComponent2D* Opaque = CanopyCapture.Get(); Opaque && bCanopyCaptureActive)
+    {
+        // The particle depth includes glazing. Its proxy must not be a roof for the glass that it represents.
+        Opaque->HiddenComponents.Reset();
+        for (const auto& Entry : GlassProxies)
+            if (auto* Proxy = Entry.Value.Get()) Opaque->HideComponent(Proxy);
+        Opaque->SetWorldLocationAndRotation(Basis.CameraLocation(), Basis.CameraRotation());
+        if (bImmediateCapture) Opaque->CaptureScene();
+        else Opaque->CaptureSceneDeferred();
+    }
+
     ++CaptureCount;
     LastCaptureTimeSec = NowSec;
     bCaptureActive = true;
@@ -838,7 +884,7 @@ void FSCSkyShelter::PushParameters(UWorld& World, bool bActive)
     const bool bRaining = bActive && Rain > 0.001f && WeatherState.SnowIntensity <= 0.001f;
     if (bRaining) CanopyRainCover = FMath::Lerp(0.35f, 1.f, FMath::SmoothStep(0.25f, 1.f, Rain));
     else if (!bActive || Wet <= 0.001f) CanopyRainCover = 0.f;
-    const float CanopyWetness = CVarCanopyRain.GetValueOnGameThread() != 0
+    const float CanopyWetness = bCanopyCaptureActive && CVarCanopyRain.GetValueOnGameThread() != 0
         ? CanopyRainCover * FMath::Max(Wet, bRaining ? 0.3f * Rain : 0.f) : 0.f;
     bParametersPushed = true;
     FVector3f OriginHi, OriginLo;

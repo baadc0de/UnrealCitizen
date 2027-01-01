@@ -1061,20 +1061,7 @@ float2 uv = float2(dot(Rel, Right), dot(Rel, Forward)) * InvWidth + 0.5;
 [branch] if (any(uv <= 0) || any(uv >= 1)) return 0;
 float depth = Top - dot(Rel, Up);
 float roof = Shelter.SampleLevel(ShelterSampler, uv, 0).r;
-// The depth texel is at its centre. Compare with the pane's tangent there when the first test is close.
-[branch] if (depth - roof > Bias)
-{
-    uint width, height;
-    Shelter.GetDimensions(width, height);
-    float2 size = float2(width, height);
-    float2 delta = ((floor(uv * size) + 0.5) / size - uv) / InvWidth;
-    float3 normal = normalize(cross(localDx, localDy));
-    float3 localUp = WSMultiplyVector(Up, GetWorldToInstance(Parameters));
-    float3 across = WSMultiplyVector(delta.x * Right + delta.y * Forward, GetWorldToInstance(Parameters));
-    float upDot = dot(normal, localUp);
-    float rise = abs(upDot) > 0.10 ? clamp(-dot(normal, across) / upDot, -22, 22) : 0;
-    if (depth - roof - rise > Bias) return 0;
-}
+[branch] if (depth - roof > Bias) return 0;
 // Some panes overlap the trim. Keep the drops off it but still suppress pane dispersion there.
 float clearance = SceneZ - PixelZ;
 float paneWet = smoothstep(0.001, 0.18, Amount);
@@ -1208,7 +1195,7 @@ def canopy_rain(g, scene_z, pixel_z):
     run = (g.node(unreal.MaterialExpressionVectorParameter, parameter_name="CanopyRun",
                   default_value=unreal.LinearColor(0, 0, 0, 0), use_custom_primitive_data=True,
                   primitive_data_index=28), "RGBA")
-    shelter = (g.node(unreal.MaterialExpressionTextureObject, texture=Graph.shelter_rt, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), "")
+    shelter = (g.node(unreal.MaterialExpressionTextureObject, texture=Graph.canopy_shelter_rt, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), "")
 
     def atlas(name, make_png, mipmaps):
         return (g.node(unreal.MaterialExpressionTextureObject, texture=canopy_atlas(name, make_png, mipmaps),
@@ -3412,11 +3399,11 @@ def weather_collection():
     return mpc
 
 
-def shelter_render_target():
-    """RT_SC_SkyShelter: 512x512 R32f orthographic SceneDepth target written by FSCSkyShelter (WP-Y6)."""
-    if ONLY and eal.does_asset_exist(ROOT + "/RT_SC_SkyShelter"):
-        return unreal.load_asset(ROOT + "/RT_SC_SkyShelter")
-    rt = tools.create_asset("RT_SC_SkyShelter", ROOT, unreal.TextureRenderTarget2D, unreal.TextureRenderTargetFactoryNew())
+def shelter_render_target(name):
+    """512x512 R32f orthographic SceneDepth target written by FSCSkyShelter."""
+    if ONLY and eal.does_asset_exist(ROOT + "/" + name):
+        return unreal.load_asset(ROOT + "/" + name)
+    rt = tools.create_asset(name, ROOT, unreal.TextureRenderTarget2D, unreal.TextureRenderTargetFactoryNew())
     rt.set_editor_property("render_target_format", unreal.TextureRenderTargetFormat.RTF_R32F)
     rt.set_editor_property("size_x", 512)
     rt.set_editor_property("size_y", 512)
@@ -4240,7 +4227,8 @@ def weather_surface_function():
 Graph.dirt_collection = dirt_collection()
 Graph.wind_collection = wind_collection()
 Graph.weather_collection = weather_collection()
-Graph.shelter_rt = shelter_render_target()
+Graph.shelter_rt = shelter_render_target("RT_SC_SkyShelter")
+Graph.canopy_shelter_rt = shelter_render_target("RT_SC_CanopyShelter")
 Graph.weather_function = weather_surface_function()
 Graph.white = default_texture("T_SC_White", (255, 255, 255, 255), True, unreal.TextureCompressionSettings.TC_DEFAULT)
 Graph.white_linear = default_texture("T_SC_WhiteLinear", (255, 255, 255, 255), False, unreal.TextureCompressionSettings.TC_MASKS)

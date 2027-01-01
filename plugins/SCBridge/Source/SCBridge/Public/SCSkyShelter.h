@@ -153,6 +153,7 @@ private:
     void SyncGlassProxies(UWorld& World);
     void DestroyGlassProxies();
     void UpdateCanopyAir();
+    bool UpdateCanopyCapture(const FSCSkyShelterBasis& Window);
     uint64 ComputeVehicleFingerprint(UWorld& World, const FSCSkyShelterBasis& Window) const;
     void TriggerCapture(UWorld& World, const FVector& SnappedOrigin, const FVector& Up, double NowSec, bool bImmediateCapture);
     void PushParameters(UWorld& World, bool bActive);
@@ -163,6 +164,7 @@ private:
     TWeakObjectPtr<AActor> CaptureActor;
     TWeakObjectPtr<USceneCaptureComponent2D> Capture;
     TWeakObjectPtr<UTextureRenderTarget2D> RenderTarget;
+    TWeakObjectPtr<USceneCaptureComponent2D> CanopyCapture;
     TWeakObjectPtr<UPostProcessComponent> DebugOverlay;
     TMap<TWeakObjectPtr<UStaticMeshComponent>, TWeakObjectPtr<UStaticMeshComponent>> GlassProxies;
     struct FShipMotion
@@ -189,5 +191,6 @@ private:
     bool bDeferredPending = false;
     bool bParametersPushed = false;
     float CanopyRainCover = 0.f;
+    bool bCanopyCaptureActive = false;
     FDelegateHandle DebugToggleHandle;
 };

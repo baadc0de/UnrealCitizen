@@ -2,9 +2,11 @@
 
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PostProcessComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
 #include "Components/VolumetricCloudComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "Engine/Texture.h"
 #include "Engine/World.h"
 #include "SCVehicle.h"
@@ -59,6 +61,15 @@ bool FSCSkyCanopyRainTest::RunTest(const FString&)
     Shelter.Apply(*World, Storm);
     Shelter.UpdateView(FVector(0, 0, 200), 1.0, true);
     Shelter.UpdateView(FVector(0, 0, 200), 2.0, true);
+    auto* RainDepth = Shelter.GetCapture();
+    if (!TestNotNull(TEXT("particle shelter capture"), RainDepth)) return false;
+    const auto Captures = TInlineComponentArray<USceneCaptureComponent2D*>(RainDepth->GetOwner());
+    const auto* CanopyDepth = Captures.FindByPredicate([RainDepth](const USceneCaptureComponent2D* Capture) {
+        return Capture != RainDepth;
+    });
+    if (!TestNotNull(TEXT("glass has a separate opaque shelter depth"), CanopyDepth)) return false;
+    TestEqual(TEXT("wet pane capture excludes glazing proxies"), (*CanopyDepth)->HiddenComponents.Num(), Shelter.GetGlassProxyCount());
+    TestEqual(TEXT("wet pane capture writes the bound canopy target"), GetNameSafe((*CanopyDepth)->TextureTarget), FString(TEXT("RT_SC_CanopyShelter")));
     TestTrue(TEXT("the exterior instances receive a pane axis"), CPD(Outer, 32) > 0);
     TestEqual(TEXT("the interior instances receive no pane axis"), CPD(Inner, 32), 0.f);
     TestTrue(TEXT("stationary flow is written in world space for each pane instance to project"),
@@ -89,7 +100,7 @@ bool FSCSkyCanopyRainTest::RunTest(const FString&)
     const FString& Code = CanopyExpression->Code;
     TestTrue(TEXT("dry, inner and Low panes branch before the shelter sample"),
         Code.Find(TEXT("|| Active <= 0.5 || Axis < 0.5")) < Code.Find(TEXT("Shelter.SampleLevel")) &&
-        Code.Contains(TEXT("if (depth - roof - rise > Bias) return 0")));
+        Code.Contains(TEXT("if (depth - roof > Bias) return 0")));
     TestTrue(TEXT("saved shelter uses each pixel height"), Code.Contains(TEXT("float depth = Top - dot(Rel, Up)")));
     const int32 Derivative = Code.Find(TEXT("ddx(Local)"));
     TestTrue(TEXT("instance derivatives precede divergent decisions and are projected afterwards"),
@@ -101,7 +112,7 @@ bool FSCSkyCanopyRainTest::RunTest(const FString&)
     const auto* Atlas = Beads ? Cast<UMaterialExpressionTextureObject>(Beads->Input.Expression) : nullptr;
     TestTrue(TEXT("canopy samples the generated lens atlas after the roof check"),
         Atlas && GetNameSafe(Atlas->Texture) == TEXT("T_SC_CanopyBeads") &&
-        Code.Find(TEXT("Beads.Sample")) > Code.Find(TEXT("if (depth - roof - rise > Bias) return 0")));
+        Code.Find(TEXT("Beads.Sample")) > Code.Find(TEXT("if (depth - roof > Bias) return 0")));
     const int32 TrimGuard = Code.Find(TEXT("if (clearance < 25) return float4(0, 0, 0, paneWet)"));
     TestTrue(TEXT("trim close behind the glass suppresses wet optics"),
         TrimGuard != INDEX_NONE && TrimGuard < Code.Find(TEXT("Beads.Sample")));
