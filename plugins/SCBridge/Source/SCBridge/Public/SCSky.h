@@ -2,6 +2,7 @@
 // who installs it says where the sun stands.
 #pragma once
 #include "CoreMinimal.h"
+#include "SCSkyPrecip.h"
 #include "SCSkyShelter.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
@@ -85,7 +86,7 @@ public:
     void SetBody(const FSCSkyBody& Body);
     void ApplyBody(const FVector& CameraCm, const FVector& WantedSun, float Lux);
     /** Updates view-centred sky state (shelter height capture around the camera). */
-    void UpdateView(const FVector& Position);
+    void UpdateView(const FVector& Position, bool bImmediateShelter = false);
     /** Destroys what Install made and puts back what it changed. */
     void Remove();
 
@@ -96,9 +97,14 @@ public:
     UExponentialHeightFogComponent* GetFog() const;
     FSCSkyShelter& GetShelter() { return Shelter; }
     const FSCSkyShelter& GetShelter() const { return Shelter; }
+    FSCSkyPrecip& GetPrecip() { return Precip; }
+    const FSCSkyPrecip& GetPrecip() const { return Precip; }
     float CoverAbove(const FVector& Position) const;
     /** The direction to the sun that is drawn after Shown when Wanted is asked for: Shown until the two are a step apart. */
     static FVector Step(const FVector& Shown, const FVector& Wanted);
+    /** Physical scene-linear sky ambient radiance (cd/m2) from sun, sky light and cloud weather; strictly 0 at night. */
+    static FLinearColor ComputeSkyAmbient(const FSCSkyState& State, float SunIntensityLux, float SkyLightIntensity,
+                                          const FLinearColor& SkyLightColor);
 
 private:
     void Install(UWorld& World, const FVector* BodyCamera);
@@ -131,6 +137,8 @@ private:
     TArray<TWeakObjectPtr<AActor>> Made;
     TArray<TFunction<void()>> PutBack;
     TOptional<FVector> ToSun;
+    FLinearColor CachedSkyAmbient = FLinearColor(0.f, 0.f, 0.f, 0.f);
     TSharedPtr<class FSCStoredLight> StoredLight;
     FSCSkyShelter Shelter;
+    FSCSkyPrecip Precip;
 };

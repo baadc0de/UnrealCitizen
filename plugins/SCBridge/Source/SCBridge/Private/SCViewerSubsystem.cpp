@@ -868,7 +868,7 @@ void USCViewerSubsystem::SetSpace(bool bInSpace)
 void USCViewerSubsystem::SetSun(float Height, float Heading, bool bSave)
 {
     USCViewerSettings* Settings = USCViewerSettings::Get();
-    Settings->SunHeight = FMath::Clamp(Height, 0.f, FSCOutdoors::NoonHeight);
+    Settings->SunHeight = FMath::Clamp(Height, FSCOutdoors::NightHeight, FSCOutdoors::NoonHeight);
     Settings->SunHeading = FRotator::ClampAxis(Heading);
     if (Outdoors) Outdoors->SetSun(Settings->SunHeight, Settings->SunHeading);
     if (bSave) Settings->Save();
@@ -1955,9 +1955,14 @@ void USCViewerSubsystem::PollClientPanic()
     UE_LOGF(LogSCViewer, Error, "VIEWER_ARCHIVE_LOST %ls", *Error.ToString());
 }
 
+void USCViewerSubsystem::SyncOutdoorsForCapture(const FVector& Eye)
+{
+    if (Outdoors) Outdoors->UpdateView(Eye, /*bImmediateShelter=*/true);
+}
+
 bool USCViewerSubsystem::Tick(float)
 {
-    if (Outdoors && GetViewerWorld())
+    if (Outdoors && !bOutdoorsCaptureDriven && GetViewerWorld())
         if (APlayerController* Player = GetViewerWorld()->GetFirstPlayerController())
         {
             FVector Eye;

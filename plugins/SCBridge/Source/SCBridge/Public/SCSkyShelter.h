@@ -61,6 +61,8 @@ struct SCBRIDGE_API FSCSkyWeatherState
     float SnowIntensity = 0.f;
     float WeatherTime = 0.f;
     FVector WindCmS = FVector::ZeroVector;
+    /** Scene-linear sky ambient radiance (cd/m2) driven by FSCSky so falling drops match sky light (0 at night). */
+    FLinearColor SkyAmbient = FLinearColor(0.f, 0.f, 0.f, 0.f);
 };
 
 /**
@@ -92,12 +94,16 @@ public:
 
     ~FSCSkyShelter() { Remove(); }
 
+    /** Kind of scene capture requested by the most recent UpdateView call. */
+    enum class ECaptureRequest : uint8 { None, Deferred, Immediate };
+
     /** Called by FSCSky::Apply on behalf of the active weather. Zeroes MPC_SCWeather and removes capture when inactive. */
     void Apply(UWorld& World, const FSCSkyState& State);
     /** Updates live weather amounts (wetness, rain, time) without re-applying clouds/sun/rays. */
     void UpdateWeather(UWorld& World, const FSCSkyWeatherState& Weather);
-    /** Called every view tick while a sky is installed; NowSec < 0 reads World.GetTimeSeconds(). */
-    void UpdateView(const FVector& ViewPosition, double NowSec = -1.0);
+    /** Called every view tick while a sky is installed; NowSec < 0 reads World.GetTimeSeconds().
+     *  bImmediateCapture is for offline /render frames so RT_SC_SkyShelter matches the new origin before frame captures run. */
+    void UpdateView(const FVector& ViewPosition, double NowSec = -1.0, bool bImmediateCapture = false);
     /** Destroys capture actor, exterior glass proxies and debug overlay, and zeroes MPC_SCWeather. */
     void Remove();
 
@@ -113,6 +119,7 @@ public:
     UTextureRenderTarget2D* GetRenderTarget() const { return RenderTarget.Get(); }
     UPostProcessComponent* GetDebugPostProcess() const { return DebugOverlay.Get(); }
     int32 GetCaptureCount() const { return CaptureCount; }
+    ECaptureRequest GetLastCaptureRequest() const { return LastCaptureRequest; }
     int32 GetGlassProxyCount() const { return GlassProxies.Num(); }
 
     /** Puddle roughness floor for the given sg.ReflectionQuality (0..4) and weather low flag; degrades below Epic (@3). */
@@ -120,6 +127,8 @@ public:
     /** Session wetness override (sc.Weather.Wetness); unset restores normal weather wetting/drying. */
     static void SetWetnessOverride(TOptional<float> Value);
     static TOptional<float> GetWetnessOverride();
+    /** Re-evaluates capture activation on all live shelters (e.g. when sc.Weather.Rain overrides rain in dry weather). */
+    static void RefreshAll();
     /** Effective wetness reported by sc.Weather.Wetness (0 when no sky is active, e.g. in hangars or empty studio). */
     static float GetReportedWetness();
     /** Evaluates porous-ground wetting/drying curves (matching MF_SC_WeatherSurface) for continuity tests. */
@@ -143,7 +152,7 @@ private:
     void SyncGlassProxies(UWorld& World);
     void DestroyGlassProxies();
     uint64 ComputeVehicleFingerprint(UWorld& World, const FSCSkyShelterBasis& Window) const;
-    void TriggerCapture(UWorld& World, const FVector& SnappedOrigin, const FVector& Up, double NowSec);
+    void TriggerCapture(UWorld& World, const FVector& SnappedOrigin, const FVector& Up, double NowSec, bool bImmediateCapture);
     void PushParameters(UWorld& World, bool bActive) const;
     void ApplyDebugOverlay(UWorld& World, bool bShow);
 
@@ -161,10 +170,12 @@ private:
     uint64 LastVehicleHash = 0;
     double LastCaptureTimeSec = -1e9;
     int32 CaptureCount = 0;
+    ECaptureRequest LastCaptureRequest = ECaptureRequest::None;
     bool bSkyOn = false;
     bool bHasView = false;
     bool bCaptureActive = false;
     bool bForceRecapture = false;
     bool bHasCapturedOnce = false;
+    bool bDeferredPending = false;
     FDelegateHandle DebugToggleHandle;
 };
