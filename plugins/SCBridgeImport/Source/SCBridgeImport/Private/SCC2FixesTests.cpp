@@ -1948,9 +1948,15 @@ bool FSCPlacedDoorSwitchTest::RunTest(const FString&)
     TMap<FString, FSCLiftBuildPart> Parts;
     Parts.Add(Placement.EntityId, {Switch, nullptr});
     FSCInteriorEntity& Broken = Interior.Entities.AddDefaulted_GetRef();
-    Broken.EntityId = TEXT("broken");
+    Broken.EntityId = TEXT("broken-switch");
     Broken.ItemPortLinks = {{TEXT("Raise"), TEXT("missing"), TEXT("Open")}, {TEXT("Lower"), TEXT("missing"), TEXT("Close")}};
-    AddExpectedError(TEXT("SWITCH_PORT source=broken"), EAutomationExpectedErrorFlags::Contains, 1);
+    FSCInteractionPoint& Point = Broken.InteractionPoints.AddDefaulted_GetRef();
+    Point.Radius = 2.f;
+    Point.Interactions = {{TEXT("Raise"), TEXT("Raise hatch"), true}};
+    FSCInteriorEntity& Relay = Interior.Entities.AddDefaulted_GetRef();
+    Relay.EntityId = TEXT("broken-relay");
+    Relay.ItemPortLinks = {{TEXT("Raise"), TEXT("missing"), TEXT("Open")}};
+    AddExpectedError(TEXT("SWITCH_PORT source=broken-"), EAutomationExpectedErrorFlags::Contains, 1);
     SCVehicleLifts::BuildInteriorLifts(V, 0, Interior, V->GetRootComponent(), false, Parts);
     V->BuildExploration();
 

@@ -1220,12 +1220,15 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
         Panel.bPortSwitch = true;
         return Panel;
     };
+    auto HasChoices = [](const TArray<FSCInteractionPoint>& Points) {
+        return Points.ContainsByPredicate([](const FSCInteractionPoint& Point) { return !Point.Interactions.IsEmpty(); });
+    };
     for (const FSCSceneInstance& P : Interior.Placements)
     {
         if (P.EntityId.IsEmpty() || P.Door.bValid || P.ItemPortLinks.IsEmpty()) continue;
         const FSCLiftBuildPart* Part = Parts.Find(P.EntityId);
         const TSet<FName> Slots = BindPorts(P.EntityId, P.ItemPortLinks);
-        if (Slots.IsEmpty() && !(Part && V->DoorControls.Contains(Part->Anchor)))
+        if (Slots.IsEmpty() && HasChoices(P.InteractionPoints) && !(Part && V->DoorControls.Contains(Part->Anchor)))
             UE_LOGF(LogSCLiftLinks, Warning, "SWITCH_PORT source=%ls (%ls): no usable item-port links", *P.EntityId, *P.SocEntityName);
         if (!Part || !Part->Anchor || V->DoorControls.Contains(Part->Anchor)) continue;
         ASCVehicle::FLiftPanel Panel = PortSwitch(P.EntityId, P.SocEntityName);
@@ -1245,7 +1248,8 @@ void SCVehicleLifts::BuildInteriorLifts(ASCVehicle* V, int32 InteriorIndex, cons
         const TSet<FName> Slots = BindPorts(Entity.EntityId, Entity.ItemPortLinks);
         if (Slots.IsEmpty())
         {
-            UE_LOGF(LogSCLiftLinks, Warning, "SWITCH_PORT source=%ls (%ls): no usable item-port links", *Entity.EntityId, *Entity.EntityName);
+            if (HasChoices(Entity.InteractionPoints))
+                UE_LOGF(LogSCLiftLinks, Warning, "SWITCH_PORT source=%ls (%ls): no usable item-port links", *Entity.EntityId, *Entity.EntityName);
             continue;
         }
         for (const FSCInteractionPoint& Point : Entity.InteractionPoints)
