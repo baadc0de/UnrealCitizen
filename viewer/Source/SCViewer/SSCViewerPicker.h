@@ -83,8 +83,10 @@ public:
     static TFunction<void()> RowClick(TFunction<void(const FString&, int32)> Pick, const FString& Id, int32 RowSession);
 
 private:
+    friend class FSCSunHeightTest;
     friend class FSCSunWeatherTest;
-    static TSharedRef<SWidget> MakeWeatherRow(TFunction<void(ESCSkyWeather)> Select);
+    static FVector2f SunHeightRange();
+    static TSharedRef<SWidget> MakeWeatherRow(TAttribute<ESCSkyWeather> Active, TFunction<void(ESCSkyWeather)> Select);
     struct FList
     {
         TArray<FEntry> All, Shown;
@@ -104,7 +106,7 @@ private:
     /** The lists' current rows (environment, vehicle, paint) scrolled into view. */
     void RevealCurrent();
     void RestoreScreenMessages();
-    /** The sun of the place Outdoors: from noon to sunset, and where it stands. */
+    /** The sun of the place Outdoors, from noon to night. */
     TSharedRef<SWidget> MakeSunPanel();
     TSharedRef<SWidget> MakeBiomeChoice();
 

@@ -8,6 +8,8 @@
 #include "SCMeshes.h"
 #include "SCTerrainTile.h"
 
+class UDirectionalLightComponent;
+
 namespace SCRuntimeMeshTest
 {
 /** The kinds the command knows; WP-W9 B adds `rings`. Anything else, and any option the command does not know, refuses in one line. */
@@ -33,6 +35,9 @@ struct FOptions
     FString OutPath;               ///< `out=`: where `rings` writes its pictures and the frames of its views (rings.csv)
     FString MaterialPath;          ///< `material=`
 
+    bool UsesPlanetTiles() const { return bPlanet || Kind == EKind::Rings; }
+    const TCHAR* IgnoredMeshOptions() const { return UsesPlanetTiles() ? TEXT("collision,cards,fallback,field") : TEXT(""); }
+
     /** The kind as it was given, for the log's title. */
     const TCHAR* KindWord() const
     {
@@ -47,6 +52,15 @@ struct FOptions
         }
         return TEXT("?");
     }
+};
+
+struct FSunTurn
+{
+    void Take(UDirectionalLightComponent& Light);
+    void Restore();
+private:
+    TWeakObjectPtr<UDirectionalLightComponent> Sun;
+    FQuat Original = FQuat::Identity;
 };
 
 /** The one line the command says when it refuses (an unknown kind, an unknown option, a value it cannot read). */

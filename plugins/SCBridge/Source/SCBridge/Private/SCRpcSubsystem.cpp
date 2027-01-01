@@ -784,7 +784,7 @@ private:
             else if (Action == TEXT("cancel")) V->CancelOutdoorsBiome();
             else if (!Action.IsEmpty()) return Respond(Done, Error(TEXT("Choose requires a biome. Other actions are build, defer and cancel.")));
             else if (Biome) V->SetOutdoorsBiome(*Biome);
-            if (Weather) V->SetWeather(*Weather, USCViewerSettings::Get()->bLowCloudQuality, false);
+            if (Weather) V->SetWeather(Weather, {}, false);
             if (bHour)
             {
                 const FRotator Rotation = FSCOutdoors::SunAtHour(Hour);
@@ -805,9 +805,8 @@ private:
         Bind(TEXT("/sky"), [this](auto& B, auto& Done) {
             USCViewerSubsystem* V = Viewer();
             if (!V) return Respond(Done, Error(TEXT("no viewer")));
-            const USCViewerSettings* S = USCViewerSettings::Get();
-            ESCSkyWeather Weather = FSCOutdoors::ParseWeather(S->OutdoorsWeather).Get(ESCSkyWeather::Clear);
-            bool bLow = S->bLowCloudQuality;
+            TOptional<ESCSkyWeather> Weather;
+            TOptional<bool> Low;
             TOptional<double> CloudTime;
             const bool bSave = Flag(B, TEXT("save"), true);
             bool bInstant = false;
@@ -817,10 +816,15 @@ private:
             {
                 const auto Choice = FSCOutdoors::ParseWeather(Str(B, TEXT("weather")));
                 if (!Choice) return Respond(Done, Error(TEXT("weather: clear, broken, deck, storm, snow or blizzard")));
-                Weather = *Choice;
+                Weather = Choice;
             }
-            if (B->HasField(TEXT("low_cloud_quality")) && !B->TryGetBoolField(TEXT("low_cloud_quality"), bLow))
-                return Respond(Done, Error(TEXT("low_cloud_quality requires a boolean")));
+            if (B->HasField(TEXT("low_cloud_quality")))
+            {
+                bool bLow;
+                if (!B->TryGetBoolField(TEXT("low_cloud_quality"), bLow))
+                    return Respond(Done, Error(TEXT("low_cloud_quality requires a boolean")));
+                Low = bLow;
+            }
             if (B->HasField(TEXT("cloud_time")))
             {
                 double Seconds;
@@ -828,16 +832,25 @@ private:
                     return Respond(Done, Error(TEXT("cloud_time requires nonnegative seconds")));
                 CloudTime = Seconds;
             }
-            if (B->HasField(TEXT("sun_height")) || B->HasField(TEXT("sun_heading")))
-                V->SetSun(float(Num(B, TEXT("sun_height"), S->SunHeight)), float(Num(B, TEXT("sun_heading"), S->SunHeading)), bSave);
-            if (B->HasField(TEXT("weather")) || B->HasField(TEXT("low_cloud_quality")) || CloudTime.IsSet() || bInstant)
-                V->SetWeather(Weather, bLow, bSave, CloudTime, bInstant);
+            TOptional<float> Height, Heading;
+            const struct { const TCHAR* Key; TOptional<float>& Field; } Angles[] = {
+                {TEXT("sun_height"), Height}, {TEXT("sun_heading"), Heading}};
+            for (const auto& [Key, Field] : Angles)
+            {
+                if (!B->HasField(Key)) continue;
+                double Value;
+                if (!B->TryGetNumberField(Key, Value) || !FMath::IsFinite(float(Value)))
+                    return Respond(Done, Error(FString(Key) + TEXT(" requires finite degrees")));
+                Field = float(Value);
+            }
+            if (Height || Heading) V->SetSun(Height, Heading, bSave);
+            if (Weather || Low || CloudTime || bInstant) V->SetWeather(Weather, Low, bSave, CloudTime, bInstant);
             FObj O = Ok();
             O->SetBoolField(TEXT("outdoors"), V->IsOutdoors());
-            O->SetNumberField(TEXT("sun_height"), S->SunHeight);
-            O->SetNumberField(TEXT("sun_heading"), S->SunHeading);
-            O->SetStringField(TEXT("weather"), FSCOutdoors::WeatherId(Weather));
-            O->SetBoolField(TEXT("low_cloud_quality"), bLow);
+            O->SetNumberField(TEXT("sun_height"), V->GetSunHeight());
+            O->SetNumberField(TEXT("sun_heading"), V->GetSunHeading());
+            O->SetStringField(TEXT("weather"), FSCOutdoors::WeatherId(V->GetWeather()));
+            O->SetBoolField(TEXT("low_cloud_quality"), V->IsLowCloudQuality());
             Respond(Done, O);
         });
         // The application's routes (SCRpcExtension.h; UnrealCitizen: /cargo, /ship, /garage).
