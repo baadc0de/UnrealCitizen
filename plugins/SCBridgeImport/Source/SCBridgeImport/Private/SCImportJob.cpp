@@ -3153,7 +3153,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
     Result.TotalSeconds = FPlatformTime::Seconds() - Start;
     if (!MeshCacheNamespace.IsEmpty())
     {
-        const bool bCommitted = CacheFlush.Get();
+        const bool bCommitted = CacheFlush.IsValid() && CacheFlush.Get();
         UE_LOGF(LogSCImport, Display, "PROCESSED_CACHE meshes_hit=%d mesh_builds=%d collision_builds=%d manifest_written=%d nanite_streamable=%d nanite_demand_paged=%d",
             Result.CachedMeshes, Result.MeshBuilds, Result.CollisionBuilds, bCommitted, CachedNaniteStreamable, CachedNaniteDemandPaged);
     }
