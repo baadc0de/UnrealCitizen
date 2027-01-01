@@ -5,7 +5,9 @@ use crate::{CancelToken, DecomposedOptions, Session};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::Value;
-use starbreaker_3d::planet::biome::{layer_textures, medium_normal_path};
+use starbreaker_3d::planet::biome::{
+    layer_textures, medium_normal_path, projection_layer_textures,
+};
 use starbreaker_3d::{
     DecomposedExport, ExportKind, ExportedFile, ExportedFileKind, GlossFile, LooseTextures,
     PlacedMesh, placed_meshes_to_decomposed_with_progress,
@@ -180,7 +182,12 @@ impl Session {
         let projection = kit.body.iter_mut().flat_map(|body| &mut body.projection);
         for layer in kit.ground.iter_mut().chain(projection) {
             self.checkpoint(cancel, 0.85, "Exporting kit ground textures")?;
-            let sources = layer_textures(&layer.texture.to_ascii_lowercase(), None)?;
+            let diffuse = layer.texture.to_ascii_lowercase();
+            let sources = if layer.usage == "biplanar" {
+                projection_layer_textures(&diffuse)?
+            } else {
+                layer_textures(&diffuse, None)?
+            };
             layer.color = textures.picture(&sources.diffuse);
             layer.normal = textures.normal(&sources.normal);
             layer.smoothness = match textures.gloss(&sources.normal) {

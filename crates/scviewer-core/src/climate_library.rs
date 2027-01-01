@@ -241,6 +241,8 @@ struct Variant {
     weight: u32,
     stages: [u32; 2],
     cover: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    harvestable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     spawn_on_water: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -515,6 +517,7 @@ impl Variant {
                 [0, 0]
             },
             cover,
+            harvestable: false,
             spawn_on_water: None,
             biome_tag,
             canopy_mm,
@@ -565,11 +568,13 @@ fn species(guid: String, r: &mut Fields<'_>, key: Option<&Key>) -> Option<Specie
                 value,
                 missing: r.missing,
             };
-            if v.get::<String>("ePromotionType")? == "eHarvestable" {
+            let harvestable = v.get::<String>("ePromotionType")? == "eHarvestable";
+            if harvestable && key.is_some() {
                 return None;
             }
             let mut variant = Variant::read(&mut v, true)?;
             if key.is_none() {
+                variant.harvestable = harvestable;
                 variant.spawn_on_water = v.get("bSpawnOceanSurface");
             }
             Some(variant)

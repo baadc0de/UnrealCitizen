@@ -13,7 +13,7 @@ assets), 5 soils (0 coastal sand, 1 arid sand → sand texture set; 2 semi-arid,
 regions (exclusion bitmask only), temperature −10..40 °C, rain 0..2,500 mm/yr, elevation −10..7,000 m, and soil depth 0..2.0 m. It has
 32 ground-layer slots (19 close: 5 scree, 2 bedrock, 5 sand, 5 soil, 2 snow; 6 distant shading classes; 7 empty), 2 biplanar cliff
 layers, 8 unique medium macro normals, 29 plant species (27 identified across 218 meshes; 24 exported via `scviewer kit`; 2 GUIDs
-unreachable at zero slope/rock and unmatched by filename), and 15 rocks (11 exported). Each 2048² ground layer (4 DDS maps: BC1 colour,
+unresolved in the point-export study), and 15 rocks (11 exported). Each 2048² ground layer (4 DDS maps: BC1 colour,
 BC5 normal, BC4 smoothness, BC4 height) takes 13.3 MiB (3.3 MiB at 1024²).
 
 | Biome | Climate space (`geo`, `soil`, `H`, `T`, `R`, soil depth) | Ground layers | Species | Rocks | Distinct meshes | Tex MiB (@2K / @1K ground) | Exporter / library gaps |
@@ -37,9 +37,16 @@ species GUID, one mesh entry per mesh/material pair, and each variant's climate 
 soil arrays preserve the indices used by placement rules. Rock chances are per geology. Ground, snow and shading use the body's
 ground slot numbers, while projection and medium normals keep their own slot numbers. `spawn_on_water` belongs to the individual
 plant variant. The version 1 `--key` export still uses the valley's point selection.
+Whole-body kits keep harvestable variants and mark them `harvestable`. Biplanar maps come from the archive's bedrock texture folder.
 
 `sc_export_kit` and `ISCArchive::ExportKit` return the same files as a decomposed tar, including the root `kit.json`. The archive
 test compares the tar to the body and library records.
+
+The LIVE 5.0 `nyx1` witness indexed all 35 climate-asset records in the archive and matched all 29 native GUIDs. Both formerly
+unresolved records contain only harvestable variants. The dry-ground rule added one shared species, Opuntia. The kit holds
+237 plant and 15 rock mesh/material pairs, including four 9–16 m boulders, with 244 GLBs and 65 material sidecars. It contains
+25 ground slots including two snow and six shading slots, two biplanar layers and eight medium normals. The FFI export took
+5.945 s and its tar occupied 1,036,372,480 bytes on disk with 68.5 GiB free. The saved coastal point kit matched all 139 files by SHA-256.
 
 ## 2. From climate to ground, without borders
 

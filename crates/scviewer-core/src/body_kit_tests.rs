@@ -49,6 +49,32 @@ fn whole_body_keeps_large_rocks_and_species_outside_the_point() -> Result<()> {
 }
 
 #[test]
+fn whole_body_keeps_harvestable_species_and_marks_their_variants() -> Result<()> {
+    let (key, mut body, mut library) = synthetic_library(false)?;
+    whole_body_fields(&mut body);
+    body["uniqueClimateAssetsGUIDs"] = json!(["a"]);
+    let record = value_mut(&mut library, "climasset", "a");
+    let variants = record["subAssets"].as_array_mut().unwrap();
+    for variant in variants.iter_mut() {
+        variant["ePromotionType"] = json!("eHarvestable");
+        variant["bSpawnOceanSurface"] = json!(false);
+    }
+    let count = variants.len();
+    let point = serde_json::to_value(library.select(key.clone(), "synthetic", &body)?)?;
+    assert_eq!(point["species"], json!([]));
+    let kit = serde_json::to_value(library.select_body(&key.body, "synthetic", &body)?)?;
+    assert_eq!(kit["species"][0]["guid"], "a");
+    let variants = kit["species"][0]["variants"].as_array().unwrap();
+    assert_eq!(variants.len(), count);
+    assert!(
+        variants
+            .iter()
+            .all(|variant| variant["harvestable"] == true)
+    );
+    Ok(())
+}
+
+#[test]
 fn body_lists_layer_slots_soils_and_shared_dry_plants() -> Result<()> {
     let (key, mut body, mut library) = synthetic_library(false)?;
     whole_body_fields(&mut body);
@@ -305,7 +331,21 @@ fn whole_body_kit_archive_counts() -> Result<()> {
             .is_some_and(|s| files.contains(&s.to_ascii_lowercase()))
     };
     assert!(normals.iter().all(|l| package_has(&l["normal"])));
-    assert!(ground.iter().chain(cliff).all(|l| package_has(&l["color"])));
+    for layer in ground.iter().chain(cliff) {
+        assert!(
+            package_has(&layer["color"]),
+            "missing color for {} slot {}",
+            layer["use"],
+            layer["layer"]
+        );
+    }
+    for layer in cliff {
+        assert!(
+            package_has(&layer["normal"]) && package_has(&layer["height"]),
+            "missing normal or height for projection slot {}",
+            layer["layer"]
+        );
+    }
     let meshes = kit["meshes"].as_array().context("no meshes")?;
     assert!(meshes.iter().all(|m| package_has(&m["glb"])));
     for plant in &shared {
