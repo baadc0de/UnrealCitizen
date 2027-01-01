@@ -393,7 +393,6 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
         Layer->SetGroundAlbedo(FColor(125, 125, 125));
         Layer->TracingMaxDistanceMode = EVolumetricCloudTracingMaxDistanceMode::DistanceFromCloudLayerEntryPoint;
         CloudSampling = FSCCloudSampling::Hold();
-        UE_LOGF(LogSCClouds, Display, "SKY_CLOUDS installed weather=%d", int32(Next.Weather));
         if (ADirectionalLight* Light = Sun.Get())
         {
             auto* C = CastChecked<UDirectionalLightComponent>(Light->GetLightComponent());
@@ -472,6 +471,7 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
     {
         Layer->SetMaterial(Material);
         Layer->RegisterComponent();
+        UE_LOGF(LogSCClouds, Display, "SKY_CLOUDS installed weather=%d", int32(Next.Weather)); // the nightly viewer check's witness
     }
     ShownClouds = Next;
 }

@@ -93,13 +93,12 @@ fn main() {
     }
     let sources = exporter_identity::sources_digest(Path::new(env!("CARGO_MANIFEST_DIR")))
         .unwrap_or_else(|e| panic!("a source listed in CACHED_BYTES_SOURCES cannot be read: {e}"));
-    // The same for the biome patch, which the viewer stores itself. The folder is watched for new files.
-    println!("cargo:rerun-if-changed=../uc-valley/src");
+    // The same for the biome patch, which the viewer stores itself. Cargo watches each folder with all that is in it.
+    for folder in exporter_identity::BIOME_PATCH_FOLDERS {
+        println!("cargo:rerun-if-changed={folder}");
+    }
     let patch = exporter_identity::biome_patch_sources(Path::new(env!("CARGO_MANIFEST_DIR")))
         .and_then(|names| {
-            for name in &names {
-                println!("cargo:rerun-if-changed={name}");
-            }
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             exporter_identity::sources_digest_of(Path::new(env!("CARGO_MANIFEST_DIR")), &names)
         })

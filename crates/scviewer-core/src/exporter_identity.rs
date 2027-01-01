@@ -27,22 +27,25 @@ pub const CACHED_BYTES_SOURCES: &[&str] = &[
     "src/index.rs",
 ];
 
-/// The scviewer-core sources whose code decides the bytes of a biome patch (`Session::export_biome_patch_mem`), beside
-/// all of `uc-valley`. The viewer keeps the patch under `crate::biome_patch_version`; packages do not depend on these, so
-/// an edit here leaves their keys alone.
-const BIOME_PATCH_SOURCES: &[&str] =
-    &["src/kit_export.rs", "src/kit_geometry.rs", "src/climate_library.rs", "src/sim_pack/geometry.rs"];
+/// The folders whose code makes a biome patch (`Session::export_biome_patch_mem`): whole crates, because the kit reaches
+/// the player's record and the pack writer's geometry. The viewer keeps the patch under `crate::biome_patch_version`, and
+/// an edit that did not matter costs one more export of it; packages do not depend on these.
+pub const BIOME_PATCH_FOLDERS: &[&str] = &["src", "../uc-pack/src", "../uc-valley/src"];
 
-/// [`BIOME_PATCH_SOURCES`] and every file of `uc-valley/src`, in a fixed order, relative to the crate root.
+/// Every file below [`BIOME_PATCH_FOLDERS`], sorted, relative to the crate root.
 pub fn biome_patch_sources(crate_root: &std::path::Path) -> Result<Vec<String>, String> {
-    const GENERATOR: &str = "../uc-valley/src";
-    let mut generator = Vec::new();
-    for entry in std::fs::read_dir(crate_root.join(GENERATOR)).map_err(|e| format!("{GENERATOR}: {e}"))? {
-        let entry = entry.map_err(|e| format!("{GENERATOR}: {e}"))?;
-        generator.push(format!("{GENERATOR}/{}", entry.file_name().to_string_lossy()));
+    let mut folders: Vec<String> = BIOME_PATCH_FOLDERS.iter().map(|name| (*name).to_owned()).collect();
+    let mut files = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(crate_root.join(&folder)).map_err(|e| format!("{folder}: {e}"))? {
+            let entry = entry.map_err(|e| format!("{folder}: {e}"))?;
+            let name = format!("{folder}/{}", entry.file_name().to_string_lossy());
+            let kind = entry.file_type().map_err(|e| format!("{name}: {e}"))?;
+            if kind.is_dir() { folders.push(name) } else { files.push(name) }
+        }
     }
-    generator.sort();
-    Ok(BIOME_PATCH_SOURCES.iter().map(|name| (*name).to_owned()).chain(generator).collect())
+    files.sort();
+    Ok(files)
 }
 
 /// `<revision>:dirty=<false | digest of the dirty tree>:core=<digest of the listed sources>`.
@@ -362,7 +365,15 @@ mod tests {
     fn a_stored_biome_patch_depends_on_the_format_the_exporter_and_the_generator() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let sources = biome_patch_sources(root).unwrap();
-        for name in ["src/kit_export.rs", "../uc-valley/src/terrain.rs", "../uc-valley/src/scatter.rs"] {
+        // The generator, the kit, what the kit asks of the player's record, and a file in a folder below.
+        for name in [
+            "../uc-pack/src/actor.rs",
+            "../uc-valley/src/terrain.rs",
+            "src/actor_data.rs",
+            "src/kit_collision.rs",
+            "src/kit_export.rs",
+            "src/sim_pack/geometry.rs",
+        ] {
             assert!(sources.iter().any(|source| source == name), "{name}");
         }
         let names: Vec<&str> = sources.iter().map(String::as_str).collect();
