@@ -1,6 +1,9 @@
 #include "SCSeaShore.h"
 #include "SCSeaGpu.h"
 #include "Math/UnrealMathUtility.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#endif
 
 namespace
 {
@@ -11,10 +14,12 @@ float clamp(float Value, float Min, float Max) { return FMath::Clamp(Value, Min,
 float sqrt(float Value) { return FMath::Sqrt(Value); }
 float floor(float Value) { return FMath::FloorToFloat(Value); }
 float sin(float Value) { return FMath::Sin(Value); }
+using float2 = FVector2f;
 using float3 = FVector3f;
 float dot(const float3& A, const float3& B) { return FVector3f::DotProduct(A, B); }
 
 #include "../../../Shaders/Private/SCSeaShoreScalar.ush"
+#include "../../../Shaders/Private/SCSeaShoreOptics.ush"
 static_assert(SC_SHORE_RUNUP_LIMIT == SCSeaShore::RunupLimitM);
 
 FVector2f SamplePatch(const FSCSeaShorePatch& Patch, FVector2f P, FVector2f Outside)
@@ -60,6 +65,13 @@ float SCSeaShore::Horizontal(float DepthM) { return SCShoreHorizontal(DepthM); }
 float SCSeaShore::ExposedSwell(float DepthM, float Exposure) { return SCShoreExposedSwell(DepthM, Exposure); }
 float SCSeaShore::Drive(float Exposure) { return SCShoreDrive(Exposure); }
 float SCSeaShore::PostSpacing(float LeafM, float FineFade, float MiddleFade) { return SCShorePosts(LeafM, FineFade, MiddleFade); }
+
+float SCSeaShore::BreakerPhase(const FVector3f& PeriodicM, float Seconds, float DepthM, float Slope, float HeightM)
+{
+    const float Set = SCShoreSet(PeriodicM, Seconds);
+    const float Wave = SCShoreBreakerWave(PeriodicM, Seconds, SCShoreWave(PeriodicM, Seconds, Set));
+    return SCShoreProfile(DepthM, Slope, HeightM, Wave, 0.f).Age;
+}
 
 float SCSeaShore::ChartInfluence(double DistanceM, float WindMps)
 {
@@ -173,3 +185,44 @@ float FSCSeaShorePatch::ExposureAt(const FVector& BodyPositionM) const
     if (DepthExposure.IsEmpty() || Edge <= 1.f) return 1.f;
     return FMath::Lerp(1.f, SamplePatch(*this, P, FVector2f(0.f, 1.f)).Y, FMath::SmoothStep(1.f, 12.f, Edge));
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeaShallowsTest, "SCBridge.Planet.SeaShallows",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCSeaShallowsTest::RunTest(const FString&)
+{
+    constexpr float Depth = 0.3f;
+    const FVector3f Ray = FVector3f(0.48f, -0.15f, -0.86f).GetSafeNormal();
+    for (const FVector2f Slope : {FVector2f::ZeroVector, FVector2f(0.14f, -0.06f)})
+    {
+        const double Path = Depth / (-double(Ray.Z) - Slope.X * double(Ray.X) - Slope.Y * double(Ray.Y));
+        const FVector3f Hit = SCShoreBedTrace(Ray, Slope, Depth);
+        TestTrue(TEXT("the bed trace agrees with the closed-form plane intersection"),
+            Hit.Equals(FVector3f(float(Path * Ray.X), float(Path * Ray.Y), float(Path)), 1e-5f));
+    }
+    const FVector3f Grazing = SCShoreBedTrace(FVector3f(1, 0, 0), FVector2f(0.14f, 0), Depth);
+    TestTrue(TEXT("a grazing ray stays within the bed footprint"),
+        !Grazing.ContainsNaN() && FMath::IsNearlyEqual(Grazing.X, 1.5f * Depth, 1e-5f));
+    TestTrue(TEXT("the bed trace vanishes at the waterline"),
+        SCShoreBedTrace(Ray, FVector2f(0.14f, 0), 0.f).IsZero());
+
+    for (float D : {0.1f, 0.25f, 0.4f, 1.0f, 2.4f})
+    {
+        constexpr int32 Count = 64;
+        double Sum = 0.0;
+        for (int32 Y = 0; Y < Count; ++Y)
+            for (int32 X = 0; X < Count; ++X)
+                Sum += SCShoreCaustic(FVector2f((X + 0.5f) * UE_TWO_PI / Count, (Y + 0.5f) * UE_TWO_PI / Count), D);
+        TestNearlyEqual(TEXT("caustic focusing conserves mean light at each depth"), Sum / (Count * Count), 1.0, 0.05);
+    }
+    for (float Rank : {0.f, 0.33f, 0.72f, 1.f})
+        TestTrue(TEXT("empty water has zero foam height and cover"), SCShoreFoamMass(0.f, Rank, 1.f).IsZero());
+    const FVector2f Lace = SCShoreFoamMass(0.36f, 0.85f, 0.f);
+    const FVector2f Breaker = SCShoreFoamMass(0.92f, 0.85f, 1.f);
+    TestTrue(TEXT("lace has a thin translucent film"), Lace.X >= 0.01f && Lace.X <= 0.04f && Lace.Y < 0.85f);
+    TestTrue(TEXT("the breaking lip is thicker and denser than lace"),
+        Breaker.X >= 0.10f && Breaker.X <= 0.30f && Breaker.Y > 0.95f);
+    return true;
+}
+#endif

@@ -1,5 +1,6 @@
 #include "/Engine/Public/Platform.ush"
 #include "SCSeaFoam.ush"
+#include "SCSeaShore.ush"
 
 Texture2DArray<float4> Map;
 Texture2DArray<float4> Breaking;
@@ -22,7 +23,11 @@ void FoamProbeCS(uint3 id : SV_DispatchThreadID)
         float coast = Map.SampleLevel(FieldSampler, float3(frac(grid / SCSeaFoamSide), 0), 0).b;
         float3 p = float3(pM, 0.0) / 256.0;
         float glint = SCSeaGlintPattern(Film, FieldSampler, int3(0, 0, 3906), p, float3(0, 0, 1), 1.8);
-        Result[id.xy] = float4(coast, glint, 0, 0);
+        float3 at = SCShorePosition(int3(0, 0, 3906), p);
+        float seconds = 87.25;
+        float age = SCShoreProfile(0.65, 0.03, 1.8,
+            SCShoreBreakerWave(at, seconds, SCShoreWave(at, seconds, SCShoreSet(at, seconds))), 0.75).Age;
+        Result[id.xy] = float4(coast, glint, age, 0);
         return;
     }
     float2 localM = (float2(id.xy) + 0.5 - 256.0) * 1.6;

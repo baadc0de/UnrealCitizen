@@ -11,6 +11,7 @@
 #include "RHICommandList.h"
 #include "RHIStaticStates.h"
 #include "SCSeaGpu.h"
+#include "SCSeaShore.h"
 #include "ShaderParameterStruct.h"
 #include "TextureResource.h"
 #if WITH_EDITOR
@@ -111,6 +112,14 @@ void CheckShoreFoam(FAutomationTestBase& Test, uint64 Seed, uint64 Tick, const U
     Test.TestTrue(TEXT("breakers leave persistent foam in the shore band"), Breaker > 0.12f);
     Test.TestEqual(TEXT("no foam is born on dry ground in the clipmap"), Dry, 0.f);
     Test.TestEqual(TEXT("glitter gives its mean at a large footprint"), GlintError, 0.f);
+    for (const FIntPoint P : {FIntPoint(17, 127), FIntPoint(312, 212), FIntPoint(497, 425)})
+    {
+        const FVector3f At((P.X + 0.5f - 256.f) * 0.25f, (P.Y + 0.5f - 256.f) * 0.25f, (3906 & 31) * 256.f);
+        const float CPU = SCSeaShore::BreakerPhase(At, 87.25f, 0.65f, 0.03f, 1.8f);
+        const float GPUPhase = Pixels[P.Y * ProbeSide + P.X].B.GetFloat();
+        const float Difference = FMath::Abs(CPU - GPUPhase);
+        Test.TestTrue(TEXT("CPU and shader agree on breaker phase"), FMath::Min(Difference, 1.f - Difference) < 0.001f);
+    }
 }
 
 void CheckFoam(FAutomationTestBase& Test, const TArray<FFloat16Color>& Pixels, const SCSeaSpectrum::FSeaState& State)

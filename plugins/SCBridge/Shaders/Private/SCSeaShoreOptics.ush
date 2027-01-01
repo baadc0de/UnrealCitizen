@@ -1,0 +1,17 @@
+#pragma once
+
+// Return the tangent-plane bed offset and the path length in metres.
+float3 SCShoreBedTrace(float3 ray, float2 slope, float depth)
+{
+    return float3(0.0f, 0.0f, depth);
+}
+
+float SCShoreCaustic(float2 phase, float depth)
+{
+    return 0.0f;
+}
+
+float2 SCShoreFoamMass(float amount, float rank, float lip)
+{
+    return float2(0.01f, amount);
+}

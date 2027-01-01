@@ -56,6 +56,11 @@ float SCShoreWave(float3 p, float seconds, float strength)
         + 0.20f * broad + 0.085f * arc + 0.030f * edge;
 }
 
+float SCShoreBreakerWave(float3 p, float seconds, float wave)
+{
+    return wave;
+}
+
 float SCShoreHorizontal(float depth)
 {
     // Breakers use a vertical surface over a fixed horizontal chart.
