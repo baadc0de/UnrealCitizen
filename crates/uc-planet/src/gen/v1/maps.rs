@@ -5,9 +5,10 @@ use crate::{
     climate::{RAIN_TILE, UNIT, UNITS_PER_RAIN_STEP, winds},
     hash::{body_seed, mix, seed_stream as stream},
     noise::{Noise, ONE, smooth16 as smooth},
+    paint::RockKind,
     progress::{check, slice_weight, tick},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{
     AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::*,
 };
@@ -1283,9 +1284,8 @@ fn mouths(
     gather(g, st, p, progress)?;
     tick(progress, unit)
 }
-/// the coast without the forms of single texels, in the baked heights (mm). Knobs, necks and islets of one texel go to the sea, notches
-/// of one texel to the land. Nearshore heights then shape beaches, headlands and bars from sediment and the land share. Keep the
-/// original profile around strong outflows, across the footprint of the shore spline.
+/// Shape the coast in the baked heights. Keep resistant outcrops and the profile
+/// around strong outflows. Land share and sediment set beaches, bars and shoals.
 fn coast(
     g: &Grid,
     h: &mut [i32],
@@ -1299,6 +1299,12 @@ fn coast(
     let (w, rows) = (g.w, g.faces * g.w);
     let threads = erosion.threads;
     let near = |c: usize| (0..8).map(move |d| g.owner_of(g.target(c, d)));
+    let node = |c: usize| (c / (w * w), c % w - 1, c / w % w - 1);
+    let rock_at = |(face, i, j): (usize, usize, usize)| {
+        let stride = g.n / RAIN_TILE;
+        rocks[(face * stride + (j / RAIN_TILE).min(stride - 1)) * stride
+            + (i / RAIN_TILE).min(stride - 1)]
+    };
     // The eight neighbours in turn around the node.
     const ROUND: [usize; 8] = [0, 2, 1, 3, 4, 6, 5, 7];
     let list = |f: &(dyn Fn(usize) -> Option<i32> + Sync)| -> Result<Vec<(usize, i32)>, BakeError> {
@@ -1317,15 +1323,43 @@ fn coast(
         .map(|rows| rows.concat())
         .ok_or(BakeError::Cancelled)
     };
+    let mut stacks = HashSet::new();
     for pass in 0..5 {
         let old = &*h;
         let sunk = list(&|c| {
-            (old[c] > 0 && old[c] < 80_000 && near(c).filter(|&t| old[t] > 0).count() <= 3)
-                .then_some(-4_000)
+            let z = old[c];
+            if z <= 0
+                || z >= 80_000
+                || near(c).filter(|&t| old[t] > 0).count() > 3
+                || stacks.contains(&c)
+            {
+                return None;
+            }
+            let (face, i, j) = node(c);
+            if z >= 24_000 && rock_at((face, i, j)) != RockKind::Limestone as u8 {
+                let mut headland = false;
+                let mut flow = water[c];
+                for t in near(c).flat_map(near) {
+                    flow = flow.max(water[t]);
+                    headland |= old[t] >= 100_000;
+                }
+                if headland && flow < 18 {
+                    let position = g.place(face, i as i64, j as i64);
+                    let exposed = gnoise(stream(erosion.seed, 94), position, 23);
+                    if exposed > -ONE / 5 {
+                        return Some(z);
+                    }
+                }
+            }
+            Some(-4_000)
         })?;
         for (c, z) in sunk {
             h[c] = z;
-            water[c] = 0
+            if z > 0 {
+                stacks.insert(c);
+            } else {
+                water[c] = 0;
+            }
         }
         let old = &*h;
         let notches = list(&|c| {
@@ -1346,7 +1380,7 @@ fn coast(
                     || wet.len() == 2 && (wet[1] - wet[0] == 1 || wet[1] - wet[0] == 7)))
                 .then_some(z)
         })?;
-        let mut done: std::collections::HashSet<usize> = Default::default();
+        let mut done = HashSet::new();
         for (c, z) in notches {
             if near(c).any(|t| done.contains(&t)) {
                 continue;
@@ -1394,17 +1428,19 @@ fn coast(
     }
     // 1,024 on the land side of a straight shore, -1,024 on the other.
     let side = |c: usize| (i64::from(share[c]) - 2048) * 1024 / 768;
+    let shoals: HashSet<_> = stacks.iter().copied().flat_map(near).collect();
     let old = &*h;
     let new = list(&|c| {
         let z = i64::from(old[c]);
         if share[c] == 0 || z > 0 && (z >= 80_000 || near(c).all(|t| old[t] > 0)) {
             return None;
         }
-        let stride = g.n / RAIN_TILE;
-        let face = c / (w * w);
-        let (i, j) = (c % w - 1, c / w % w - 1);
-        let rock = rocks[(face * stride + (j / RAIN_TILE).min(stride - 1)) * stride
-            + (i / RAIN_TILE).min(stride - 1)];
+        if z > 0 && stacks.contains(&c) {
+            return None;
+        }
+        let cell = node(c);
+        let rock = rock_at(cell);
+        let (face, i, j) = cell;
         let mut flow = water[c];
         let (mut land, mut total, mut high) = (0, 0, z);
         for t in near(c) {
@@ -1448,7 +1484,12 @@ fn coast(
             let grade = shallow + (headland * 4000 + bay * 2400 >> 22);
             let depth = shallow + (2048 - i64::from(share[c])).max(0) * grade / 1024;
             let blend = smooth(i64::from(share[c]), 0, 960);
-            z + ((-depth - z) * blend >> 16)
+            let floor = z + ((-depth - z) * blend >> 16);
+            if shoals.contains(&c) {
+                floor.max(-14_000 - (bay * 4000 >> 22))
+            } else {
+                floor
+            }
         } else {
             base
         };
@@ -3043,6 +3084,43 @@ mod tests {
         assert_eq!(a[sample(shore + 4, shore + 8)], 15_000);
         let line = (8..24).map(|j| a[sample(shore, j)]);
         assert!(line.clone().max().unwrap() - line.min().unwrap() > 2000);
+    }
+
+    #[test]
+    fn rocky_heads_keep_outcrops_beside_shoals() {
+        let n = 64;
+        let grid = Grid::new(n, 39_000);
+        let cell = |i, j| grid.id(0, i, j) as usize;
+        let stacks = [cell(30, 27), cell(30, 31)];
+        let mut height: Vec<i32> = (0..grid.kind.len())
+            .map(|c| if c % grid.w > 32 { 130_000 } else { -49_000 })
+            .collect();
+        let mut water = vec![0; height.len()];
+        for at in stacks {
+            height[at] = 62_000;
+        }
+        let rocks = vec![RockKind::Granite as u8; grid.faces * (n / RAIN_TILE).pow(2)];
+        coast(
+            &grid,
+            &mut height,
+            &mut water,
+            &rocks,
+            &Erosion {
+                seed: 1,
+                threads: 1,
+            },
+            1,
+            1,
+            &crate::progress::NoProgress,
+        )
+        .unwrap();
+        assert!(
+            stacks.iter().all(|&at| height[at] == 62_000),
+            "{:?}",
+            stacks.map(|at| height[at])
+        );
+        let shoal = height[cell(29, 27)];
+        assert!((-20_000..0).contains(&shoal), "shoal {shoal} mm");
     }
 
     #[test]

@@ -2,8 +2,11 @@
 use super::{
     CHANNEL_SHIFT, CHANNEL_SHIFT_M, CREST_HALF_MM, Ground, INLET_SHIFT_M, LAKE,
     MAP_SHIFT_PER_MILLE, NONE, PIECE_SPACING, Q, ROUGHNESS_MM, SMALL_CREST_HALF_MM,
-    SMALL_SCALE_SHIFT, STARTS, big_strength, fine_strength, marsh::MARSH_RELIEF_MM,
-    octave_strength, relief::MAX_DRY_RELIEF_MM, rivers, small_amp, small_wall_strength,
+    SMALL_SCALE_SHIFT, STARTS, big_strength, fine_strength,
+    marsh::MARSH_RELIEF_MM,
+    octave_strength,
+    relief::{MAX_DRY_RELIEF_MM, MAX_STACK_MM},
+    rivers, small_amp, small_wall_strength,
 };
 use crate::{Node, PostAddr};
 
@@ -158,7 +161,12 @@ impl Ground {
             + crest(big_mm(big[1]), CREST_HALF_MM)
             + crest(small_mm(small[1]), SMALL_CREST_HALF_MM)
             + fine;
-        (low, high)
+        let stack = if low < -3000 && high >= -52_000 {
+            MAX_STACK_MM
+        } else {
+            0
+        };
+        (low, high + stack)
     }
 }
 

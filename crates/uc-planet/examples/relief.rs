@@ -1,6 +1,6 @@
 //! Matched relief cuts and measurements for the seed-1, 1,000 km body.
 //! Modes: sites <cuts>, pictures|bathymetry <cuts> <suffix> [folder], landing <posts> <record|compare>,
-//! lake-sites <cuts>, marsh-sites <cuts>, coast <cuts> <record|check>, cost.
+//! lake-sites <cuts>, marsh-sites <cuts>, islet-sites <cuts>, coast <cuts> <record|check>, cost.
 
 #[path = "relief/measure.rs"]
 mod measure;
@@ -45,6 +45,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             ("sites", [cuts]) => sites(&planet, &painter, Path::new(cuts))?,
             ("lake-sites", [cuts]) => lake_sites(&planet, Path::new(cuts))?,
             ("marsh-sites", [cuts]) => marsh_sites(&planet, &painter, Path::new(cuts))?,
+            ("islet-sites", [cuts]) => measure::islet_sites(&planet, Path::new(cuts))?,
             ("pictures" | "bathymetry", [cuts, suffix] | [cuts, suffix, _]) => {
                 let folder = rest.get(2).map_or(Path::new("out/relief"), Path::new);
                 fs::create_dir_all(folder)?;
@@ -97,7 +98,7 @@ fn sites(planet: &Planet, painter: &Painter, path: &Path) -> Result<(), Box<dyn 
     let k = planet.k();
     let mut file = File::create(path)?;
     writeln!(file, "coast 30.980 -76.500 4000")?;
-    for (i, a) in measure::coastal_sites(planet).take(3).enumerate() {
+    for (i, a) in measure::coastal_sites(planet, 80_000).take(3).enumerate() {
         let [lat, lon] = position(a);
         writeln!(file, "coast-{} {lat} {lon} 4000", i + 2)?;
     }
@@ -251,7 +252,7 @@ fn marsh_sites(planet: &Planet, painter: &Painter, cuts: &Path) -> Result<(), Bo
     let m_per_deg = std::f64::consts::PI * f64::from(BODY.radius_m) / 180.0;
     let k = planet.k();
     let mut best: Option<(usize, f64, f64, usize, usize)> = None;
-    for coast in measure::coastal_sites(planet).take(384) {
+    for coast in measure::coastal_sites(planet, 80_000).take(384) {
         let [lat, lon] = position(coast);
         let point = |x: i32, y: i32| {
             let a = lat + f64::from(y) / m_per_deg;

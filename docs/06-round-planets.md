@@ -50,8 +50,8 @@ The four coarse grids use one byte each per four by four texels, 6.3 MB at k = 2
 
 **Low shores and dry relief.** Generator 4 shapes the shore at several scales. The rock and sediment fields control the smaller headlands,
 beaches and bars. The coastal pass keeps the profile around river outlets. A radial cubic fit reads the shore heights. Offshore grades vary at broader scales
-than coves. The shore, streams and surface fields share
-a body-frame lookup that bends more near sea level. Near the ground, dune crests shorten and lower at sediment margins. Limestone
+than coves. The shore, streams and surface fields share an irregular body-frame lookup. Resistant outcrops survive in patches off exposed headlands,
+with shoals around them. Near the ground, dune crests shorten and lower at sediment margins. Limestone
 has thick risers separated by thin beds, with scree covering the feet and gullies breaking the benches.
 Risers and dune lee faces widen with the tile's post spacing. Unresolved thin beds and crests fade out, and eroded pieces use smoothed sheets on coarser tiles.
 Granite makes rounded shoulders. Paint 5 uses the local relief and the lake's shore with the existing atlas layers.

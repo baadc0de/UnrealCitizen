@@ -1847,7 +1847,16 @@ impl Ground {
             shore = (shelves * bank >> 16) * beds.share(10_000) >> 16;
             share.min(Q - bank)
         });
-        let height = base + ((d + fine) * share >> 16) + shore - beds.cut;
+        let stack = if detail >= 15 {
+            self.sea_stacks(at, rows, body_place, base, coast, [far, mid])
+        } else {
+            0
+        };
+        let height = base + ((d + fine) * share >> 16) + shore + stack - beds.cut;
+        if FIELDS && stack > 0 {
+            let exposed = (noise::smooth16(height, 1000, 9000) * 255) >> 16;
+            fields.granite = fields.granite.max(exposed as u8);
+        }
         if detail >= 16
             && slope < marsh::MAX_GRADE
             && (over < 11_000 || base.abs() < 7800 || lake.is_some())

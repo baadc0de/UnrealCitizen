@@ -1,6 +1,6 @@
 //! Matched coast, landing and release-cost witnesses for the relief example.
 
-use super::{BODY, mix, random_post};
+use super::{BODY, direction, mix, position, random_post};
 use std::{
     error::Error,
     fs::{self, File},
@@ -14,7 +14,10 @@ use uc_planet::{
     paint::{Biome, Painter},
 };
 
-pub(super) fn coastal_sites(planet: &Planet) -> impl Iterator<Item = PostAddr> + '_ {
+pub(super) fn coastal_sites(
+    planet: &Planet,
+    max_height: i32,
+) -> impl Iterator<Item = PostAddr> + '_ {
     let k = planet.k();
     let n = 1 << k;
     (0..50_000)
@@ -30,16 +33,67 @@ pub(super) fn coastal_sites(planet: &Planet) -> impl Iterator<Item = PostAddr> +
                 && y > 3072
                 && x + 3072 < n
                 && y + 3072 < n
-                && (0..80_000).contains(&sample(x, y))
+                && (0..max_height).contains(&sample(x, y))
                 && [(x - 2048, y), (x + 2048, y), (x, y - 2048), (x, y + 2048)]
                     .into_iter()
                     .any(|(x, y)| sample(x, y) < 0)
         })
 }
 
+pub(super) fn islet_sites(planet: &Planet, cuts: &Path) -> Result<(), Box<dyn Error>> {
+    const SIDE: usize = 49;
+    const WIDTH: f64 = 4000.0;
+    let step = WIDTH / ((SIDE - 1) as f64 * f64::from(BODY.radius_m));
+    let mut best: Option<(usize, f64, f64)> = None;
+    for coast in coastal_sites(planet, 400_000).take(512) {
+        let [lat, lon] = position(coast);
+        let (a, b) = (lat.to_radians(), lon.to_radians());
+        let mut height: [i32; SIDE * SIDE] = std::array::from_fn(|i| {
+            let y = (i / SIDE) as f64 - (SIDE / 2) as f64;
+            let x = (i % SIDE) as f64 - (SIDE / 2) as f64;
+            planet.height_at(direction(a + y * step, b + x * step / a.cos()))
+        });
+        let mut islands = 0;
+        for i in 0..height.len() {
+            if height[i] <= 0 {
+                continue;
+            }
+            let (mut count, mut peak, mut edge) = (0, 0, false);
+            let mut queue = vec![i];
+            while let Some(p) = queue.pop() {
+                if height[p] <= 0 {
+                    continue;
+                }
+                count += 1;
+                peak = peak.max(std::mem::take(&mut height[p]));
+                let (x, y) = (p % SIDE, p / SIDE);
+                if x == 0 || y == 0 || x + 1 == SIDE || y + 1 == SIDE {
+                    edge = true;
+                }
+                queue.extend(
+                    [x > 0, x + 1 < SIDE, y > 0, y + 1 < SIDE]
+                        .into_iter()
+                        .zip([p.wrapping_sub(1), p + 1, p.wrapping_sub(SIDE), p + SIDE])
+                        .filter_map(|(inside, q)| inside.then_some(q)),
+                );
+            }
+            if !edge && (2..=90).contains(&count) && (1800..=80_000).contains(&peak) {
+                islands += 1;
+            }
+        }
+        if islands > 0 && best.is_none_or(|(n, ..)| islands > n) {
+            best = Some((islands, lat, lon));
+        }
+    }
+    let (n, lat, lon) = best.ok_or("no detached islet on the sampled coast cuts")?;
+    writeln!(File::create(cuts)?, "islets {lat} {lon} {WIDTH}")?;
+    println!("islets {n} detached low peaks near {lat:.4} {lon:.4}");
+    Ok(())
+}
+
 pub(super) fn coast(planet: &Planet, cuts: &Path, mode: &str) -> Result<(), Box<dyn Error>> {
     let sites: Vec<_> = if mode == "record" {
-        let sites: Vec<_> = coastal_sites(planet).take(64).collect();
+        let sites: Vec<_> = coastal_sites(planet, 80_000).take(64).collect();
         let mut file = File::create(cuts)?;
         for at in &sites {
             writeln!(file, "{}", at.0)?;

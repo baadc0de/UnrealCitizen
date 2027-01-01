@@ -1,11 +1,12 @@
-//! Dry relief in the body frame, masked by the coarse sediment and geology fields.
+//! Wind and bedrock relief masked by the sediment and geology fields.
 
-use super::{Ground, Q, Spot, rivers::Beds};
+use super::{Ground, Q, Spot, Texel, rivers::Beds};
 use crate::{climate, hash::mix, noise::smooth16, paint::RockKind};
 
 const TURN: i64 = 1 << 30;
 const WAVELENGTH_M: i64 = 128;
 pub(super) const MAX_DRY_RELIEF_MM: i64 = 18_000;
+pub(super) const MAX_STACK_MM: i64 = 54_000;
 
 #[derive(Default)]
 pub(super) struct DryRelief {
@@ -182,6 +183,73 @@ fn strata(seed: u64, level: i64, footprint: i64) -> [i64; 3] {
 }
 
 impl Ground {
+    /// Resistant knobs in patches on the shallow shelf, away from river mouths.
+    pub(super) fn sea_stacks(
+        &self,
+        at: &Spot,
+        rows: &[[Texel; 4]; 4],
+        place: [i64; 3],
+        base: i64,
+        coast: i64,
+        [far, mid]: [i64; 2],
+    ) -> i64 {
+        if !(-52_000..-3000).contains(&base) || coast <= Q / 4 || self.land.is_empty() {
+            return 0;
+        }
+        let group = strength(far + mid / 2, -(1 << 20), 1 << 20);
+        if group == 0 {
+            return 0;
+        }
+        let end = (self.texels as i64) << 16;
+        let edge = |i: i64, t: i64| {
+            let p = (i << 16) + t;
+            strength(p.min(end - p), 0, Q)
+        };
+        let edge = edge(at.ti, at.x) * edge(at.tj, at.y) >> 16;
+        let mix = |a, b, t| a + ((b - a) * t >> 16);
+        let [u, v] = [at.x, at.y].map(|t| strength(t, 0, Q));
+        let nearby = |x: usize, y: usize| {
+            rows[y..y + 3]
+                .iter()
+                .map(|r| r[x].h.max(r[x + 1].h).max(r[x + 2].h))
+                .max()
+                .unwrap() as i64
+        };
+        let head = mix(
+            mix(nearby(0, 0), nearby(1, 0), u),
+            mix(nearby(0, 1), nearby(1, 1), u),
+            v,
+        );
+        let cliff = (strength(head, 38_000, 120_000) * edge) >> 16;
+        if cliff == 0 {
+            return 0;
+        }
+        let (i, x) = super::surface::land_coord(at.ti, at.x);
+        let (j, y) = super::surface::land_coord(at.tj, at.y);
+        let wet_rock = |index| {
+            let rock = self.land[3 * index];
+            let sediment = i64::from(self.land[3 * index + 1]);
+            [i64::from(rock != RockKind::Limestone as u8) * (Q - sediment * 190)]
+        };
+        let [[a], [b], [c], [d]] = self.land_quad(at.f, i, j, wet_rock);
+        let hard = ((a * (Q - x) + b * x) * (Q - y) + (c * (Q - x) + d * x) * y) >> 32;
+        let rock = strength(hard, 11_000, 35_000);
+        if rock == 0 {
+            return 0;
+        }
+        let place = Self::warp_axes(place);
+        let knob = self.wobble.sample_at::<18>(place);
+        let blocks = self.field[1].sample_at::<20>(place);
+        let crest = strength(knob + blocks / 3, 340_000, 2_340_000);
+        let slot = base - (blocks * 28_000 >> 22);
+        let shelf = strength(slot, -52_000, -26_000) * (Q - strength(slot, -9000, -3000)) >> 16;
+        let shore = strength(base, -52_000, -39_000) * (Q - strength(base, -9000, -3000)) >> 16;
+        let mouth = strength(coast, Q / 4, Q / 2);
+        let rise =
+            ((crest * shelf >> 16) * (group * rock >> 16) >> 16) * (cliff * shore >> 16) >> 16;
+        ((rise * mouth >> 16) * MAX_STACK_MM) >> 16
+    }
+
     pub(super) fn init_sand(&mut self) {
         self.sand = self
             .land

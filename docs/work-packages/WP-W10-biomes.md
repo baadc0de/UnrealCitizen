@@ -115,12 +115,13 @@ of the lattice cell and blended by hand; no split vertices, one more texture arr
 | **Dunes** | Arid badland pieces | Rounded windward ramps and short lee faces cross the low wind. Crests vary in spacing and height and break into low tips at the field margin. | Sand with slightly different coverage on the lee face |
 | **Granite shoulders** | Alpine and glacial ridges | Round domes rise on steep granite shoulders and weather into the surrounding rock. | Exposed rock on shoulders |
 | **Flat wet ground + water** (swamps, marshes) | `maps::mouths()` widens flat deltas up to 9 km. Crust and erosion depressions can keep level lakes where inflow supports them, and dry pans where it does not. | Saturated flats follow the water stage, with shallow branching channels, pools and hummocks | Floating aquatic plants (`bSpawnOceanSurface`) on water + emergent reeds and swamp trees |
-| **Island peaks & coastal islets** | 5 hotspot volcanoes + subduction arcs; `maps::coast()` sinks islets <80 m with ≤3 land neighbours | Keep steep granite/volcanic sea stacks and small nearshore islets; sharpen hotspot peak dials | Coastal boulders and beach seaweed (`H = −0.2..0.5 m`) |
+| **Island peaks & coastal islets** | Hotspot and subduction islands, and coastal relief before wave cutting | Retain granite and volcanic outcrops in exposed groups off high shores, with shallow shelves around them | Coastal boulders and beach seaweed (`H = −0.2..0.5 m`) |
 | **Ice & arctic snow** | `erode::Glacial` U-troughs only; no flat ice sheets | High-latitude sea-ice / glacier-drift shelves in `water()`/`post()`; add surface tag (`snow`/`ice`) in `Post` for Step 9 low wheel grip (`docs/06` §15 #9) | Wind-scoured exposed rock outcrops (`bExcludeFromSnow` clears plants) |
 
 The dune cross-section follows dry sand moving up the windward slope and settling on a steep lee face. Limestone benches use differential erosion of beds of unequal thickness.
 [NPS aeolian landforms](https://www.nps.gov/subjects/geology/aeolian-landforms.htm) and [USGS Guadalupe Mountains geology](https://npshistory.com/publications/geology/pp/215/sec6.htm).
 Resistant headlands shelter sandy beaches where sediment can accumulate. [USGS, Types of Coasts](https://pubs.usgs.gov/circ/c1075/types.html).
+Rocky outcrops can survive the retreat of the shore as detached stacks. [NPS, Rocky Coast Landforms](https://home.nps.gov/articles/rocky-coast-landforms.htm).
 Enclosed basins can leave sediment and salt flats when inflow is too low to sustain a lake. [USGS, Playas](https://pubs.usgs.gov/of/2004/1007/playas.html).
 Marsh creeks dissect low sediment platforms, with pools and firmer hummocks between them. [NOAA, Guide to the Salt Marshes and Tidal Creeks](https://repository.library.noaa.gov/view/noaa/42007/noaa_42007_DS1.pdf#page=17).
 
