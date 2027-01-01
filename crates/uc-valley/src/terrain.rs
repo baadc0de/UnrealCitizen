@@ -173,16 +173,8 @@ impl<'a> Terrain<'a> {
         }
     }
 
-    pub fn valley_shelter(&self, [x, y]: [i32; 2], z: i32) -> i64 {
-        let spread = 112_000;
-        let nearby = [
-            [x - spread, y],
-            [x + spread, y],
-            [x, y - spread],
-            [x, y + spread],
-        ];
-        let mean = nearby.into_iter().map(|p| i64::from(self.relief(p))).sum::<i64>() / 4;
-        ramp(27_000, -9_000, i64::from(z) - mean)
+    pub(crate) fn exposed_rock(&self, slope: i64, shape: Shape) -> i64 {
+        bedrock_weight(self.bedrock_slope_mdeg - mul(9_000, shape.crest), slope)
     }
 
     pub(crate) fn landform(&self, point: [i32; 2]) -> Shape {
@@ -442,9 +434,13 @@ pub(crate) fn valley_relief_with_detail(seed: u64, p: [i32; 2], viewer: bool, de
 }
 
 fn surface_mix(cutoff: i64, slope: i64, aggregate: i64) -> [i64; 3] {
-    let bedrock = ramp(cutoff - 6_000, cutoff + 6_000, slope);
+    let bedrock = bedrock_weight(cutoff, slope);
     let scree = mul(ONE - bedrock, ramp(150_000, 680_000, aggregate));
     [ONE - scree - bedrock, scree, bedrock]
+}
+
+fn bedrock_weight(cutoff: i64, slope: i64) -> i64 {
+    ramp(cutoff - 6_000, cutoff + 6_000, slope)
 }
 
 #[cfg(test)]
