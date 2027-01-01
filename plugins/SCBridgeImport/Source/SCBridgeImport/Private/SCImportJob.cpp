@@ -930,7 +930,7 @@ bool FSCImportJob::Tick(bool bBlocking, double BudgetSeconds)
             if (!S->Assembly)
             {
                 S->Assembly = S->Assemble();
-                if (!bBlocking) S->Vehicle->BeginAssembly();
+                if (!bBlocking && !S->Options.bBiomeKit) S->Vehicle->BeginAssembly();
             }
             S->AssemblySliceStart = FPlatformTime::Seconds();
             if (S->bLastSlice && !S->bAssetsSynced && !Assets && S->Options.bRetainAssets)

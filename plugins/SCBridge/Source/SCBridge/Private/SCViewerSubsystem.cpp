@@ -1540,8 +1540,10 @@ float USCViewerSubsystem::GetLoadProgress() const
 }
 bool USCViewerSubsystem::IsEnvironmentLoading() const
 {
+    const bool bBiomePending = Outdoors && OutdoorsBiome != TEXT("plain") && !OutdoorsArchiveGeneration &&
+        (ArchiveState == ESCArchiveState::Opening || ArchiveState == ESCArchiveState::Ready);
     return bEnvironmentPending || EnvJob.IsValid() || EnvExport.IsValid() || EnvParse.IsValid() || EnvPlaceInTicks > 0 ||
-        (EnvLevel && !Environment.IsValid()) || (Outdoors && Outdoors->IsBiomeLoading());
+        (EnvLevel && !Environment.IsValid()) || bBiomePending || (Outdoors && Outdoors->IsBiomeLoading());
 }
 
 float USCViewerSubsystem::GetEnvironmentProgress() const
@@ -1555,7 +1557,12 @@ float USCViewerSubsystem::GetEnvironmentProgress() const
 }
 FString USCViewerSubsystem::GetEnvironmentPhaseText() const
 {
-    if (Outdoors) return Outdoors->GetBiomePhase();
+    if (Outdoors)
+    {
+        if (OutdoorsBiome != TEXT("plain") && !OutdoorsArchiveGeneration && ArchiveState == ESCArchiveState::Opening)
+            return TEXT("Opening archive for biome");
+        return Outdoors->GetBiomePhase();
+    }
     if (bEnvironmentPending) return TEXT("waiting for the model");
     if (EnvLevel && !Environment.IsValid()) return TEXT("Loading cooked level");
     if (EnvExport.IsValid())
