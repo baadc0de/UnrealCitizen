@@ -981,7 +981,9 @@ void USCViewerSubsystem::StepOutdoors()
     Outdoors->Enter(*World, ViewerFloorZ);
     const USCViewerSettings* Settings = USCViewerSettings::Get();
     SetSun(Settings->SunHeight, Settings->SunHeading, false);
-    SetWeather(FSCOutdoors::ParseWeather(Settings->OutdoorsWeather).Get(ESCSkyWeather::Clear), Settings->bLowCloudQuality, false);
+    FString Weather = Settings->OutdoorsWeather;
+    FParse::Value(FCommandLine::Get(), TEXT("SCWeather="), Weather);
+    SetWeather(FSCOutdoors::ParseWeather(Weather).Get(ESCSkyWeather::Clear), Settings->bLowCloudQuality, false);
     SCLook::UpdateShortRangeAO(World);
     if (ASCViewerPawn* Pawn = GetViewerPawn()) Pawn->SetOrbitObstacle(OrbitObstacle());
 }
@@ -990,6 +992,7 @@ void USCViewerSubsystem::SetOutdoorsBiome(const FString& Biome)
 {
     const auto Choice = FSCOutdoors::ParseBiome(Biome);
     if (!Choice || !FSCOutdoors::IsOpen() || RefuseInTornDownWorld(TEXT("SetOutdoorsBiome"))) return;
+    if (*Choice != TEXT("plain") && !FSCOutdoors::AreBiomesEnabled()) return;
     OutdoorsBiomeNotice.Reset();
     bCancellingOutdoorsBiome = false;
     if (OutdoorsBiome != *Choice || (Outdoors && Outdoors->IsBiomeFailed()))
@@ -1009,7 +1012,7 @@ void USCViewerSubsystem::SetOutdoorsBiome(const FString& Biome)
 
 bool USCViewerSubsystem::CanBuildOutdoorsBiome() const
 {
-    return IsOutdoors() && ArchiveState == ESCArchiveState::Ready && Client && ISCImporting::Get();
+    return FSCOutdoors::AreBiomesEnabled() && IsOutdoors() && ArchiveState == ESCArchiveState::Ready && Client && ISCImporting::Get();
 }
 
 void USCViewerSubsystem::ChooseOutdoorsBiome(const FString& Biome)

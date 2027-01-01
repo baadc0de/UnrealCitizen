@@ -437,9 +437,10 @@ opens by itself at start when the command line asks for no scene. The command li
 `-SCEnvironment=<container path> -SCLoad=<entity> -SCSkin=<index|default|name part>`. The viewer always imports from
 the archive through the local cache; it does not cook or stream cooked levels.
 
-**Outdoors** has open ground, a movable sun and four cloud weathers (`SCSky.h`, `SCOutdoors.h`). The development menu lists it
-with `-SCOutdoors` while `FSCOutdoors::bReleased` is off. `-SCEnvironment=outdoors`, `sc.Environment outdoors` and RPC
-`/environment @{ folder = 'outdoors' }` also open it in a development build.
+**Outdoors** has open ground, a movable sun and four cloud weathers, the storm with rain (`SCSky.h`, `SCOutdoors.h`). The menu lists it
+since 2027-01-01; with `FSCOutdoors::bReleased` off only `-SCOutdoors` does, and a Shipping build refuses it. `-SCEnvironment=outdoors`,
+`sc.Environment outdoors` and RPC `/environment @{ folder = 'outdoors' }` open it too. `-SCWeather=<clear|broken|deck|storm>` goes before
+the saved weather. `-SCOutdoors=forest` starts in the forest, which the menu does not offer yet.
 
 The Sun panel sets the sun's height (55° at noon, 0° at sunset), its heading clockwise from the ship's nose, the weather and
 the cloud quality (Default or Low). The sun moves in 0.1° steps so shadow maps can be reused between steps. RPC `/sky` takes

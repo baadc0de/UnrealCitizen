@@ -1,5 +1,6 @@
 // Import one generated patch from an archive kit, or reopen its processed cache entry.
 #include "SCBiomePatchImport.h"
+#include "SCBridgeClient.h" // scbridge.h: sc_biome_patch_version
 #include "SCGroundArrays.h"
 #include "SCImportJob.h"
 #include "SCPlantWind.h"
@@ -395,6 +396,23 @@ struct FBuild
     }
 };
 
+/** The stored patch is read again only by a viewer whose library would make the same one. */
+FString PatchVersion()
+{
+    char* Text = nullptr;
+    FString Version;
+    if (sc_biome_patch_version(&Text) == SC_STATUS_OK)
+    {
+        Version = UTF8_TO_TCHAR(Text);
+        sc_free_string(Text);
+    }
+    return Version;
+}
+FString PatchCacheKey(const FString& ArchiveBuild, const FString& Version, const FString& KeyJson)
+{
+    return FSCProcessedCache::Key(TEXT("biome-kit-v2-patch-v1-lod2-cover-mask-contact|") + ArchiveBuild + TEXT("|") + Version, KeyJson);
+}
+
 class FPatch final : public ISCBiomePatch
 {
 public:
@@ -403,7 +421,7 @@ public:
         : World(&InWorld), FloorZ(InFloorZ), Cache(MoveTemp(InCache)), BuildId(ArchiveBuild)
     {
         StartTime = FPlatformTime::Seconds();
-        CacheKey = FSCProcessedCache::Key(TEXT("biome-kit-v2-patch-v2-lod2-cover-mask-contact|") + BuildId, KeyJson);
+        CacheKey = PatchCacheKey(BuildId, PatchVersion(), KeyJson);
         Prepare = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Archive, KeyJson, Key = CacheKey, Cache = Cache, Progress = Progress]() -> TSharedPtr<FBuild> {
             auto Data = MakeShared<FBuild>();
             TArray<uint8> Bytes;
@@ -815,9 +833,12 @@ bool FSCBiomePatchTeardownTest::RunTest(const FString&)
         USCViewerSubsystem* Viewer = USCViewerSubsystem::CreateHeadless();
         if (!TestNotNull(TEXT("viewer world"), Viewer)) return false;
         UWorld* World = Viewer->GetGameInstance()->GetWorld();
+        Viewer->SetEnvironment(TEXT("none")); // a new viewer has its hangar still to load
         Viewer->Outdoors = MakeShared<FSCOutdoors>();
+        TestFalse(TEXT("nothing loads"), Viewer->IsLoadingByFrames());
         auto* Patch = new FPatch(*World);
         Viewer->Outdoors->BiomePatch = MakeShareable(Patch);
+        TestTrue(TEXT("the frame cap is lifted while the place loads"), Viewer->IsLoadingByFrames());
         FEventRef Started;
         std::atomic<bool> Exited = false;
         const auto WaitForCancel = [Progress = Patch->Progress, &Started, &Exited] {
@@ -1033,6 +1054,19 @@ bool FSCOutdoorsBiomeChoiceTest::RunTest(const FString&)
     TestTrue(TEXT("retry starts a second export"), Until([&] { return Archive->Requests == 2 && Viewer->IsOutdoorsBiomeLoading(); }));
     Viewer->CancelOutdoorsBiome();
     TestTrue(TEXT("cancel returns to plain"), Until([&] { return Viewer->GetOutdoorsBiome() == TEXT("plain"); }));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCBiomePatchKeyTest, "SCBridge.Import.BiomePatchKey",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCBiomePatchKeyTest::RunTest(const FString&)
+{
+    const FString Version = PatchVersion(), Key = PatchCacheKey(TEXT("build"), Version, TEXT("{}"));
+    TestTrue(TEXT("the library names its exporter and its patch sources"), Version.Contains(TEXT(":dirty=")) && Version.Contains(TEXT(":patch=")));
+    TestNotEqual(TEXT("another library does not read the patch"), PatchCacheKey(TEXT("build"), Version + TEXT("x"), TEXT("{}")), Key);
+    TestNotEqual(TEXT("another game build does not read it"), PatchCacheKey(TEXT("other"), Version, TEXT("{}")), Key);
+    TestEqual(TEXT("the same viewer reads it again"), PatchCacheKey(TEXT("build"), PatchVersion(), TEXT("{}")), Key);
     return !HasAnyErrors();
 }
 #endif

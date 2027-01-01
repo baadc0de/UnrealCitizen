@@ -575,6 +575,18 @@ pub unsafe extern "C" fn sc_export_biome_patch(
     }
 }
 
+/// Return what a stored tar of sc_export_biome_patch depends on besides its key and the archive's build: the cache
+/// format, the exporter and the code that makes the patch. Needs no handle. Free a successful result with sc_free_string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sc_biome_patch_version(out: *mut *mut c_char) -> sc_status {
+    unsafe {
+        run(ptr::null_mut(), || {
+            *output(out, ptr::null_mut())? = cstring(&scviewer_core::biome_patch_version()).into_raw();
+            Ok(())
+        })
+    }
+}
+
 fn export_kit_package(
     session: &mut Session,
     progress: sc_progress_cb,

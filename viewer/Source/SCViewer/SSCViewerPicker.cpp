@@ -530,6 +530,7 @@ TSharedRef<SWidget> SSCViewerPicker::MakeBiomeChoice()
         ];
     }
     return SNew(SVerticalBox)
+        .Visibility(FSCOutdoors::AreBiomesEnabled() ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed)
         + SVerticalBox::Slot().AutoHeight()[Choices]
         + SVerticalBox::Slot().AutoHeight().Padding(0, 4)
         [

@@ -102,6 +102,7 @@ tests.) "The gate" below is what the nightly run does.
   After `runtime-mesh`, `viewer-package` builds a Windows Shipping ZIP and `viewer-check` runs the unpacked viewer with an empty private cache.
   The check loads a Cutlass Black in the default hangar, verifies that the archive and mesh-builder DLLs came from the unpacked ZIP, and saves the log and a screenshot.
   The screenshot must be at least 640×360. On a 32×24 sample grid, the 95th-percentile luminance must reach 24 out of 255 and be at least 16 above the 5th percentile.
+  Then it opens "Outdoors" in a storm with the same ship: the log has to witness the ground, the clouds, the shelter map and the rain, and its screenshot meets the same limits.
   The scheduled night publishes a date-stamped GitHub prerelease when both engine pin checks, the viewer build, GPU checks, runtime mesh, ZIP checks, Rust tests and `ue-viewer` pass and viewer files have changed since the preceding release.
   The result appears in the report and on the nightly card. `ue-game` reports the game's editor tests independently, and `-Here` runs locally.
 - **Wide gates, in the nightly run**, with every switch and scenario named here, whatever has changed. What a gate
