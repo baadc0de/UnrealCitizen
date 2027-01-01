@@ -56,6 +56,14 @@ constexpr int32 DistantCrownGroup = 8;
 constexpr int32 GroundCentreStepMm = 1280;
 constexpr double TickBudget = 0.008;
 
+void SetUpBiomeTile(UStaticMeshComponent& Component, UMaterialInterface* Material, bool bNear)
+{
+    SCTerrainTile::SetUp(Component, Material);
+    // Ridges must keep casting beyond the camera's near shadow range.
+    Component.SetCastFarShadow(true);
+    if (bNear) Component.SetCollisionProfileName(TEXT("BlockAll"));
+}
+
 bool ReadJson(const FSCPackageSource& Source, const TCHAR* Name, FString& Text, TSharedPtr<FJsonObject>& Object, FString& Error)
 {
     TArray<uint8> Bytes;
@@ -872,8 +880,7 @@ private:
         auto* Component = Add<UStaticMeshComponent>();
         Component->SetStaticMesh(Mesh);
         Component->SetRelativeLocation(FVector(Tile.CentreMm) / 10.0);
-        SCTerrainTile::SetUp(*Component, GroundMaterial.Get());
-        if (bNear) Component->SetCollisionProfileName(TEXT("BlockAll"));
+        SetUpBiomeTile(*Component, GroundMaterial.Get(), bNear);
         Component->SetCustomPrimitiveDataFloat(0, Tile.CentreMm.X / 1000.f);
         Component->SetCustomPrimitiveDataFloat(1, Tile.CentreMm.Y / 1000.f);
         FSCTerrainLayerAtlas::SetComponentSlot(*Component, Slot, Tile.StepMm / 1000.f, Tile.Quads);
@@ -985,6 +992,20 @@ TSharedPtr<ISCBiomePatch> SCBiomePatchImport::Start(UWorld& World, double FloorZ
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCBiomeTerrainShadowTest, "SCBridge.Import.BiomePatch.TerrainShadow",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCBiomeTerrainShadowTest::RunTest(const FString&)
+{
+    for (bool bNear : {true, false})
+    {
+        auto* Tile = NewObject<UStaticMeshComponent>();
+        SetUpBiomeTile(*Tile, nullptr, bNear);
+        TestTrue(TEXT("terrain casts beyond the sun's near shadow range"), Tile->CastShadow && Tile->bCastFarShadow);
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCBiomeCanopyTest, "SCBridge.Import.BiomePatch.Canopy",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
