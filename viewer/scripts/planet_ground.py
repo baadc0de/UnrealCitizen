@@ -47,7 +47,6 @@ return float4(projection.gradient(Frame.xy, float2(DX[u], s * DX[v]), Frame.z, s
 NEAR_COLOUR = """float3 base = Soil * Weights.r + Scree * Weights.g + Rock * Weights.b + Sand * Weights.a;
 float cover = Cover.x * clamp((Weights.r + .03) / (Painted.r + .03), 0.0, 1.7);
 base += (lerp(DryCover, WetCover, Climate.x) - Soil) * cover + (Litter - Soil) * Cover.y;
-base += float3(1.0, .58, .26) * RockTint * Weights.b * .23;
 float frost = 1 - smoothstep(75.0 / 255, 120.0 / 255, Climate.y);
 float snow = frost * (1 - Weights.b * (255.0 / 320)) * (0.65 + 0.35 * Climate.x);
 float3 c = saturate(lerp(base, Snow, snow) / 255);

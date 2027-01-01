@@ -110,13 +110,13 @@ if (Weights.z * exposed > .035 && rockFade > .001) {
     // Only the generator's limestone has bedding. Weathered breaks mask the
     // step-shaped edges, leaving wider debris shelves between the ledges.
     [branch]
-    if (Geology.x > .02) {
+    if (Limestone > .02) {
         float strata = frac((Height + 20.0 * coarse.a + 6.0 * fine.a) / 23.0);
         float thickness = lerp(.12, .43, saturate(.5 + coarse.g));
         float ledge = smoothstep(.0, .08, strata) * (1.0 - smoothstep(thickness, thickness + .14, strata));
         float below = smoothstep(.72, .88, strata) * (1.0 - smoothstep(.94, 1.0, strata));
         float bedFilter = 1.0 - smoothstep(.15, .55, max(abs(HeightDX), abs(HeightDY)) / 23.0);
-        float bed = strength * Geology.x * bedFilter * smoothstep(-.4, .45, relief + coarse.a);
+        float bed = strength * Limestone * bedFilter * smoothstep(-.4, .45, relief + coarse.a);
         detail += Up * bed * (.48 * below - .19 * ledge);
         contrast += bed * (.09 * ledge - .16 * below);
     }

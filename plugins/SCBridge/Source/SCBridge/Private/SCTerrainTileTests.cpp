@@ -541,16 +541,6 @@ bool FSCTerrainTilePlanetTest::RunTest(const FString&)
         if (A.GetVertexInstanceUVs().Get(I, 2) != FVector2f(0.3f, 0.7f)) AddError(TEXT("moisture and warmth on UV2"));
     }
 
-    FSCTerrainTile Coast = Tile;
-    Coast.Shore.Init(FVector2f(0.4f, 0.2f), Tile.Weights.Num());
-    Coast.Geology.Init(FVector2f(1.0f, -7.0f), Tile.Weights.Num());
-    FSCDerivedMesh CoastalData;
-    if (!TestTrue(TEXT("the coastal tile: ") + Error, SCTerrainTile::Describe(Coast, CoastalData, Error))) return false;
-    const auto UV = FStaticMeshAttributes(CoastalData.Description).GetVertexInstanceUVs();
-    if (!TestEqual(TEXT("five coastal UV channels"), UV.GetNumChannels(), 5)) return false;
-    TestTrue(TEXT("shore depth and slope on UV3"), UV.Get(FVertexInstanceID(0), 3) == FVector2f(0.4f, 0.2f));
-    TestTrue(TEXT("limestone and tint on UV4"), UV.Get(FVertexInstanceID(0), 4) == FVector2f(1.0f, -7.0f));
-
     UStaticMesh* Mesh = SCTerrainTile::Build(Tile, GetTransientPackage(), NAME_None);
     if (!TestNotNull(TEXT("the mesh"), Mesh)) return false;
     UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>();
