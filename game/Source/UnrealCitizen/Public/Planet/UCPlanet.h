@@ -33,7 +33,7 @@ public:
     /** The least and greatest height of a node, in millimetres above the reference sphere. */
     uint32 Bound(uint32 Body, uint32 Face, uint32 Level, uint32 I, uint32 J, int32 (&OutMm)[2]);
     /** The ground's height under a unit direction in the body frame, at the body's finest detail. */
-    uint32 Height(uint32 Body, const double (&Direction)[3], int32& OutMm);
+    uint32 Height(uint32 Body, const double (&Direction)[3], int32& OutMm, bool bRender = false);
     /** An orbit map of a face and level: OutTexels grows on UC_TOO_SMALL. */
     uint32 Map(uint32 Body, uint32 Face, uint32 Level, TArray<UcPlanetTexel>& OutTexels);
 

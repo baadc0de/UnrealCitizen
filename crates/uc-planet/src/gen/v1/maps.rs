@@ -1,18 +1,22 @@
 //! Plate uplift, climate and drainage on six connected faces.
+mod lakes;
 use crate::{
     BakeError, Progress,
     climate::{RAIN_TILE, UNIT, UNITS_PER_RAIN_STEP, winds},
     hash::{body_seed, mix, seed_stream as stream},
     noise::{Noise, ONE, smooth16 as smooth},
+    paint::RockKind,
     progress::{check, slice_weight, tick},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{
     AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::*,
 };
 
 const HU: i64 = 64_000; // height units a metre: 2^-6 mm
 const NODONE: i32 = i32::MIN;
+const FLOODED: u8 = 8;
+const BASIN: u8 = 64;
 
 /// Number of erosion steps, from the coarsest grid to the finest.
 pub(super) const STEP_COUNTS: [usize; 5] = [120, 60, 30, 14, 7];
@@ -203,7 +207,7 @@ struct Cause {
     pub rain: u16,
     pub talus: u8,
     pub f: [u8; 6],
-    /// Low bits: rock kind. High bit: land in a filled basin.
+    /// Low bits: rock kind. Bits 6 and 7: topographic and crust depressions.
     geology: u8,
 }
 
@@ -214,6 +218,10 @@ impl Cause {
 
     fn rock_kind(self) -> usize {
         usize::from(self.geology & 3)
+    }
+
+    fn lake_basin(self) -> bool {
+        self.geology & (128 | BASIN) != 0
     }
 }
 
@@ -1276,21 +1284,30 @@ fn mouths(
     gather(g, st, p, progress)?;
     tick(progress, unit)
 }
-/// the coast without the forms of single texels, in the baked heights (mm). Knobs, necks and islets of one texel go to the sea, notches
-/// of one texel to the land; then the heights on both sides of the shore are set so that it runs between the texels where a smooth line
-/// through land and sea would, and not close around each texel. Land is only lowered beside the sea, and a filled notch keeps a lower
-/// neighbour, so no pit arises.
+/// Shape the coast in the baked heights. Keep resistant outcrops and the profile
+/// around strong outflows. Land share and sediment set beaches, bars and shoals.
+// Coastal shaping and outlet cuts stop at the inland shoulder.
+const COAST_LOW_MM: i32 = 80_000;
+
 fn coast(
     g: &Grid,
     h: &mut [i32],
     water: &mut [u32],
-    threads: usize,
+    rocks: &[u8],
+    erosion: &Erosion,
     unit: u32,
     quarter: u32,
     progress: &dyn Progress,
 ) -> Result<(), BakeError> {
     let (w, rows) = (g.w, g.faces * g.w);
+    let threads = erosion.threads;
     let near = |c: usize| (0..8).map(move |d| g.owner_of(g.target(c, d)));
+    let node = |c: usize| (c / (w * w), c % w - 1, c / w % w - 1);
+    let rock_at = |(face, i, j): (usize, usize, usize)| {
+        let stride = g.n / RAIN_TILE;
+        rocks[(face * stride + (j / RAIN_TILE).min(stride - 1)) * stride
+            + (i / RAIN_TILE).min(stride - 1)]
+    };
     // The eight neighbours in turn around the node.
     const ROUND: [usize; 8] = [0, 2, 1, 3, 4, 6, 5, 7];
     let list = |f: &(dyn Fn(usize) -> Option<i32> + Sync)| -> Result<Vec<(usize, i32)>, BakeError> {
@@ -1309,15 +1326,43 @@ fn coast(
         .map(|rows| rows.concat())
         .ok_or(BakeError::Cancelled)
     };
+    let mut stacks = HashSet::new();
     for pass in 0..5 {
         let old = &*h;
         let sunk = list(&|c| {
-            (old[c] > 0 && old[c] < 80_000 && near(c).filter(|&t| old[t] > 0).count() <= 3)
-                .then_some(-4_000)
+            let z = old[c];
+            if z <= 0
+                || z >= COAST_LOW_MM
+                || near(c).filter(|&t| old[t] > 0).count() > 3
+                || stacks.contains(&c)
+            {
+                return None;
+            }
+            let (face, i, j) = node(c);
+            if z >= 24_000 && rock_at((face, i, j)) != RockKind::Limestone as u8 {
+                let mut headland = false;
+                let mut flow = water[c];
+                for t in near(c).flat_map(near) {
+                    flow = flow.max(water[t]);
+                    headland |= old[t] >= 100_000;
+                }
+                if headland && flow < 18 {
+                    let position = g.place(face, i as i64, j as i64);
+                    let exposed = gnoise(stream(erosion.seed, 94), position, 23);
+                    if exposed > -ONE / 5 {
+                        return Some(z);
+                    }
+                }
+            }
+            Some(-4_000)
         })?;
         for (c, z) in sunk {
             h[c] = z;
-            water[c] = 0
+            if z > 0 {
+                stacks.insert(c);
+            } else {
+                water[c] = 0;
+            }
         }
         let old = &*h;
         let notches = list(&|c| {
@@ -1338,7 +1383,7 @@ fn coast(
                     || wet.len() == 2 && (wet[1] - wet[0] == 1 || wet[1] - wet[0] == 7)))
                 .then_some(z)
         })?;
-        let mut done: std::collections::HashSet<usize> = Default::default();
+        let mut done = HashSet::new();
         for (c, z) in notches {
             if near(c).any(|t| done.contains(&t)) {
                 continue;
@@ -1386,30 +1431,225 @@ fn coast(
     }
     // 1,024 on the land side of a straight shore, -1,024 on the other.
     let side = |c: usize| (i64::from(share[c]) - 2048) * 1024 / 768;
+    let shoals: HashSet<_> = stacks.iter().copied().flat_map(near).collect();
     let old = &*h;
     let new = list(&|c| {
         let z = i64::from(old[c]);
-        if z > 0 {
-            if z >= 80_000 || near(c).all(|t| old[t] > 0) {
-                return None;
-            }
-            return Some(z.min((z * side(c).clamp(150, 1024) / 1024).max(700.min(z))) as i32);
-        }
-        let dry: Vec<i64> = near(c)
-            .map(|t| i64::from(old[t]))
-            .filter(|&x| x > 0)
-            .collect();
-        if dry.is_empty() {
+        if share[c] == 0
+            || z > 0 && (z >= i64::from(COAST_LOW_MM) || near(c).all(|t| old[t] > 0))
+        {
             return None;
         }
-        let high = (dry.iter().sum::<i64>() / dry.len() as i64).clamp(3_000, 200_000);
-        Some(-(high * (-side(c)).clamp(150, 1536) / 1024).max(1_500) as i32)
+        if z > 0 && stacks.contains(&c) {
+            return None;
+        }
+        let cell = node(c);
+        let rock = rock_at(cell);
+        let (face, i, j) = cell;
+        let mut flow = water[c];
+        let (mut land, mut total, mut high) = (0, 0, z);
+        for t in near(c) {
+            flow = flow.max(water[t]);
+            let h = i64::from(old[t]);
+            high = high.max(h);
+            if h > 0 {
+                land += 1;
+                total += h;
+            }
+        }
+        let outflow = near(c)
+            .filter(|&t| g.kind[t] != 0)
+            .flat_map(near)
+            .map(|t| water[t])
+            .max()
+            .unwrap_or(0);
+        let keep = smooth(i64::from(flow.max(outflow / 2)), 3, 32);
+        let base = if z > 0 {
+            z.min((z * side(c).clamp(150, 1024) / 1024).max(700.min(z)))
+        } else if land != 0 {
+            -((total / land).clamp(3_000, 200_000) * (-side(c)).clamp(150, 1536) / 1024).max(1_500)
+        } else {
+            z
+        };
+        if keep == 65536 {
+            return Some(base as i32);
+        }
+        let grade = (high - z).max(0) * 1000 / g.cell_mm;
+        let sediment = (195 + [0, 20, -35][usize::from(rock)] + i64::from(flow.min(63))
+            - grade / 3)
+            .clamp(0, 255);
+        let resistance = 65536 - sediment * 192;
+        let position = g.place(face, i as i64, j as i64);
+        let headland = gnoise(stream(erosion.seed, 91), position, 24);
+        let bay = gnoise(stream(erosion.seed, 92), position, 23);
+        let cove = gnoise(stream(erosion.seed, 93), position, 21);
+        let shelf = if z <= 0 {
+            let shallow = 5_000 + (resistance * 8000 >> 16);
+            // The broad offshore grade varies independently of the small coves.
+            let grade = shallow + (headland * 4000 + bay * 2400 >> 22);
+            let depth = shallow + (2048 - i64::from(share[c])).max(0) * grade / 1024;
+            let blend = smooth(i64::from(share[c]), 0, 960);
+            let floor = z + ((-depth - z) * blend >> 16);
+            if shoals.contains(&c) {
+                floor.max(-14_000 - (bay * 4000 >> 22))
+            } else {
+                floor
+            }
+        } else {
+            base
+        };
+        let exposed = smooth(headland + bay / 2, -ONE / 2, ONE / 3);
+        let broken = (((cove * 15_000 >> 22) * resistance >> 16) * exposed) >> 16;
+        let bar = if z <= 0 && land != 0 {
+            let shallow = smooth(shelf, -24_000, -10_000) * (65536 - smooth(shelf, -8000, 0)) >> 16;
+            let shelter = smooth(-bay, ONE / 8, ONE / 2);
+            (((shallow * shelter >> 16) * sediment) * 16_000 >> 16) / 255
+        } else {
+            0
+        };
+        let shore = smooth(i64::from(share[c]), 0, 720);
+        let fade = (65536 - smooth(shelf.abs(), 18_000, 55_000)) * shore >> 16;
+        let cove_fade = (65536 - smooth(shelf.abs(), 9000, 20_000)) * shore >> 16;
+        let shaped = shelf
+            + ((((headland * 23_000 + bay * 17_000) >> 22) + bar) * fade >> 16)
+            + (broken * cove_fade >> 16);
+        Some((base + ((shaped - base) * (65536 - keep) >> 16)) as i32)
     })?;
     for (c, z) in new {
-        h[c] = z
+        h[c] = z;
+        if z <= 0 {
+            water[c] = 0;
+        }
     }
     tick(progress, unit)
 }
+
+// The diagonal cut byte also holds the receiver and lake membership during the bake.
+const RECEIVER_SHIFT: u8 = 2;
+const RETAINED_BASIN: u8 = 1 << 5;
+
+// Find a real sea outlet through the low coastal band before cutting any ground.
+fn coastal_outlet(g: &Grid, h: &[i32], start: usize) -> Option<Vec<usize>> {
+    let mut previous = HashMap::from([(start, start)]);
+    let mut queue = vec![start];
+    let mut i = 0;
+    while let Some(&c) = queue.get(i) {
+        i += 1;
+        for way in 0..8 {
+            let t = g.owner_of(g.target(c, way));
+            if g.kind[t] == 0 || h[t] >= COAST_LOW_MM || previous.contains_key(&t) {
+                continue;
+            }
+            if h[t] <= 0 {
+                let mut path = vec![];
+                let mut c = c;
+                while c != start {
+                    path.push(c);
+                    c = previous[&c];
+                }
+                path.reverse();
+                return Some(path);
+            }
+            previous.insert(t, c);
+            queue.push(t);
+        }
+    }
+    None
+}
+
+/// Restore flow on lower receivers and reopen low sea cells raised by the coastal pass.
+fn restore_outfalls(
+    g: &Grid,
+    h: &mut [i32],
+    water: &mut [u32],
+    routes: &[u8],
+    lakes: &[lakes::LakeNode],
+    progress: &dyn Progress,
+) -> Result<(), BakeError> {
+    let adjacent = |c, way| g.owner_of(g.target(c, way));
+    #[cfg(test)]
+    let before = (g.n >= 2048).then(|| h.to_vec());
+    for (start, &kind) in g.kind.iter().enumerate() {
+        if start & 65_535 == 0 {
+            check(progress)?;
+        }
+        if kind == 0 || routes[start] & RETAINED_BASIN != 0 {
+            continue;
+        }
+        let mut c = start;
+        while h[c] > 0 {
+            let flow = water[c];
+            let lake = |t: usize| {
+                (routes[t] & RETAINED_BASIN != 0).then(|| {
+                    let at = lakes
+                        .binary_search_by_key(&(t as u32), |node| node.index)
+                        .unwrap();
+                    lakes[at].level_mm
+                })
+            };
+            let lower = |t: usize| {
+                g.kind[t] != 0 && h[t] < h[c] && lake(t).is_none_or(|level| level < h[c])
+            };
+            let falls = |t: usize| {
+                lower(t)
+                    && (flow < 3
+                        || h[t] <= 0
+                        || routes[t] & RETAINED_BASIN != 0
+                        || water[t] >= flow)
+            };
+            if (0..8).any(|way| falls(adjacent(c, way))) {
+                break;
+            }
+            if lakes.is_empty() && g.kind[c] == 2 && h[c] < COAST_LOW_MM {
+                // Reopen a shallow sea cell at still water level.
+                h[c] = 0;
+                water[c] = 0;
+                break;
+            }
+            let t = adjacent(c, usize::from((routes[c] >> RECEIVER_SHIFT) & 7));
+            let Some(t) = (0..8)
+                .map(|way| adjacent(c, way))
+                .filter(|&t| lower(t))
+                .min_by_key(|&next| (t != next, h[next], next))
+            else {
+                // After lake retention the sill is a terminal if it has no
+                // lower exit. The coastal pass can reopen a path to the sea.
+                if lakes.is_empty()
+                    && h[c] < COAST_LOW_MM
+                    && let Some(path) = coastal_outlet(g, h, c)
+                {
+                    let mut ceiling = h[c] - 1;
+                    for t in path {
+                        h[t] = h[t].min(ceiling);
+                        if h[t] == 0 {
+                            water[t] = 0;
+                            break;
+                        }
+                        water[t] = water[t].max(flow);
+                        ceiling = h[t] - 1;
+                    }
+                }
+                break;
+            };
+            // Every continuation strictly descends through the existing bed.
+            water[t] = water[t].max(flow);
+            c = t;
+        }
+    }
+    #[cfg(test)]
+    if let Some(before) = before {
+        let deepest_cut = before
+            .into_iter()
+            .zip(h)
+            .map(|(old, now)| old - *now)
+            .max()
+            .unwrap_or(0);
+        assert!(deepest_cut < COAST_LOW_MM);
+        eprintln!("outfall walk maximum cut {deepest_cut} mm");
+    }
+    Ok(())
+}
+
 const NARROW: usize = 3;
 /// Rivers from this many texels of water get a smooth course.
 const STEMS: i64 = 48;
@@ -1816,15 +2056,17 @@ fn shores(
                                 let t = pg.owner_of(pg.id(f, i, j) as usize);
                                 if pg.kind[t] == 2 {
                                     SEA
-                                } else if ps.cause[ps.ix[t] as usize].filled() {
-                                    FILL
                                 } else {
-                                    0
+                                    let old = ps.cause[ps.ix[t] as usize];
+                                    u8::from(old.filled()) * FILL
+                                        | u8::from(old.geology & BASIN != 0) * FLOODED
                                 }
                             };
                             let (a, b, x, y) = (i >> 1, j >> 1, i & 1, j & 1);
                             if x + y == 0 {
-                                return if of(a, b) == 0 { 1 } else { of(a, b) << 4 };
+                                let old = of(a, b);
+                                let shore = old & (SEA | FILL);
+                                return (if shore == 0 { 1 } else { shore << 4 }) | (old & FLOODED);
                             }
                             of(a, b) | of(a + x, b + y) | of(a + x, b) | of(a, b + y)
                         }
@@ -1837,7 +2079,7 @@ fn shores(
                             }
                         }
                     };
-                    if !low {
+                    let shore = if !low {
                         1
                     } else if around & SEA != 0 {
                         SEA << 4
@@ -1845,7 +2087,8 @@ fn shores(
                         FILL << 4
                     } else {
                         OPEN << 4
-                    }
+                    };
+                    shore | (around & FLOODED)
                 })
                 .collect()
         },
@@ -1855,7 +2098,7 @@ fn shores(
     // The open ones: from the sea, neighbour by neighbour. What is reached does not depend on the order.
     let mut reached: Vec<u32> = vec![];
     for c in 0..mark.len() {
-        if mark[c] == OPEN << 4 && (0..8).any(|d| mark[g.owner_of(g.target(c, d))] == SEA << 4) {
+        if mark[c] >> 4 == OPEN && (0..8).any(|d| mark[g.owner_of(g.target(c, d))] >> 4 == SEA) {
             reached.push(c as u32)
         }
     }
@@ -1865,13 +2108,13 @@ fn shores(
             check(progress)?;
         }
         pops = pops.wrapping_add(1);
-        if mark[c as usize] != OPEN << 4 {
+        if mark[c as usize] >> 4 != OPEN {
             continue;
         }
         mark[c as usize] = SEA << 4;
         for d in 0..8 {
             let t = g.owner_of(g.target(c as usize, d));
-            if mark[t] == OPEN << 4 {
+            if mark[t] >> 4 == OPEN {
                 reached.push(t as u32)
             }
         }
@@ -1879,8 +2122,13 @@ fn shores(
     for c in 0..mark.len() {
         if mark[c] >> 4 == SEA {
             g.kind[c] = 2
-        } else if mark[c] >> 4 != 0 {
-            cause[c].geology |= 128
+        } else {
+            if mark[c] >> 4 != 0 {
+                cause[c].geology |= 128;
+            }
+            if mark[c] & FLOODED != 0 {
+                cause[c].geology |= BASIN;
+            }
         }
     }
     if warped {
@@ -2100,9 +2348,10 @@ fn rec_of(g: &Grid, st: &State, c: usize) -> usize {
 
 /// A surface without pits: a flood from the sea (a heap keyed by height, then index); a land node gets its own height, or one unit
 /// more than the node the flood came from.
-fn flood<F: Fn(usize) -> i64>(
+fn flood<F: Fn(usize) -> (i64, bool)>(
     g: &Grid,
-    st: &State,
+    st: &mut State,
+    minimum_fill: i64,
     progress: &dyn Progress,
     own: F,
 ) -> Result<(), BakeError> {
@@ -2134,7 +2383,11 @@ fn flood<F: Fn(usize) -> i64>(
             if g.kind[t] != 1 || st.h[t].load(Relaxed) != i32::MAX {
                 continue;
             }
-            let nh = (h + 1).max(own(t));
+            let (original, inherited) = own(t);
+            let nh = (h + 1).max(original);
+            if inherited || nh - original >= minimum_fill {
+                st.cause[st.ix[t] as usize].geology |= BASIN;
+            }
             st.h[t].store(nh as i32, Relaxed);
             heap.push(std::cmp::Reverse((nh, t)));
         }
@@ -2286,6 +2539,7 @@ pub(super) struct Maps {
     pub amp: Vec<u16>,
     /// Per cell, at its corner (i, j): bit 0, a river runs through it from corner to corner along i = j; bit 1, along the other diagonal.
     pub cut: Vec<u8>,
+    pub lakes: Vec<lakes::LakeNode>,
 }
 
 /// The strength of the fine detail per landscape: the mean slope (Q16), the greatest factor (Q8), the strength (Q8).
@@ -2377,7 +2631,7 @@ pub(super) fn build_with_progress(
             })
             .collect();
         drop(cont);
-        let st = state(&g, cause, depth);
+        let mut st = state(&g, cause, depth);
         for c in 0..g.kind.len() {
             if g.kind[c] == 2 {
                 st.h[c].store(0, Relaxed)
@@ -2387,14 +2641,16 @@ pub(super) fn build_with_progress(
             // The first surface: a flood from the sea over random heights.
             // and over broad swells, which send the first rivers of the plains round about; over random heights alone they ran in
             // straight lines along the lattice, side by side.
-            None => flood(&g, &st, progress, |t| {
+            None => flood(&g, &mut st, 12 * HU, progress, |t| {
                 let y = g.place(
                     t / (g.w * g.w),
                     (t % g.w) as i64 - 1,
                     (t % (g.w * g.w) / g.w) as i64 - 1,
                 );
-                (((fbm(stream(seed, 50), y, 28, 25) + ONE) * PLAINS_SWELL_M) >> 22).max(0) * HU
-                    + (mix(erosion.seed ^ 77 ^ t as u64) >> 44) as i64 * 40
+                let z = (((fbm(stream(seed, 50), y, 28, 25) + ONE) * PLAINS_SWELL_M) >> 22).max(0)
+                    * HU
+                    + (mix(erosion.seed ^ 77 ^ t as u64) >> 44) as i64 * 40;
+                (z, false)
             })?,
             Some((pg, ps)) if warped && l == WARP_LEVEL => {
                 // The coarse ground read at shifted places, then flooded: the shift bends what the lattice made straight.
@@ -2414,10 +2670,21 @@ pub(super) fn build_with_progress(
                             + (at(ci, cj + 1) * (256 - a) + at(ci + 1, cj + 1) * a) * b)
                             >> 16;
                         let ran = (mix(erosion.seed ^ 99 ^ c as u64) >> 46) as i64;
-                        own[c].store((v + ran).clamp(1, 700_000_000) as i32, Relaxed);
+                        let old = pg.owner_of(pg.id(
+                            cf,
+                            ci as i64 + i64::from(a >= 128),
+                            cj as i64 + i64::from(b >= 128),
+                        ) as usize);
+                        let inherited =
+                            pg.kind[old] == 1 && ps.cause[ps.ix[old] as usize].geology & BASIN != 0;
+                        let raw = (v + ran).clamp(1, 700_000_000) as i32;
+                        own[c].store(raw | if inherited { i32::MIN } else { 0 }, Relaxed);
                     }
                 })?;
-                flood(&g, &st, progress, |t| own[t].load(Relaxed) as i64)?;
+                flood(&g, &mut st, 3 * HU, progress, |t| {
+                    let raw = own[t].load(Relaxed);
+                    (i64::from(raw & i32::MAX), raw < 0)
+                })?;
             }
             Some((pg, ps)) => {
                 // Twice as fine. A post between others stands above the lowest of them: so no pit arises, and nothing has to be filled.
@@ -2549,7 +2816,6 @@ pub(super) fn build_with_progress(
             }
         }
         drop(prev.take());
-        let mut st = st;
         refresh(&g, &st.h);
         tick(progress, u)?;
         for step_idx in 0..STEP_COUNTS[l as usize] {
@@ -2616,15 +2882,19 @@ pub(super) fn build_with_progress(
                 (0..w)
                     .map(|x| {
                         let (i, j) = (x as i64 - 1, (r % w) as i64 - 1);
-                        if i < 0 || j < 0 || i >= g.n as i64 || j >= g.n as i64 {
-                            return 0;
-                        }
                         let c = r * w + x;
+                        let receiver = st.rdir[c].load(Relaxed) << RECEIVER_SHIFT;
+                        if i < 0 || j < 0 || i >= g.n as i64 || j >= g.n as i64 {
+                            return receiver;
+                        }
                         // Only where the river's two texels lie below both others: on an even slope the curves leave no dam, and a cut would
                         // crease it.
                         let hh = |x: usize| st.h[x].load(Relaxed);
                         let (a, b, d, e) = (hh(c), hh(c + w + 1), hh(c + 1), hh(c + w));
-                        u8::from((link(c, c + w + 1) || link(c + w + 1, c)) && d.min(e) > a.max(b))
+                        receiver
+                            | u8::from(
+                                (link(c, c + w + 1) || link(c + w + 1, c)) && d.min(e) > a.max(b),
+                            )
                             | u8::from(
                                 (link(c + 1, c + w) || link(c + w, c + 1)) && a.min(b) > d.max(e),
                             ) << 1
@@ -2689,7 +2959,18 @@ pub(super) fn build_with_progress(
     }
     st.area = vec![];
     tick(progress, u_top)?;
-    coast(&g, &mut h, &mut water, threads, u_top, q_top, progress)?;
+    coast(
+        &g, &mut h, &mut water, &rocks, &erosion, u_top, q_top, progress,
+    )?;
+    restore_outfalls(&g, &mut h, &mut water, &cut, &[], progress)?;
+    let lakes = lakes::retain(&g, &st, &mut h, &mut water, progress)?;
+    if !lakes.is_empty() {
+        for lake in &lakes {
+            cut[lake.index as usize] |= RETAINED_BASIN;
+        }
+        restore_outfalls(&g, &mut h, &mut water, &cut, &lakes, progress)?;
+    }
+    cut.iter_mut().for_each(|bits| *bits &= 3);
     let land = land_tiles(&g, &st, &h, &water, &rocks, threads, progress)?;
     let mut kl = vec![[0u8, 0, 0, 0, 0, 0, 0, 255]; len];
     for c in 0..len {
@@ -2794,6 +3075,7 @@ pub(super) fn build_with_progress(
         klass: kl,
         amp,
         cut,
+        lakes,
     })
 }
 
@@ -2906,6 +3188,150 @@ mod tests {
     }
 
     #[test]
+    fn a_lake_without_a_lower_outlet_keeps_its_rim() {
+        let mut grid = Grid::new(TEXELS, 10_000);
+        let [bank, outlet, uphill] = [7, 8, 9].map(|i| grid.id(0, i, 8) as usize);
+        let len = grid.kind.len();
+        grid.kind.fill(0);
+        let heights = [(bank, 899_000), (outlet, 900_000), (uphill, 905_000)];
+        let mut h = vec![0; len];
+        for (c, height) in heights {
+            grid.kind[c] = 1;
+            h[c] = height;
+        }
+        let mut water = vec![0; len];
+        water[outlet] = 60;
+        let mut routes = vec![0; len];
+        routes[bank] = RETAINED_BASIN;
+        routes[outlet] = 4 << RECEIVER_SHIFT;
+        routes[uphill] = 4 << RECEIVER_SHIFT;
+        let lake = lakes::LakeNode {
+            index: bank as u32,
+            level_mm: 900_000,
+        };
+        restore_outfalls(
+            &grid,
+            &mut h,
+            &mut water,
+            &routes,
+            &[lake],
+            &crate::progress::NoProgress,
+        )
+        .unwrap();
+        for (c, height) in heights {
+            assert_eq!(h[c], height, "texel {c}");
+        }
+        assert_eq!(water[outlet], 60);
+    }
+
+    #[test]
+    fn a_low_coastal_saddle_reopens_to_the_sea() {
+        let mut grid = Grid::new(TEXELS, 10_000);
+        let [pool, saddle, sea] = [8, 9, 10].map(|i| grid.id(0, i, 8) as usize);
+        let len = grid.kind.len();
+        grid.kind.fill(0);
+        grid.kind[pool] = 1;
+        grid.kind[saddle] = 1;
+        grid.kind[sea] = 2;
+        let (mut h, mut water) = (vec![0; len], vec![0; len]);
+        h[pool] = 1443;
+        h[saddle] = 1693;
+        h[sea] = -1500;
+        water[pool] = 24;
+        restore_outfalls(
+            &grid,
+            &mut h,
+            &mut water,
+            &vec![0; len],
+            &[],
+            &crate::progress::NoProgress,
+        )
+        .unwrap();
+        assert_eq!((h[saddle], water[saddle]), (1442, 24));
+        assert_eq!(h[sea], -1500);
+    }
+
+    #[test]
+    fn shoreline_varies_along_flat_land_and_holds_drainage() {
+        let n = 64;
+        let grid = Grid::new(n, 39_000);
+        let shore = n as i64 / 2;
+        let build = |seed| {
+            let mut height: Vec<i32> = (0..grid.kind.len())
+                .map(|c| {
+                    if (c % grid.w) as i64 <= shore {
+                        -35_000
+                    } else {
+                        15_000
+                    }
+                })
+                .collect();
+            let mut water = vec![0; height.len()];
+            for i in shore..n as i64 {
+                water[grid.id(0, i, shore) as usize] = 100;
+            }
+            let rocks = vec![1; grid.faces * (n / RAIN_TILE).pow(2)];
+            let erosion = Erosion { seed, threads: 1 };
+            coast(
+                &grid,
+                &mut height,
+                &mut water,
+                &rocks,
+                &erosion,
+                1,
+                1,
+                &crate::progress::NoProgress,
+            )
+            .unwrap();
+            height
+        };
+        let a = build(1);
+        let b = build(2);
+        let sample = |u, v| grid.id(0, u, v) as usize;
+        assert_eq!(a[sample(shore, shore)], b[sample(shore, shore)]);
+        assert_eq!(a[sample(shore + 4, shore + 8)], 15_000);
+        let line = (8..24).map(|j| a[sample(shore, j)]);
+        assert!(line.clone().max().unwrap() - line.min().unwrap() > 2000);
+    }
+
+    #[test]
+    fn rocky_heads_keep_outcrops_beside_shoals() {
+        let n = 64;
+        let grid = Grid::new(n, 39_000);
+        let cell = |i, j| grid.id(0, i, j) as usize;
+        let stacks = [cell(30, 27), cell(30, 31)];
+        let mut height: Vec<i32> = (0..grid.kind.len())
+            .map(|c| if c % grid.w > 32 { 130_000 } else { -49_000 })
+            .collect();
+        let mut water = vec![0; height.len()];
+        for at in stacks {
+            height[at] = 62_000;
+        }
+        let rocks = vec![RockKind::Granite as u8; grid.faces * (n / RAIN_TILE).pow(2)];
+        coast(
+            &grid,
+            &mut height,
+            &mut water,
+            &rocks,
+            &Erosion {
+                seed: 1,
+                threads: 1,
+            },
+            1,
+            1,
+            &crate::progress::NoProgress,
+        )
+        .unwrap();
+        assert!(
+            stacks.iter().all(|&at| height[at] == 62_000),
+            "{:?}",
+            stacks.map(|at| height[at])
+        );
+        let shoal = height[cell(29, 27)];
+        assert!((-20_000..0).contains(&shoal), "shoal {shoal} mm");
+    }
+
+    #[test]
     fn rain_tiles_include_the_sea_before_causes_are_compacted() {
         let mut grid = Grid::new(RAIN_TILE, i64::from(CORPUS_RADIUS_M));
         let mut causes = vec![
@@ -2934,6 +3360,7 @@ mod tests {
                 && a.klass == b.klass
                 && a.amp == b.amp
                 && a.cut == b.cut
+                && a.lakes == b.lakes
         );
     }
 
@@ -2956,19 +3383,55 @@ mod tests {
 
     #[test]
     fn water_runs_down() {
-        let maps = build(CORPUS_SEED, 0, CORPUS_RADIUS_M, TEXELS, 1);
-        let grid = Grid::new(TEXELS, i64::from(CORPUS_RADIUS_M));
+        check_drainage(CORPUS_SEED, CORPUS_RADIUS_M, TEXELS, 1);
+    }
+
+    #[test]
+    #[ignore = "walks the drainage on three production grids"]
+    fn full_bodies_drain_after_shaping_the_coast() {
+        let radius = 1_000_000;
+        let n = 1 << (crate::Planet::lattice_level(radius) - super::super::TEXEL_SHIFT);
+        for seed in [CORPUS_SEED, CORPUS_SEED ^ 1, CORPUS_SEED ^ 0x1020_3040] {
+            check_drainage(seed, radius, n, 8);
+        }
+    }
+
+    fn check_drainage(seed: u64, radius: u32, n: usize, threads: usize) {
+        let maps = build(seed, 0, radius, n, threads);
+        let grid = Grid::new(n, i64::from(radius));
+        let sinks: std::collections::BTreeMap<_, _> = maps
+            .lakes
+            .iter()
+            .map(|lake| (lake.index as usize, lake.level_mm))
+            .collect();
         let mut rivers = 0;
         for (c, &h) in maps.h.iter().enumerate() {
             if grid.kind[c] == 0 || h <= 0 {
                 continue;
             }
             let water = maps.water[c];
-            let has_lower = (0..8).any(|d| {
-                let t = grid.owner_of(grid.target(c, d));
-                maps.h[t] < h && (water < 3 || maps.h[t] <= 0 || maps.water[t] >= water)
-            });
-            assert!(has_lower, "texel {c}, {h} mm, flow {water}");
+            if let Some(&level) = sinks.get(&c) {
+                assert!(if level == 0 { water == 0 } else { h < level });
+                continue;
+            }
+            let mut lower = (0..8)
+                .map(|d| grid.owner_of(grid.target(c, d)))
+                .filter(|&t| {
+                    grid.kind[t] != 0
+                        && maps.h[t] < h
+                        && sinks.get(&t).is_none_or(|&level| level < h)
+                });
+            let has_lower = lower.clone().next().is_some();
+            assert!(
+                !has_lower || lower.any(|t| {
+                    water < 3 || maps.h[t] <= 0 || maps.water[t] >= water || sinks.contains_key(&t)
+                }),
+                "seed {seed:x}, texel {c}, {h} mm, flow {water}; neighbours {:?}",
+                std::array::from_fn::<_, 8, _>(|d| {
+                    let t = grid.owner_of(grid.target(c, d));
+                    (maps.h[t], maps.water[t], sinks.get(&t))
+                })
+            );
             rivers += usize::from(water >= 3);
         }
         assert!(rivers > 0);

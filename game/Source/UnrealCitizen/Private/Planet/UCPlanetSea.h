@@ -14,6 +14,8 @@ inline constexpr double SurfaceBiasCm = 0.25;
 inline constexpr int32 WpoBandCount = 3;
 inline constexpr int32 WaveTierCpd = 7;
 inline constexpr int32 GroundShoreCpd = 8;
+// Surface tag in UcPlanetPost.reserved[0].
+inline bool IsIce(const UcPlanetPost& Post) { return Post.reserved[0] == 1; }
 inline constexpr float DefaultFadeStartM[WpoBandCount] = {220.f, 120.f, 60.f};
 inline constexpr float DefaultFadeEndM[WpoBandCount] = {380.f, 210.f, 110.f};
 inline constexpr float SurfaceFadeEndM = 3400.f;

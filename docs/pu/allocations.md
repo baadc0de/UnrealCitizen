@@ -94,8 +94,8 @@ Other published sizes on `main`, each the record's only size (`_V3_0`): `UcAdmis
 Planned: `UcLogEntry` (WP-F9 Part B, size with its PR).
 `UC_CAP_PLANET`'s records (WP-W9 PR F; sizes, offsets and alignment asserted in `lib.rs` and `ucsim.h`): `UcPlanetConfig` 72,
 `UcPlanetBody` 24, `UcPlanetStatus` 320, `UcPlanetBodyInfo` 40 (v3.0) / 72 (v3.1, adds `orbit_key`, WP-W9 J2) and `UcPlanetTile` 144 (records under the extension rule), and the
-plain array elements `UcPlanetPost` 32 and `UcPlanetTexel` 24, both 8-byte aligned. The planet generator's version, 3, is
-`crates/uc-planet/src/planet.rs` `GENERATOR_VERSION` (the stored maps' key, WP-W9 §5.1; version 2 repaired the face edges, and version 3 adds coastal and dry relief in WP-W10 PR 5a).
+plain array elements `UcPlanetPost` 32 and `UcPlanetTexel` 24, both 8-byte aligned. `UcPlanetPost.reserved[0]` tags ground (0), sea ice (1) or lasting snow (2). The planet generator's version, 4, is
+`crates/uc-planet/src/planet.rs` `GENERATOR_VERSION` (the stored maps' key, WP-W9 §5.1). Version 2 repaired the face edges, version 3 added dry relief and smooth shores, and version 4 adds wet relief (WP-W10 PR 5b).
 
 Return codes (`records.rs`): `UC_OK` 0, `UC_INVALID` 1, `UC_UNSUPPORTED` 2, `UC_BUSY` 3, `UC_TOO_SMALL` 4, `UC_RESYNC` 5,
 `UC_NO_DATA` 6, `UC_STOPPED` 7, `UC_PANIC` 8, `UC_POISONED` 9, `UC_INCOMPATIBLE` 10, `UC_BAD_FP_MODE` 11 (#105), `UC_PLANET_CANCELLED`
@@ -249,7 +249,7 @@ Content-query kinds (`UcContentItem.kind`, a separate space; WP-F9 PR 1, #193, M
 ## 8. `UcApi` function slots
 
 Defined in `crates/ucsim/src/lib.rs` (`struct UcApi`, declaration order). The table starts with 16 bytes (`size`,
-`version`, `capabilities`) and `toy_config` (128 bytes); slots are 8 bytes each from offset 144. `sizeof(UcApi)` = 456
+`version`, `capabilities`) and `toy_config` (128 bytes); slots are 8 bytes each from offset 144. `sizeof(UcApi)` = 464
 (384 before WP-W9 PR F, 304 before #193, 360 before #229), `offsetof(UcApi, create)` = 144 and the offsets of slots 20–39 are asserted in the header
 (`crates/ucsim/cbindgen.toml`); the other offsets of slots 2–19 follow from the declaration order and the asserted
 total, and are not asserted one by one.
@@ -268,6 +268,7 @@ total, and are not asserted one by one.
 | 21–27 | 304–352 | `create_strict_with_pack`, `registrar_register`, `registrar_retire`, `admitted_counts`, `content_count`, `content_item`, `content_id` (each offset asserted in `cbindgen.toml`) | WP-F9 PR 1 | #193 | Merged |
 | 28–30 | 360–376 | `create_at`, `sun`, `local_sun` | WP-Y2 | #229 | Merged |
 | 31–39 | 384–448 | `planet_open`, `planet_status`, `planet_cancel`, `planet_close`, `planet_body`, `planet_tile`, `planet_bound`, `planet_height`, `planet_map` (`UC_CAP_PLANET`, WP-W9 §5.2; each offset asserted in `cbindgen.toml`) | WP-W9 PR F | #252 | Merged |
+| 40 | 456 | `planet_render_height` (optional `UC_CAP_PLANET` slot for the drawn sea bed) | WP-W10 PR 5b | | Active |
 | next two | — | `log_control`, `log_read` | WP-F9 Part B | — | Planned; renumber past F's nine if it merges second (rule 3) |
 | next | — | a walking-sample read call | WP-F8 PR 3 | — | Planned (named in WP-F9 "Numbering" only); likewise |
 

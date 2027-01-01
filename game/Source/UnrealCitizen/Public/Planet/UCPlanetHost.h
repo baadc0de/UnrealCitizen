@@ -150,8 +150,8 @@ public:
     };
     /** Snapshot all currently drawn host-installed tile components (for the 1 cm gate and inspection). */
     void GetDrawnTiles(TArray<FDrawnTileInfo>& Out) const;
-    /** Query exact ground height in mm above the reference sphere under a body-frame unit direction. */
-    bool QueryHeightMm(const FVector& UnitDir, int32& OutMm) const;
+    /** Ground height in mm above the reference sphere. Sea waves use the drawn bed. */
+    bool QueryHeightMm(const FVector& UnitDir, int32& OutMm, bool bRender = false) const;
     /** Query raw tile geometry and posts for Node (for the Nanite 1 cm gate). */
     bool QueryTile(const FSCPlanetNode& Node, UcPlanetTile& OutTile, TArray<UcPlanetPost>& OutPosts) const;
 
@@ -198,7 +198,7 @@ private:
     void ApplyPoseNow(bool bSmoothMove = false);
     void AdvanceLegPlayback(double DeltaSeconds);
     double CurrentWallSeconds() const;
-    double QueryGroundHeightM(const FVector& UnitDir) const;
+    double QueryGroundHeightM(const FVector& UnitDir, bool bRender = false) const;
     double QuerySurfaceHeightM(const FVector& UnitDir, uint64 Tick) const;
     double MedianFrameMs() const;
 

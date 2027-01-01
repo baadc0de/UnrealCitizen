@@ -134,6 +134,13 @@ impl Beds {
     pub fn share(&self, half: i64) -> i64 {
         Q - self.all(|l| l.hold * half / (half + l.cap))
     }
+
+    /// Stage and support on the floodplain near a slow reach.
+    pub(super) fn wetland_stage(&self) -> Option<(i64, i64)> {
+        let support =
+            self.all(|l| (Q - crate::noise::smooth16(l.r, 30_000, 135_000)) * l.hold >> 16);
+        (support > 0).then(|| (self.all(|l| l.level - l.r / 50) - 330, support))
+    }
 }
 
 /// Half the bed's width and its depth (mm) by the class of the water, and the square term of the valley's floor (1/mm, Q40).
@@ -241,9 +248,18 @@ impl Ground {
     pub fn on_face(&self, q: [i64; 3], f: usize) -> Spot {
         let (ax, s) = (f / 2, if f & 1 == 1 { -1 } else { 1 });
         let den = (s * q[ax]).max(1);
+        // Both tangents use the same divisor. The correction preserves floor
+        // division on the negative half of the face.
+        let reciprocal = (u64::MAX / den as u64).wrapping_add(1);
         let n = self.texels;
         let coord = |v: i64| -> (i64, i64, i64) {
-            let u = (v << 30).div_euclid(den);
+            let numerator = v << 30;
+            let u = if den == 1 {
+                numerator
+            } else {
+                let truncated = fraction(numerator, den as u64, reciprocal);
+                truncated - i64::from(truncated * den > numerator)
+            };
             // The lines of the lattice are near to evenly spaced in the angle: a guess by a table of 4,096 steps, then a step or two.
             let mut k = self.guess[((u + (1 << 30)) >> 19).clamp(0, 4095) as usize] as usize;
             while k + 1 < n && self.lines[k + 1] <= u {
@@ -270,9 +286,14 @@ impl Ground {
     }
 
     pub fn home(q: [i64; 3]) -> usize {
-        let ax = (0..3)
-            .max_by_key(|&k| (q[k].abs(), std::cmp::Reverse(k)))
-            .unwrap();
+        let [x, y, z] = q.map(i64::abs);
+        let ax = if x >= y && x >= z {
+            0
+        } else if y >= z {
+            1
+        } else {
+            2
+        };
         2 * ax + (q[ax] < 0) as usize
     }
 
@@ -612,8 +633,9 @@ impl Ground {
                     let tj = row as i64;
                     let mut found = Vec::new();
                     for ti in 0..=n {
-                        let (w, h) = (raw(f, ti, tj), self.map[self.index(f, ti, tj)].h);
-                        if w < least || h <= 0 {
+                        let texel = self.map[self.index(f, ti, tj)];
+                        let (w, h) = (raw(f, ti, tj), texel.h);
+                        if w < least || h <= 0 || texel.link & super::LAKE != 0 {
                             continue;
                         }
                         let held = self.holders(f, ti, tj);
@@ -629,8 +651,11 @@ impl Ground {
                                 if a < 0 || b < 0 || a > n || b > n {
                                     continue;
                                 }
-                                let drop = i128::from(h - self.map[self.index(g, a, b)].h);
-                                if drop <= 0 {
+                                let to = self.map[self.index(g, a, b)];
+                                let drop = i128::from(h - to.h);
+                                if drop <= 0
+                                    || to.lake_level().is_some_and(|level| level >= i64::from(h))
+                                {
                                     continue;
                                 }
                                 let len = i128::from(
@@ -643,7 +668,7 @@ impl Ground {
                                     / (len as u128).isqrt().max(1) as i128)
                                     as i64;
                                 let carries =
-                                    raw(g, a, b) >= w || self.map[self.index(g, a, b)].h <= 0;
+                                    raw(g, a, b) >= w || to.h <= 0 || to.link & super::LAKE != 0;
                                 for (k, slot) in best.iter_mut().enumerate() {
                                     if (k == 1 || carries) && slot.is_none_or(|s| steep > s.0) {
                                         *slot = Some((steep, g, i, j, way, tilt))
@@ -749,6 +774,43 @@ impl Ground {
 mod tests {
     //! The falling line used by the river law.
     use super::*;
+
+    #[test]
+    fn a_sill_does_not_send_its_flow_into_its_own_lake() {
+        use crate::{Body, Pieces, progress::NoProgress};
+        let body = Body {
+            id: 0,
+            radius_m: 10_000,
+            sea_mm: 0,
+            relief_q16: 65_536,
+        };
+        let mut ground = Ground::new(1, body, 16, 19, std::sync::Arc::new(Pieces::sample()));
+        ground.map = vec![
+            Texel {
+                h: 90_000,
+                ..Texel::default()
+            };
+            6 * 19 * 19
+        ];
+        let mut flow = vec![0; ground.map.len()];
+        let sill = ground.index(0, 8, 8);
+        let outside = ground.index(0, 9, 8);
+        let lake = ground.index(0, 7, 8);
+        ground.map[sill].h = 9_000;
+        ground.map[outside].h = 5_000;
+        let [over, amp] = 8_000u16.to_le_bytes();
+        ground.map[lake] = Texel {
+            h: 1_000,
+            over,
+            amp,
+            link: super::super::LAKE,
+            ..Texel::default()
+        };
+        flow[sill] = 60;
+        flow[outside] = 60;
+        ground.links(&flow, 3, 1, 1, 1, &NoProgress).unwrap();
+        assert_eq!(ground.map[sill].link & 15, LINK);
+    }
 
     #[test]
     fn beds_never_rise() {

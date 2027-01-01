@@ -3,7 +3,7 @@ use crate::hash::mix;
 
 pub(crate) const ONE: i64 = 1 << 22;
 const MASK: i64 = (1 << 21) - 1;
-const GRAD: [[i64; 3]; 16] = [
+const GRAD: [[i8; 3]; 16] = [
     [1, 1, 0],
     [-1, 1, 0],
     [1, -1, 0],
@@ -69,7 +69,11 @@ impl Noise {
         let along_x = |yz, dy, dz| {
             let dot = |key, dx| {
                 let [gx, gy, gz] = GRAD[(mix(self.stream ^ key) >> 60) as usize];
-                gx * dx + gy * dy + gz * dz
+                i64::from(
+                    i32::from(gx) * dx as i32
+                        + i32::from(gy) * dy as i32
+                        + i32::from(gz) * dz as i32,
+                )
             };
             lerp(dot(x0 | yz, tx), dot(x1 | yz, tx - ONE), wx)
         };
@@ -120,8 +124,15 @@ fn lattice_fade<const M: u32>(x: i64) -> i64 {
     t3 * (10 * Q - 15 * t + 6 * t2) >> 16
 }
 
+#[inline]
 pub(crate) fn smooth16(x: i64, lo: i64, hi: i64) -> i64 {
-    let t = ((x - lo) * 65536).div_euclid(hi - lo).clamp(0, 65536);
+    if x <= lo {
+        return 0;
+    }
+    if x >= hi {
+        return 65536;
+    }
+    let t = (x - lo) * 65536 / (hi - lo);
     (t * t * (3 * 65536 - 2 * t)) >> 32
 }
 

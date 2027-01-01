@@ -1,9 +1,12 @@
 //! Height envelopes from map texels and piece ranges.
 use super::{
-    CHANNEL_SHIFT, CHANNEL_SHIFT_M, CREST_HALF_MM, Ground, INLET_SHIFT_M,
-    MAP_SHIFT_PER_MILLE, NONE, PIECE_SPACING, Q, ROUGHNESS_MM, SMALL_CREST_HALF_MM, SMALL_SCALE_SHIFT,
-    STARTS, big_strength, fine_strength, octave_strength, relief::MAX_DRY_RELIEF_MM, rivers,
-    small_amp, small_wall_strength,
+    CHANNEL_SHIFT, CHANNEL_SHIFT_M, CREST_HALF_MM, Ground, INLET_SHIFT_M, LAKE,
+    MAP_SHIFT_PER_MILLE, NONE, PIECE_SPACING, Q, ROUGHNESS_MM, SMALL_CREST_HALF_MM,
+    SMALL_SCALE_SHIFT, STARTS, big_strength, fine_strength,
+    marsh::MARSH_RELIEF_MM,
+    octave_strength,
+    relief::{MAX_DRY_RELIEF_MM, MAX_STACK_MM},
+    rivers, small_amp, small_wall_strength,
 };
 use crate::{Node, PostAddr};
 
@@ -24,7 +27,7 @@ impl Ground {
         (normal * edge >> 30).max(1)
     }
 
-    pub(crate) fn bound(&self, node: Node, radius_m: u32) -> (i64, i64) {
+    pub(crate) fn bound(&self, node: Node, radius_m: u32) -> (i64, i64, bool) {
         let (body, face, level, i, j) = node.parts();
         let middle = PostAddr::new(body, face, level + 1, i * 2 + 1, j * 2 + 1).place(radius_m);
         let (centre, _, _) = self.map_place(middle);
@@ -44,8 +47,8 @@ impl Ground {
             .iter()
             .map(|(amp, m)| (14 * radius * amp) >> m)
             .sum::<i64>();
-        // A projected diagonal can move along any of the three axes.
-        let reach = radius + full.min(local + 128) + 6 * INLET_SHIFT_M * 1024;
+        // The coastal mask can remove the short bend and add the inlet bend.
+        let reach = radius + full.min(local + 128) + 2 * (CHANNEL_SHIFT_M + INLET_SHIFT_M) * 1024;
 
         let n = self.texels as i64;
         let cells = self.texels / PIECE_SPACING;
@@ -62,6 +65,7 @@ impl Ground {
         let mut big = [0i32; 2];
         let mut small = [0i32; 2];
         let mut near_edge = false;
+        let mut wet = false;
         for g in 0..6 {
             let a = g / 2;
             let sign = if g & 1 == 0 { 1 } else { -1 };
@@ -93,9 +97,10 @@ impl Ground {
                 for ti in i0 - 1..=i1 + 2 {
                     let k = self.index(g, ti, tj);
                     let texel = self.map[k];
+                    wet |= texel.link & (LAKE | rivers::LINK) != 0;
                     lo = lo.min(texel.h.into());
                     hi = hi.max(texel.h.into());
-                    amp = amp.max(texel.amp);
+                    amp = amp.max(texel.amplitude());
                     tilt = tilt.max(self.tilt[k]);
                 }
             }
@@ -135,7 +140,14 @@ impl Ground {
         };
         let crest = |x: i64, half: i64| x * half / (half + x);
         let octave = ROUGHNESS_MM * octave_strength(amp_q8, fine_k) / (64 << 8) + 2;
-        let fine = octave + MAX_DRY_RELIEF_MM;
+        let extra = if lo <= 18_000 && hi >= -18_000 {
+            MARSH_RELIEF_MM + 12_500
+        } else if wet {
+            MARSH_RELIEF_MM + 4000
+        } else {
+            0
+        };
+        let fine = octave + MAX_DRY_RELIEF_MM + extra;
         let low = lo
             - (tangent + 7) / 8
             - MAP_ROUNDING_MM
@@ -149,7 +161,16 @@ impl Ground {
             + crest(big_mm(big[1]), CREST_HALF_MM)
             + crest(small_mm(small[1]), SMALL_CREST_HALF_MM)
             + fine;
-        (low, high)
+        let stack = if low < -3000 && high >= -52_000 {
+            MAX_STACK_MM
+        } else {
+            0
+        };
+        (
+            low,
+            high + stack,
+            crate::ice::polar(middle[2].abs() + radius, radius_m),
+        )
     }
 }
 
@@ -218,7 +239,7 @@ mod tests {
         ground.choice = vec![0; 6 * (n / PIECE_SPACING).pow(2)];
         ground.reach = vec![[0, 2500]; STARTS * STARTS];
         ground.sheet_reach = vec![[0, 0]];
-        let (_, hi) = ground.bound(Node::new(0, 0, 14, 8192, 8192), 10_000);
+        let (_, hi, _) = ground.bound(Node::new(0, 0, 14, 8192, 8192), 10_000);
         let raw = 500_000 * 20_944 / Q;
         assert!(hi >= raw * CREST_HALF_MM / (CREST_HALF_MM + raw), "{hi}");
     }

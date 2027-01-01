@@ -745,7 +745,7 @@ TSharedPtr<const FSCSeaShorePatch> AUCPlanetHost::UpdateShorePatch(const FVector
                 const FVector Dir = (CentreM + X * Patch->AxisX + Y * Patch->AxisY).GetSafeNormal();
                 const double Direction[] = {Dir.X, Dir.Y, Dir.Z};
                 int32 HeightMm = 0;
-                if (Planet->Height(0, Direction, HeightMm) != UC_OK) return false;
+                if (Planet->Height(0, Direction, HeightMm, true) != UC_OK) return false;
                 DepthM = float((double(SeaMm) - HeightMm) * 0.001);
                 return true;
             };
@@ -912,12 +912,12 @@ double AUCPlanetHost::CurrentWallSeconds() const
     return FPlatformTime::Seconds() + TestClockOffsetS;
 }
 
-bool AUCPlanetHost::QueryHeightMm(const FVector& UnitDir, int32& OutMm) const
+bool AUCPlanetHost::QueryHeightMm(const FVector& UnitDir, int32& OutMm, bool bRender) const
 {
     if (!bBakeReady || !IsLoaded()) return false;
     const FVector D = UnitDir.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::XAxisVector);
     const double Arr[3] = {D.X, D.Y, D.Z};
-    return PlanetHandle->Height(0, Arr, OutMm) == UC_OK;
+    return PlanetHandle->Height(0, Arr, OutMm, bRender) == UC_OK;
 }
 
 bool AUCPlanetHost::QueryTile(const FSCPlanetNode& Node, UcPlanetTile& OutTile, TArray<UcPlanetPost>& OutPosts) const
@@ -989,17 +989,17 @@ int32 AUCPlanetHost::GetFailedTileCount() const
     return TileFactory ? TileFactory->GetGivenUpTileCount() : 0;
 }
 
-double AUCPlanetHost::QueryGroundHeightM(const FVector& UnitDir) const
+double AUCPlanetHost::QueryGroundHeightM(const FVector& UnitDir, bool bRender) const
 {
     int32 HeightMm = 0;
-    if (!QueryHeightMm(UnitDir, HeightMm)) return 0.0;
+    if (!QueryHeightMm(UnitDir, HeightMm, bRender)) return 0.0;
     return double(HeightMm) * 0.001;
 }
 
 double AUCPlanetHost::QuerySurfaceHeightM(const FVector& UnitDir, uint64 Tick) const
 {
-    const double GroundM = QueryGroundHeightM(UnitDir);
-    if (!bRideSea || !LoadParams.DrawsSea()) return GroundM;
+    if (!bRideSea || !LoadParams.DrawsSea()) return QueryGroundHeightM(UnitDir);
+    const double GroundM = QueryGroundHeightM(UnitDir, true);
     const double SeaM = double(LoadParams.SeaMm) * 0.001;
     const double DepthM = SeaM - GroundM;
     if (DepthM < -SCSeaShore::RunupLimitM) return GroundM;
@@ -1015,8 +1015,8 @@ double AUCPlanetHost::QuerySurfaceHeightM(const FVector& UnitDir, uint64 Tick) c
         {
             constexpr double StepM = 1.0;
             const double T = StepM / SeaRadiusM;
-            return (QueryGroundHeightM((Up + T * Along).GetSafeNormal())
-                - QueryGroundHeightM((Up - T * Along).GetSafeNormal())) / (2.0 * StepM);
+            return (QueryGroundHeightM((Up + T * Along).GetSafeNormal(), true)
+                - QueryGroundHeightM((Up - T * Along).GetSafeNormal(), true)) / (2.0 * StepM);
         };
         ShoreGradient = -A * Rise(A) - B * Rise(B);
     }

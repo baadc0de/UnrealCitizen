@@ -59,6 +59,8 @@ impl Biome {
 /// Land properties at the paint post, before choosing layers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LandFields {
+    /// Local strength of the marsh surface.
+    pub marsh: u8,
     pub rock_kind: RockKind,
     pub soil_kind: SoilKind,
     pub soil_depth_mm: u16,
@@ -127,6 +129,11 @@ impl Local {
             .map_or(0, |d| 255 - ramp(d.into(), 0, BANK_MM))
             * low
             / 255;
+        let lake_bank = fields.lake_level_mm.map_or(0, |level| {
+            let rise = (high - i64::from(level)).max(0);
+            i64::from(fields.lake_shore) * (255 - ramp(rise, 1000, 9000)) / 255
+        });
+        let bank = bank.max(lake_bank);
         let shape = (((high - middle) * 255 / RIB_MM).clamp(-255, 255)
             + ((middle - base) * 160 / RANGE_MM).clamp(-160, 160))
         .clamp(-255, 255);
@@ -143,8 +150,12 @@ impl Local {
             i64::from(input.temperature_centi) + sun * 8 + dry_heat + i64::from(fields.meso) * 5;
         let flat = 255 - ramp(slope, 65, 340);
         let floodplain = low.min(60 + i64::from(fields.flow) * 2);
-        let waterlogging =
-            flat * (floodplain * 2 / 3 + bank / 3 + rain + hollow / 5).min(255) / 255;
+        let waterlogging = flat
+            * (floodplain * 2 / 3 + bank / 3 + rain + hollow / 5)
+                .max(lake_bank)
+                .max(i64::from(fields.marsh))
+                .min(255)
+            / 255;
         let moisture = (24 + rain * 2 + bank * 2 / 3 + waterlogging / 4 + hollow / 6
             - crest / 7
             - sun / 3
@@ -153,7 +164,9 @@ impl Local {
             + i64::from(fields.meso) / 3)
             .clamp(0, 255);
         let winter = temp - sun * 5;
-        let permanent_ice = if altitude < 0 {
+        let permanent_ice = if fields.surface == crate::Surface::Ice {
+            255
+        } else if altitude < 0 {
             255 - ramp(winter, -1_250, -800)
         } else {
             let frost = 255 - ramp(winter, -850, -180);
@@ -175,6 +188,7 @@ impl Local {
         };
         Self {
             land: LandFields {
+                marsh: fields.marsh,
                 rock_kind: fields.rock_kind,
                 soil_kind,
                 soil_depth_mm: soil_depth as u16,
