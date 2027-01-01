@@ -159,7 +159,7 @@ bool FSCTerrainLayerAtlas::Init(int32 InPostSide, int32 MaxResidentTiles, int32 
 {
     Reset();
     const int64 Total = int64(MaxResidentTiles) + int64(ExchangeHeadroom);
-    if (InPostSide < 2 || MaxResidentTiles < 1 || ExchangeHeadroom < 0 || Total > 16384)
+    if (InPostSide < 2 || MaxResidentTiles < 1 || ExchangeHeadroom < 0 || Total > MaxTiles)
     {
         UE_LOGF(LogSCTerrainAtlas, Error, "TERRAIN_ATLAS invalid sizing post_side=%d resident=%d headroom=%d",
                 InPostSide, MaxResidentTiles, ExchangeHeadroom);

@@ -3,7 +3,7 @@
 The owner accepted the Run 6 shape on 2026-12-31. This brief records the work on `wp/Y1-sky-trial`. The trial scene and its launcher live on that branch. Outdoors uses the shared sky in step 2 of [Sky and weather](../07-sky-and-weather.md).
 
 Steps 0 and 1 of [`docs/07-sky-and-weather.md`](../07-sky-and-weather.md) (section 12). Branch `wp/Y1-sky-trial`, board #3. It waits for nothing. The viewer's
-"Outdoors" (step 2) is not released before its clouds are ready, so its release waits for this trial.
+"Outdoors" (step 2) waited for this trial's clouds; it is released since 2027-01-01.
 **[P]** read in a source; **[C]** calculated; **[A]** assumed.
 
 ## 1. The questions

@@ -2,15 +2,19 @@
 // under the sky (FSCSky). A viewer choice, not game data.
 #pragma once
 #include "CoreMinimal.h"
+#include "UObject/WeakObjectPtr.h"
 #include "SCSky.h"
+class ISCArchive;
+class ISCBiomePatch;
+class ISCProcessedCache;
 
 class SCBRIDGE_API FSCOutdoors
 {
 public:
     /** Its name where a hangar has its archive path (settings, -SCEnvironment, sc.Environment, /environment). */
     static constexpr const TCHAR* Id = TEXT("outdoors");
-    /** The menu lists Outdoors with -SCOutdoors while the films await acceptance. */
-    static constexpr bool bReleased = false;
+    /** The menu lists Outdoors. Off, only -SCOutdoors lists it, and a Shipping build refuses it: the way back for a fault in a release. */
+    static constexpr bool bReleased = true;
     static bool IsListed();
     /** Whether the command line, the console and RPC may go there: in a Shipping build only while the menu lists it. */
     static bool IsOpen(bool bShipping = UE_BUILD_SHIPPING, bool bListed = IsListed()) { return !bShipping || bListed; }
@@ -38,6 +42,8 @@ public:
     static FVector ToSun(float Height, float Heading);
     static const TCHAR* WeatherId(ESCSkyWeather Weather);
     static TOptional<ESCSkyWeather> ParseWeather(const FString& Name);
+    static TOptional<FString> ParseBiome(const FString& Name);
+    static FRotator SunAtHour(double Hour);
 
     ~FSCOutdoors() { Leave(); }
     void Enter(UWorld& World, double FloorZ);
@@ -45,18 +51,30 @@ public:
     void SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double> CloudTime = {}, bool bInstant = false);
     void SetCaptureDriven(bool bDriven);
     void UpdateView(const FVector& Position, bool bImmediateShelter = false, TOptional<double> CaptureElapsedS = {});
+    void StartBiome(const FString& Biome, const FString& ArchiveBuild, TSharedRef<ISCArchive, ESPMode::ThreadSafe> Archive,
+        TSharedPtr<ISCProcessedCache, ESPMode::ThreadSafe> Cache);
+    void TickBiome();
+    void ClearBiome();
+    bool IsBiomeLoading() const { return BiomePatch.IsValid() && !bBiomeFinished; }
+    bool IsBiomeReady() const;
+    float GetBiomeProgress() const;
+    FString GetBiomePhase() const;
     void Leave();
-    AActor* GetGround() const { return Ground.Get(); }
+    AActor* GetGround() const;
     const FSCSky& GetSky() const { return Sky; }
     float GetWetness() const { return SkyState.Weather.Wetness; }
     float GetDrying() const { return SkyState.Weather.Drying; }
 
 private:
+    friend class FSCBiomePatchTeardownTest;
     void AdvanceWeather(double DeltaSec, bool bInstant = false);
     void ApplyExposure(const FVector* Eye = nullptr);
     FSCSky Sky;
     FSCSkyState SkyState;
     TWeakObjectPtr<AActor> Ground;
+    TSharedPtr<ISCBiomePatch> BiomePatch;
+    bool bBiomeFinished = false;
+    double FloorHeight = 0;
     double LastWeatherTimeSec = -1.0;
     float ExposureBias = 0.f;
     bool bSnowExposureTransition = false;

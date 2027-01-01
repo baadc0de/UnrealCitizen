@@ -757,6 +757,41 @@ private:
             V->SetEnvironment(Str(B, TEXT("folder")));
             Respond(Done, Ok());
         });
+        Bind(TEXT("/outdoors"), [this](auto& B, auto& Done) {
+            USCViewerSubsystem* V = Viewer();
+            if (!V) return Respond(Done, Error(TEXT("no viewer")));
+            if (!FSCOutdoors::IsOpen()) return Respond(Done, Error(TEXT("Outdoors is not released")));
+            TOptional<FString> Biome;
+            if (B->HasField(TEXT("biome")))
+            {
+                Biome = FSCOutdoors::ParseBiome(Str(B, TEXT("biome")));
+                if (!Biome) return Respond(Done, Error(TEXT("Choose plain or forest")));
+            }
+            TOptional<ESCSkyWeather> Weather;
+            if (B->HasField(TEXT("weather")))
+            {
+                Weather = FSCOutdoors::ParseWeather(Str(B, TEXT("weather")));
+                if (!Weather) return Respond(Done, Error(TEXT("Choose clear, broken, deck or storm")));
+            }
+            double Hour = 0;
+            const bool bHour = B->HasField(TEXT("hour"));
+            if (bHour && (!B->TryGetNumberField(TEXT("hour"), Hour) || !FMath::IsFinite(Hour) || Hour < 0 || Hour >= 24))
+                return Respond(Done, Error(TEXT("Hour must be in [0, 24)")));
+            if (Biome) V->SetOutdoorsBiome(*Biome);
+            if (Weather) V->SetWeather(*Weather, USCViewerSettings::Get()->bLowCloudQuality, false);
+            if (bHour)
+            {
+                const FRotator Rotation = FSCOutdoors::SunAtHour(Hour);
+                V->SetSun(float(Rotation.Pitch), float(Rotation.Yaw), false);
+            }
+            FObj O = Ok();
+            O->SetStringField(TEXT("biome"), V->GetOutdoorsBiome());
+            O->SetStringField(TEXT("active_biome"), V->GetActiveOutdoorsBiome());
+            O->SetBoolField(TEXT("loading"), V->IsEnvironmentLoading());
+            O->SetNumberField(TEXT("progress"), V->GetEnvironmentProgress());
+            O->SetStringField(TEXT("phase"), V->GetEnvironmentPhaseText());
+            Respond(Done, O);
+        });
         // Outdoors sun and weather. cloud_time holds the wind at an authored time for captures.
         Bind(TEXT("/sky"), [this](auto& B, auto& Done) {
             USCViewerSubsystem* V = Viewer();

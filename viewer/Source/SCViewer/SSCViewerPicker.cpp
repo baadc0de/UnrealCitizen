@@ -475,7 +475,7 @@ TArray<FSCCatalogEntry> SSCViewerPicker::OwnPlaces(bool bOutdoors)
     FSCCatalogEntry& Outdoors = Places.AddDefaulted_GetRef();
     Outdoors.Id = FSCOutdoors::Id;
     Outdoors.Label = LOCTEXT("Outdoors", "Outdoors").ToString();
-    Outdoors.Detail = LOCTEXT("OutdoorsDetail", "Open ground and a sun you can move, not from the game").ToString();
+    Outdoors.Detail = LOCTEXT("OutdoorsDetail", "Open ground with sun and weather you can change, not from the game").ToString();
     return Places;
 }
 
