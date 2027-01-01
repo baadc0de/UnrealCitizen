@@ -267,6 +267,8 @@ mod tests {
         use crate::kit_export::Mesh;
 
         let plant = |height| Mesh {
+            material: None,
+            material_sidecar: None,
             id: "synthetic".into(),
             glb: String::new(),
             kind: "plant",

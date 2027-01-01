@@ -1167,7 +1167,7 @@ bool FSCMaterialsValleyGround::RunTest(const FString&)
     TestEqual(TEXT("five layers recorded"), D.GroundLayers.Num(), 5);
     TestTrue(TEXT("second vector group populated"), D.Vectors.Contains(TEXT("LayerTile1")));
     // A kit from the archive has "tile_mm": null.
-    TestTrue(TEXT("a layer without a tile size"), FSCMaterialBuilder::DescribeGround(TEXT("{\"ground\":[{\"color\":\"a.dds\",\"tile_mm\":null}]}"), TEXT("{\"ground\":[0]}"), D, Error));
+    TestTrue(TEXT("a layer without a tile size"), FSCMaterialBuilder::DescribeGround(TEXT("{\"version\":1,\"ground\":[{\"color\":\"a.dds\",\"tile_mm\":null}]}"), TEXT("{\"ground\":[0]}"), D, Error));
     TestEqual(TEXT("has the client's"), D.Vectors.FindRef(TEXT("LayerTile0")).R, 4.f);
     TestEqual(TEXT("and says which pictures it lacks"), D.Warnings.Num(), 3);
     for (const TCHAR* Bad : {TEXT("{}"), TEXT("{\"ground\":[]}"), TEXT("{\"ground\":[3]}"), TEXT("{\"ground\":[-1]}"), TEXT("{\"ground\":[0.5]}")})
@@ -1175,6 +1175,10 @@ bool FSCMaterialsValleyGround::RunTest(const FString&)
         Error.Reset();
         TestFalse(FString(TEXT("refused: ")) + Bad, FSCMaterialBuilder::DescribeGround(Kit, Bad, D, Error) || Error.IsEmpty());
     }
+    Error.Reset();
+    const FString BodyKit = TEXT(R"({"version":2,"ground":[{"use":"soil","surface":"sand","color":"sand.dds"}]})");
+    TestFalse(TEXT("whole-body ground kit refused"), FSCMaterialBuilder::DescribeGround(BodyKit, TEXT("{\"ground\":[0]}"), D, Error));
+    TestTrue(TEXT("names the supported version in one line"), Error.Contains(TEXT("version 1")) && !Error.Contains(TEXT("\n")));
     return true;
 }
 

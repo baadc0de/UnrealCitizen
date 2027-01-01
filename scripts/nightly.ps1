@@ -46,7 +46,7 @@ $gates = @(
     @{ Name = 'determinism'; Needs = 'prep-phase1_route', 'prep-c2_hangar', 'prep-phase1_clearance'; Hours = 3
        Do = '$at = "game/Content/SCPrepared"; & scripts/check_determinism.ps1 -QuantumRoute "$at/phase1_route.json" -WalkC2 "$at/c2_hangar.json" -Landing "$at/phase1_route.json", "$at/phase1_clearance.json"' }
     @{ Name = 'cost'; Needs = 'prep-c2_hangar', 'planet'; Do = 'Invoke-Checked { & scripts/cost.ps1 -Out "$out\cost.txt" }; Assert-WalkerCost' }
-    # The real-pack and archive tests that -Full leaves out: all, but for the measurements, a tool, and the one that deep-route runs. (The rules' own read what quantum_data writes.)
+    # Includes whole_body_kit_archive_counts. Leaves out measurements, quantum_data, and the deep-route test.
     @{ Name = 'archive'; Needs = 'prep-golem_showcase', 'prep-c2_hangar', 'prep-phase1_clearance', 'prep-phase1_route'; Hours = 4
        Do = "& scripts/test.ps1 -Profile archive -Package scbridge-ffi,scviewer-core -Expr 'not test(=phase1_bundle_with_a_vehicle_section_changed) and not binary(=quantum_data)' -Pass '--run-ignored only'" }
     @{ Name = 'real-packs'; Needs = 'prep-c2_hangar', 'prep-phase1_clearance', 'prep-phase1_route'

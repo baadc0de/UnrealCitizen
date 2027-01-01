@@ -172,6 +172,20 @@ fn cancellation_is_a_distinct_nonpanic_status() {
 }
 
 #[test]
+fn kit_export_clears_the_owned_blob_on_error() {
+    let mut blob = sc_blob { data: ptr::dangling_mut(), len: 1 };
+    unsafe {
+        assert_eq!(
+            sc_export_kit(ptr::null_mut(), c"body.socpak".as_ptr(), None, ptr::null_mut(), &mut blob),
+            sc_status::SC_STATUS_INVALID_ARGUMENT,
+        );
+        assert!(blob.data.is_null());
+        assert_eq!(blob.len, 0);
+        sc_free_blob(&mut blob);
+    }
+}
+
+#[test]
 fn archive_build_id_clears_output_on_error() {
     let mut value = ptr::dangling_mut();
     unsafe {

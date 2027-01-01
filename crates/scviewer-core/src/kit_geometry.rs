@@ -173,6 +173,8 @@ pub(super) fn read(
     let mut mesh = Mesh {
         id: id.into(),
         glb: path.into(),
+        material: None,
+        material_sidecar: None,
         kind,
         surface: surface.unwrap_or_default().into(),
         min_mm: to_mm(min),
