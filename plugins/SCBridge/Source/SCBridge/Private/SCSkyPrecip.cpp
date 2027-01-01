@@ -342,7 +342,7 @@ void FSCSkyPrecip::EnsureActors(UWorld& World, int32 DropCount, int32 SplashCoun
 
     ActiveDropCount = DropCount;
     ActiveSplashCount = SplashCount;
-    UE_LOGF(LogSCSkyPrecip, Display, "PRECIP_CREATED drops=%d splashes=%d", ActiveDropCount, ActiveSplashCount);
+    UE_LOGF(LogSCSkyPrecip, Display, "PRECIP_CREATED drops=%d splashes=%d", RainComp.IsValid() ? DropCount : 0, SplashComp.IsValid() ? SplashCount : 0);
 }
 
 void FSCSkyPrecip::DestroyActors()

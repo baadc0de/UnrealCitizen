@@ -27,6 +27,24 @@ pub const CACHED_BYTES_SOURCES: &[&str] = &[
     "src/index.rs",
 ];
 
+/// The scviewer-core sources whose code decides the bytes of a biome patch (`Session::export_biome_patch_mem`), beside
+/// all of `uc-valley`. The viewer keeps the patch under `crate::biome_patch_version`; packages do not depend on these, so
+/// an edit here leaves their keys alone.
+const BIOME_PATCH_SOURCES: &[&str] =
+    &["src/kit_export.rs", "src/kit_geometry.rs", "src/climate_library.rs", "src/sim_pack/geometry.rs"];
+
+/// [`BIOME_PATCH_SOURCES`] and every file of `uc-valley/src`, in a fixed order, relative to the crate root.
+pub fn biome_patch_sources(crate_root: &std::path::Path) -> Result<Vec<String>, String> {
+    const GENERATOR: &str = "../uc-valley/src";
+    let mut generator = Vec::new();
+    for entry in std::fs::read_dir(crate_root.join(GENERATOR)).map_err(|e| format!("{GENERATOR}: {e}"))? {
+        let entry = entry.map_err(|e| format!("{GENERATOR}: {e}"))?;
+        generator.push(format!("{GENERATOR}/{}", entry.file_name().to_string_lossy()));
+    }
+    generator.sort();
+    Ok(BIOME_PATCH_SOURCES.iter().map(|name| (*name).to_owned()).chain(generator).collect())
+}
+
 /// `<revision>:dirty=<false | digest of the dirty tree>:core=<digest of the listed sources>`.
 pub fn identity(revision: &str, dirty: Option<&str>, sources: &str) -> String {
     format!("{revision}:dirty={}:core={sources}", dirty.unwrap_or("false"))
@@ -339,5 +357,19 @@ mod tests {
         let dirty = crate::EXPORTER_DIRTY == "true";
         assert_eq!(crate::EXPORTER_VERSION.contains(":dirty=false:"), !dirty);
         assert!(crate::EXPORTER_VERSION.starts_with(crate::EXPORTER_REVISION));
+    }
+    #[test]
+    fn a_stored_biome_patch_depends_on_the_format_the_exporter_and_the_generator() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let sources = biome_patch_sources(root).unwrap();
+        for name in ["src/kit_export.rs", "../uc-valley/src/terrain.rs", "../uc-valley/src/scatter.rs"] {
+            assert!(sources.iter().any(|source| source == name), "{name}");
+        }
+        let names: Vec<&str> = sources.iter().map(String::as_str).collect();
+        let digest = sources_digest_of(root, &names).unwrap();
+        assert_eq!(
+            crate::biome_patch_version(),
+            format!("{}:{}:patch={digest}", crate::CACHE_FORMAT_VERSION, crate::EXPORTER_VERSION)
+        );
     }
 }

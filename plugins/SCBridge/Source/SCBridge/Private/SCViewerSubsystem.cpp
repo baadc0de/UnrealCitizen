@@ -483,7 +483,7 @@ bool USCViewerSubsystem::IsAppearing() const
 bool USCViewerSubsystem::IsLoadingByFrames() const
 {
     const bool bCharacter = KitState != EPlayerKitState::None && KitState != EPlayerKitState::Ready && KitState != EPlayerKitState::Failed;
-    return IsBusy() || IsAppearing() || IsSpawningVehicles() || bCharacter || (GeometryStreaming && GeometryStreaming->IsWorking()) ||
+    return IsBusy() || (Outdoors && Outdoors->IsBiomeLoading()) || IsAppearing() || IsSpawningVehicles() || bCharacter || (GeometryStreaming && GeometryStreaming->IsWorking()) ||
            (LoadingNotedFrame.IsSet() && GFrameCounter <= *LoadingNotedFrame + 1);
 }
 bool USCViewerSubsystem::StreamsPreparedTogether()
@@ -979,7 +979,9 @@ void USCViewerSubsystem::StepOutdoors()
     Outdoors->Enter(*World, ViewerFloorZ);
     const USCViewerSettings* Settings = USCViewerSettings::Get();
     SetSun(Settings->SunHeight, Settings->SunHeading, false);
-    SetWeather(FSCOutdoors::ParseWeather(Settings->OutdoorsWeather).Get(ESCSkyWeather::Clear), Settings->bLowCloudQuality, false);
+    FString Weather = Settings->OutdoorsWeather;
+    FParse::Value(FCommandLine::Get(), TEXT("SCWeather="), Weather);
+    SetWeather(FSCOutdoors::ParseWeather(Weather).Get(ESCSkyWeather::Clear), Settings->bLowCloudQuality, false);
     SCLook::UpdateShortRangeAO(World);
     if (ASCViewerPawn* Pawn = GetViewerPawn()) Pawn->SetOrbitObstacle(OrbitObstacle());
 }

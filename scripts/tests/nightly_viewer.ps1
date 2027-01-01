@@ -105,6 +105,24 @@ LogSCViewerAutomation: Display: AUTOMATION_DONE all_succeeded=1
         if (-not $refused) { throw "Accepted broken viewer log ($case)" }
     }
 
+    $outdoorsLog = @'
+LogSCOutdoors: Display: OUTDOORS entered mesh=1 material=1 ms=9.1
+LogSCSkyShelter: Display: SKY_SHELTER installed rt=/SCBridge/Materials/RT_SC_SkyShelter.RT_SC_SkyShelter main_renderer=0
+LogSCClouds: Display: SKY_CLOUDS installed weather=3
+LogSCSkyPrecip: Display: PRECIP_CREATED drops=16000 splashes=3000
+LogSCViewer: Display: VEHICLE_SPAWN idx=0 entity=DRAK_Cutlass_Black ok=1 total_s=4.24
+LogSCViewerAutomation: Display: SCRIPT_DONE steps=1
+LogSCViewerAutomation: Display: AUTOMATION_DONE all_succeeded=1
+'@
+    Assert-OutdoorsLog $outdoorsLog
+    $broken = @{ 'no ground material' = $outdoorsLog -replace 'material=1', 'material=0'; 'no rain material' = $outdoorsLog -replace 'drops=16000', 'drops=0' }
+    foreach ($line in $outdoorsLog -split '\r?\n') { $broken["without $line"] = $outdoorsLog.Replace($line, '') }
+    foreach ($case in $broken.Keys) {
+        $refused = $false
+        try { Assert-OutdoorsLog $broken[$case] } catch { $refused = $true }
+        if (-not $refused) { throw "Accepted broken Outdoors log ($case)" }
+    }
+
     Add-Type -AssemblyName System.Drawing
     $image = [Drawing.Bitmap]::new(640, 360)
     $graphics = [Drawing.Graphics]::FromImage($image)

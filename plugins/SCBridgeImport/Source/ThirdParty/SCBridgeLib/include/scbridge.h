@@ -379,6 +379,12 @@ enum sc_status sc_export_biome_patch(struct sc_handle *h,
                                      struct sc_blob *out_tar);
 
 /*
+ Return what a stored tar of sc_export_biome_patch depends on besides its key and the archive's build: the cache
+ format, the exporter and the code that makes the patch. Needs no handle. Free a successful result with sc_free_string.
+ */
+enum sc_status sc_biome_patch_version(char **out);
+
+/*
  Borrowed error, valid until the next status-returning call on this handle or close.
  NULL handle reads thread-local open/argument errors, valid until the next call
  on this thread other than sc_last_error. Never free this pointer.
