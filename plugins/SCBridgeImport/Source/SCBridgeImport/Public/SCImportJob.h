@@ -6,6 +6,7 @@
 #include "SCImporter.h"
 
 class ASCVehicle;
+class FSCProcessedWriteBatch;
 
 
 
@@ -13,7 +14,8 @@ class SCBRIDGEIMPORT_API FSCImportJob : public ISCImportJob, public FGCObject
 {
 public:
     /** Source must outlive the job unless SourceOwner keeps it alive. Options.World is required. */
-    FSCImportJob(const FSCPackageSource& Source, FSCImportOptions Options, TSharedPtr<const FSCPackageSource> SourceOwner = nullptr);
+    FSCImportJob(const FSCPackageSource& Source, FSCImportOptions Options, TSharedPtr<const FSCPackageSource> SourceOwner = nullptr,
+        FSCProcessedWriteBatch* CacheBatch = nullptr);
     /** Assembles one more actor from a finished import's retained assets: no package read, mesh derivation, mesh or
      *  texture build; the actor references the same meshes, rigs, textures and material instances and gets its own
      *  components, rigs (pose, collision), lights, exploration data and paint slots. Options gives World,
