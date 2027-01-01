@@ -24,6 +24,7 @@ SEA_CONSTANTS = {
 SEA_INCLUDE = "/Plugin/SCBridge/Private/SCSeaPatch.ush"
 SEA_FOAM_INCLUDE = "/Plugin/SCBridge/Private/SCSeaFoam.ush"
 SEA_SHORE_INCLUDE = "/Plugin/SCBridge/Private/SCSeaShore.ush"
+SEA_SHORE_LOOK_INCLUDE = "/Plugin/SCBridge/Private/SCSeaShoreLook.ush"
 
 _BODY_COORDS = """
 float3 p = float3(XY, PhaseZDepth.x);
@@ -95,8 +96,12 @@ float3 chop = 0.0;
     float3 at = SCShorePosition(origin, p);
     float strength = SCShoreSet(at, ShoreState.x);
     float postM = SCShorePosts(LeafPostM, smoothstep(FadeStartM.z, FadeEndM.z, Metres), smoothstep(FadeStartM.y, FadeEndM.y, Metres));
+    float wave = SCShoreWave(at, ShoreState.x, strength);
+    float breaker = wave;
+    [branch] if (ShoreState.y * shoreDrive > 2.0 && Metres < 170.0)
+        breaker = lerp(wave, SCShoreBreakerWave(at, ShoreState.x, wave), 1.0 - smoothstep(70.0, 170.0, Metres));
     height += fade.x * SCShoreElevation(Depth, ShoreSlope, ShoreState.y * shoreDrive, ShoreState.z * shoreDrive, strength,
-        SCShoreWave(at, ShoreState.x, strength), postM);
+        wave, breaker, postM);
 }
 float3 displacement = (up * height + chop - up * dot(chop, up)) * 100.0;
 return displacement * min(1.0, MaxWpoCm * rsqrt(max(1e-6, dot(displacement, displacement))));
@@ -128,6 +133,14 @@ TroughLight = 1.0;
 WaterM = max(0.0, Depth + (dot(WaveOffsetM, up) - BiasM) * (1.0 - smoothstep(0.15, 2.0, Depth)));
 Edge = smoothstep(0.0007, 0.0065, WaterM);
 SandLight = 1.0;
+OpticalPath = WaterM;
+ShoreLight = 0.0;
+float shoreLook = 0.0;
+[branch] if (Depth < 4.0 && WindSpeed > 0.45 && Metres < 88.0)
+    shoreLook = smoothstep(0.45, 2.3, WindSpeed) * (1.0 - smoothstep(48.0, 88.0, Metres));
+float bedDetail = 0.0;
+[branch] if (shoreLook > 0.0 && Depth < 4.0 && WaterM > 0.001)
+    bedDetail = shoreLook * (1.0 - smoothstep(2.5, 4.0, WaterM)) * (1.0 - smoothstep(0.11, 0.23, pixelM));
 float distanceFade = 1.0 - smoothstep(750.0, SURFACE_FADE_END_M, Metres);
 float foamFade = (1.0 - smoothstep(630.0, 1800.0, Metres)) * (1.0 - smoothstep(6.0, 16.0, pixelM));
 float crestFade = 1.0 - smoothstep(140.0, 320.0, Metres);
@@ -142,6 +155,8 @@ float3 visible = float3(1.0 - smoothstep(5.0, 20.0, softPixel),
     float3 damp = Depth >= 16.0 ? 1.0 : float3(SCShoreWaveAmplitude(Depth, 16.0),
         SCShoreWaveAmplitude(Depth, 7.0), SCShoreWaveAmplitude(Depth, 2.5));
     damp *= SCShoreExposedSwell(Depth, exposure);
+    [branch] if (bedDetail > 0.0)
+        damp.z = max(damp.z, 0.19 * bedDetail * smoothstep(0.0, 0.055, WaterM));
     variance += dot(BandSlope * damp * damp, 1.0 - visible * visible);
     [branch] if (distanceFade > 0.0 && Depth > 0.0)
     {
@@ -263,7 +278,8 @@ float shoreFoamHistory = 0.0;
     float shoreWind = WindSpeed * shoreDrive;
     float shoreHeight = WaveHeight * shoreDrive;
     float postM = SCShorePosts(LeafPostM, smoothstep(FadeStartM.z, FadeEndM.z, Metres), smoothstep(FadeStartM.y, FadeEndM.y, Metres));
-    shore = SCShoreSurface(Depth, ShoreSlope, at, ShoreSeconds, shoreWind, shoreHeight, pixelM, postM);
+    shore = SCShoreSurface(Depth, ShoreSlope, at, ShoreSeconds, shoreWind, shoreHeight, pixelM, postM,
+        1.0 - smoothstep(70.0, 170.0, Metres));
     float profileWeight = (1.0 - smoothstep(2.0, 4.0, Depth)) * (1.0 - smoothstep(130.0, 320.0, Metres));
     [branch] if (profileWeight > 0.0)
     {
@@ -271,25 +287,18 @@ float shoreFoamHistory = 0.0;
         tangentSlope = lerp(tangentSlope, downhill * grade + 0.62 * tangentSlope, profileWeight);
     }
 
-    float ripple = (1.0 - smoothstep(0.09, 0.43, pixelM)) * (1.0 - smoothstep(0.4, 2.5, WaterM));
-    [branch] if (ripple > 0.0)
+
+    [branch] if (bedDetail > 0.0 && WaterM < 0.36)
     {
-        float3 q = at * (6.2831853 / 8192.0);
-        float clock = ShoreSeconds * (6.2831853 / 1024.0);
-        float3 a = float3(9541, 3523, -4154), b = float3(12172, -9158, 6323);
-        float u = dot(q, a) - 1550.0 * clock + 1.9 * sin(dot(q, float3(2091, 1844, -2790)) + 341.0 * clock);
-        float v = dot(q, b) - 2187.0 * clock + 1.4 * sin(dot(q, float3(-1586, 2501, 2204)) - 424.0 * clock);
-        float daylight = smoothstep(0.01, 0.23, dot(SunDir, up)) * smoothstep(5.0, 5000.0, SunLux);
-        [branch] if (daylight > 0.0 && WaterM > 0.015)
-        {
-            float3 transmitted = refract(-SunDir, up, 0.75);
-            float3 path = transmitted * (WaterM / max(0.30, -dot(transmitted, up)));
-            float3 warp = 0.14 * sin(u) * normalize(a) + 0.10 * sin(v) * normalize(b);
-            float rank = SCShoreRank(BubbleTex, BubbleTexSampler, (at + path + warp) * 1.8, up);
-            float focus = smoothstep(0.64, 0.95, rank);
-            SandLight += daylight * ripple * (0.17 * focus - 0.052) * smoothstep(0.015, 0.22, WaterM);
-            tangentSlope += (0.012 * ripple * (rank - 0.5)) * float2(downhill.x - 0.42 * downhill.y, downhill.y + 0.42 * downhill.x);
-        }
+        float fine = (1.0 - smoothstep(0.025, 0.10, pixelM)) * (1.0 - smoothstep(0.11, 0.36, WaterM));
+        float w = 6.2831853 * Depth / max(0.009, ShoreSlope * 0.48);
+        float2 ripple = SCShoreRipplePhase(at, ShoreSeconds);
+        float rise = 1.0 - smoothstep(0.16, 0.31, shore.SwashAge);
+        float tip = smoothstep(0.004, 0.035, WaterM) * (1.0 - smoothstep(0.04, 0.16, WaterM));
+        float phase = lerp(w, w * 1.45, tip) + 0.31 * sin(ripple.y);
+        float slope = lerp(cos(phase - 8.6 * ShoreSeconds), cos(phase + 10.1 * ShoreSeconds), rise);
+        tangentSlope += (0.082 * slope * fine * bedDetail) * downhill;
+        tangentSlope += (0.022 * cos(ripple.x) * fine * bedDetail) * float2(-downhill.y, downhill.x);
     }
 }
 float openFoam = 0.0;
@@ -308,6 +317,7 @@ float openFoamAlbedo = 0.75;
     openFoamAlbedo = film.y;
 }
 float shoreFoam = 0.0;
+float2 foamSlope = 0.0;
 float wake = min(0.24, shoreFoamHistory * exposure) * smoothstep(0.015, 0.13, shore.Foam) * (1.0 - shore.Fresh);
 float shoreAmount = saturate(shore.Foam + wake);
 [branch] if (shoreAmount > 0.001)
@@ -317,6 +327,20 @@ float shoreAmount = saturate(shore.Foam + wake);
     float rank = resolved > 0.0 ? SCShoreRank(BubbleTex, BubbleTexSampler, unrolled, up) : 0.5;
     shoreFoam = distanceFade * SCShoreLace(shoreAmount, rank, resolved) * smoothstep(0.002, 0.022, WaterM);
     FoamAlbedo = lerp(float3(0.39, 0.47, 0.53), float3(0.82, 0.85, 0.84), shore.Lip) + 0.23 * (rank - 0.5);
+    float foamDetail = shoreLook * (1.0 - smoothstep(0.07, 0.32, pixelM)) * smoothstep(0.001, 0.021, WaterM);
+    [branch] if (foamDetail > 0.002)
+    {
+        float lip = shore.Lip * smoothstep(0.08, 0.35, WaterM);
+        FSCShoreFoamRelief relief = SCShoreFoamRelief(BubbleTex, BubbleTexSampler, unrolled, up, TangentX, TangentY,
+            shoreAmount, lip, rank, ViewDirWS, SunDir, Metres, pixelM);
+        float3 foamNormal = normalize(up + TangentX * (tangentSlope.x + relief.Slope.x)
+                                       + TangentY * (tangentSlope.y + relief.Slope.y));
+        ShoreLight = foamDetail * SCShoreFoamLight(relief.Mass, relief.Shade, foamNormal, up, ViewDirWS, SunDir, Sunlight, SunLux);
+        shoreFoam = lerp(shoreFoam, relief.Mass.y * distanceFade, foamDetail);
+        float texture = 0.56 + 0.19 * relief.Shade + 0.25 * relief.Bubbles;
+        FoamAlbedo = lerp(FoamAlbedo, FoamAlbedo * texture, foamDetail);
+        foamSlope = relief.Slope * (1.6 * foamDetail * relief.Mass.y);
+    }
 }
 if (openFoam > shoreFoam) FoamAlbedo = openFoamAlbedo;
 float totalFoam = saturate(max(shoreFoam, openFoam));
@@ -325,7 +349,59 @@ CrestThin = smoothstep(0.18, 1.35, crestElevM) * smoothstep(0.06, 0.25, length(t
 float roughness = sqrt(sqrt(width * width + 0.75 * variance));
 float matte = 1.0 - totalFoam;
 Reflection = matte * matte;
+[branch] if (shoreLook > 0.0 && Depth < 4.0)
+    CrestThin = max(CrestThin, shore.Thin * shoreLook * (1.0 - 0.75 * shoreFoam));
+float2 waterSlope = Depth < 3.0 ? lerp(downhill * ShoreSlope, tangentSlope, Edge) : tangentSlope;
 float3 n = normalize(up + TangentX * tangentSlope.x + TangentY * tangentSlope.y);
+[branch] if (bedDetail > 0.002)
+{
+    float3 waterNormal = normalize(up + TangentX * waterSlope.x + TangentY * waterSlope.y);
+    float3 viewNormal = normalize(lerp(up, waterNormal, smoothstep(0.0, 0.13, dot(ViewDirWS, waterNormal))));
+    float3 eyeRay = refract(-ViewDirWS, viewNormal, 1.0 / 1.33);
+    float3 eye = float3(dot(eyeRay, TangentX), dot(eyeRay, TangentY), dot(eyeRay, up));
+    float2 bedSlope = downhill * ShoreSlope;
+    float3 bedHit = SCShoreBedTrace(eye, bedSlope, WaterM);
+    bedHit.xy *= bedDetail;
+    float3 bedOffset = bedHit.x * TangentX + bedHit.y * TangentY;
+    float3 at = SCShorePosition(origin, p);
+    float3 bed = at + bedOffset;
+    float bedDepth = max(0.0, WaterM + dot(bedSlope, bedHit.xy));
+    float3 sunRay = refract(-SunDir, up, 1.0 / 1.33);
+    float fall = max(0.25, -dot(sunRay, up));
+    float sunPath = bedDepth / fall;
+    float3 source = bed - (sunRay - dot(sunRay, up) * up) * sunPath;
+    OpticalPath = lerp(WaterM, 0.61 * (bedHit.z + sunPath), bedDetail);
+    float phaseDepth = Depth + dot(bedSlope, bedHit.xy);
+    float sand = lerp(1.0, SCShoreSand(bed, phaseDepth, ShoreSlope, 1.0 - smoothstep(0.06, 0.30, WaterM), pixelM), SandWeight);
+    float daylight = smoothstep(0.05, 0.48, dot(SunDir, up)) * smoothstep(50.0, 5000.0, SunLux);
+    float throughSurface = smoothstep(0.13, 0.53, dot(viewNormal, ViewDirWS));
+    float focus = daylight * throughSurface * (1.0 - 0.72 * saturate(RainIntensity))
+        * (1.0 - smoothstep(1.65, 2.5, WaterM)) * smoothstep(0.018, 0.125, WaterM)
+        * (1.0 - smoothstep(0.013, 0.070, pixelM));
+    [branch] if (focus > 0.001)
+    {
+        float2 phase = SCShoreCausticPhase(source, ShoreSeconds);
+        sand *= lerp(1.0, SCShoreCaustic(phase.x, phase.y, WaterM), 0.45 * focus);
+    }
+    float shadowDetail = (1.0 - smoothstep(0.04, 0.09, pixelM)) * (1.0 - smoothstep(1.05, 1.3, Depth));
+    [branch] if (WaterM < 0.90 && shadowDetail > 0.0 && daylight > 0.0 && shoreDrive > 0.03)
+    {
+        float3 shadowOffset = source - at;
+        float shadowDepth = Depth + dot(shadowOffset, TangentX) * bedSlope.x + dot(shadowOffset, TangentY) * bedSlope.y;
+        FSCShore shadow = SCShoreSurface(shadowDepth, ShoreSlope, source, ShoreSeconds, WindSpeed * shoreDrive,
+            WaveHeight * shoreDrive, pixelM, LeafPostM, 1.0 - smoothstep(70.0, 170.0, Metres));
+        [branch] if (shadow.Foam > 0.012)
+        {
+            float3 filmAt = source + (downhill.x * TangentX + downhill.y * TangentY) * shadow.ArcM;
+            float2 blocker = SCShoreBubble(BubbleTex, BubbleTexSampler, filmAt, up, shadow.Foam, shadow.Lip);
+            float contact = smoothstep(0.007, 0.065, WaterM) * (1.0 - smoothstep(0.40, 0.90, WaterM));
+            sand *= 1.0 - 0.66 * blocker.y * daylight * contact * shadowDetail;
+        }
+    }
+    float rim = smoothstep(0.001, 0.006, WaterM) * (1.0 - smoothstep(0.009, 0.024, WaterM));
+    SandLight *= lerp(1.0, sand * (1.0 - 0.17 * rim), bedDetail);
+    tangentSlope += downhill * (0.025 * rim * bedDetail);
+}
 [branch] if (Depth < 3.0)
 {
     float grazing = 1.0 - saturate(dot(n, ViewDirWS));
@@ -339,14 +415,19 @@ TroughLight *= 1.0 - shore.Shade;
 float eyeHeight = dot(ViewDirWS, up) * Metres;
 float replacement = smoothstep(7.0, 28.0, eyeHeight) * smoothstep(0.008, 0.035, variance)
     * smoothstep(0.04, 0.13, dot(SunDir, up)) * smoothstep(1.0, 1000.0, SunLux);
+float shoreGlints = shoreLook * smoothstep(0.022, 0.090, WaterM) * (1.0 - smoothstep(1.0, 2.1, WaterM))
+    * (1.0 - smoothstep(5.0, 12.0, eyeHeight)) * smoothstep(0.04, 0.12, dot(SunDir, up))
+    * (1.0 - smoothstep(0.24, 0.44, dot(SunDir, up))) * smoothstep(1.0, 1000.0, SunLux);
+replacement = max(replacement, 0.92 * shoreGlints);
 [branch] if (replacement > 0.0)
 {
-    float glare = SCSeaSunGlitter(BubbleTex, BubbleTexSampler, origin, p, softPixel, up, n, ViewDirWS, SunDir, variance);
+    float glare = SCSeaSunGlitter(BubbleTex, BubbleTexSampler, origin, p, softPixel, up, n, ViewDirWS, SunDir,
+        max(variance, 0.008 * shoreGlints));
     SunGlitter = replacement * Reflection * glare * Sunlight;
     float sunward = smoothstep(-0.3, 0.38, dot(-ViewDirWS, SunDir));
     Reflection *= 1.0 - 0.94 * replacement * sunward;
     roughness = lerp(roughness, max(base, 0.72 * roughness), replacement);
 }
 roughness = lerp(roughness, 0.92, saturate(totalFoam * 1.25));
-return float4(tangentSlope, roughness, totalFoam);
+return float4(tangentSlope + foamSlope, roughness, totalFoam);
 """.replace("SURFACE_FADE_END_M", str(_constants("SurfaceFadeEndM")[0]))

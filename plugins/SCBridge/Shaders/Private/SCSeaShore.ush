@@ -32,6 +32,8 @@ struct FSCShore
     float Surf;
     float Grade;
     float ArcM;
+    float Thin;
+    float SwashAge;
 };
 
 struct FSCWetBeach
@@ -42,7 +44,7 @@ struct FSCWetBeach
 };
 
 FSCShore SCShoreSurface(float depth, float slope, float3 p, float seconds, float wind, float height, float pixelM,
-                        float postM = 0.0)
+                        float postM = 0.0, float breakerDetail = 0.0)
 {
     FSCShore shore = (FSCShore)0;
     [branch] if (depth < -SC_SHORE_RUNUP_LIMIT || depth > 4.0 || slope < 0.002 || wind <= 1.5) return shore;
@@ -53,7 +55,9 @@ FSCShore SCShoreSurface(float depth, float slope, float3 p, float seconds, float
     float depthM = surfM * max(slope, 0.018);
     float waveCount = lerp(2.1, 3.9, smoothstep(12.0, 58.0, surfM));
     float position = depth / max(0.12, depthM);
-    FSCShoreProfile profile = SCShoreProfile(depth, slope, height, wave, postM);
+    shore.SwashAge = frac(wave);
+    float breakerWave = breakerDetail > 0.0 ? lerp(wave, SCShoreBreakerWave(p, seconds, wave), breakerDetail) : wave;
+    FSCShoreProfile profile = SCShoreProfile(depth, slope, height, breakerWave, postM);
     float age = profile.Age;
     float pixelPhase = min(0.24, pixelM * waveCount / max(surfM, 1.0));
     float time = seconds * (6.2831853 / 1024.0);
@@ -80,10 +84,12 @@ FSCShore SCShoreSurface(float depth, float slope, float3 p, float seconds, float
     [branch] if (1.7 * pixelM < postM)
     {
         // Keep the part of the face that the pixel resolves between mesh posts.
-        FSCShoreProfile detail = SCShoreProfile(depth, slope, height, wave, 1.7 * pixelM);
+        FSCShoreProfile detail = SCShoreProfile(depth, slope, height, breakerWave, 1.7 * pixelM);
         profileGrade = lerp(profileGrade, detail.Grade, 0.62);
     }
     shore.Grade = profileGrade * smoothstep(2.0, 9.0, wind);
+    shore.Thin = smoothstep(0.58, 0.95, profile.Shape) * smoothstep(0.08, 0.42, profile.Height)
+        * windGate * segment * beach * (1.0 - smoothstep(1.0, 2.4, depth));
     // Integrate the length along the profile from the crest, then merge back into the plane in the trough.
     float phase = age > 0.5 ? age - 1.0 : age;
     float face = phase < 0.0 ? profile.Front : profile.Back;

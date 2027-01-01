@@ -1,0 +1,126 @@
+#pragma once
+#include "SCSeaShore.ush"
+#include "SCSeaShoreOptics.ush"
+
+float2 SCShoreRipplePhase(float3 at, float seconds)
+{
+    float3 q = at * (6.2831853 / 8192.0);
+    float clock = seconds * (6.2831853 / 1024.0);
+    return float2(dot(q, float3(23611, 14629, -5251)) - 1249.0 * clock,
+                  dot(q, float3(17151, -18469, 6983)) + 1717.0 * clock);
+}
+
+float2 SCShoreCausticPhase(float3 at, float seconds)
+{
+    float3 q = at * (6.2831853 / 8192.0);
+    float time = seconds * (6.2831853 / 1024.0);
+    float2 phase = SCShoreRipplePhase(at, seconds);
+    float a = dot(q, float3(2831, -1851, 3479)) + 117.0 * time;
+    float b = dot(q, float3(-3937, -2930, 1595)) - 203.0 * time;
+    float c = dot(q, float3(6983, 3925, 2459)) + 389.0 * time;
+    float d = dot(q, float3(3301, -7717, -4469)) - 379.0 * time;
+    return phase + float2(5.2 * sin(a + 0.7 * sin(b)) + 2.4 * sin(c),
+                          5.7 * sin(b + 0.6 * sin(a)) + 2.1 * sin(d));
+}
+
+float SCShoreSand(float3 at, float depth, float slope, float wet, float pixelM)
+{
+    float3 q = at * (6.2831853 / 8192.0);
+    float branch = sin(dot(q, float3(4609, -1191, 2957)));
+    float fork = sin(dot(q, float3(7273, 5711, -1771)) + branch);
+    float phase = 6.2831853 * depth / max(0.0015, 0.091 * slope) + 0.82 * branch + 1.18 * fork;
+    float ridges = cos(phase + 0.23 * sin(phase));
+    float bedFade = (1.0 - smoothstep(0.5, 1.5, depth)) * smoothstep(0.004, 0.022, slope);
+    float ripples = (1.0 - smoothstep(0.017, 0.047, pixelM)) * lerp(1.0, 0.23, wet) * bedFade;
+    float grain = cos(dot(q, float3(357101, 216481, -164721)) + fork);
+    float shell = smoothstep(0.46, 0.98, grain * cos(dot(q, float3(-197233, 357161, 133171))));
+    float streak = 0.35 + 0.65 * smoothstep(0.06, 0.8, branch);
+    return 1.0 + 0.10 * ridges * ripples
+        + (0.09 * grain + (shell - 0.11) * (0.34 * streak)) * (1.0 - smoothstep(0.004, 0.022, pixelM));
+}
+
+float2 SCShoreBubble(
+    Texture2D film, SamplerState filmSampler, float3 at, float3 up, float amount, float lip)
+{
+    return SCShoreFoamMass(amount, SCShoreRank(film, filmSampler, at, up), lip);
+}
+
+struct FSCShoreFoamRelief
+{
+    float2 Mass;
+    float2 Slope;
+    float Shade;
+    float Bubbles;
+};
+
+FSCShoreFoamRelief SCShoreFoamRelief(Texture2D film, SamplerState filmSampler,
+    float3 at, float3 up, float3 axisX, float3 axisY, float amount, float lip, float rank, float3 view, float3 sun,
+    float metres, float pixelM)
+{
+    FSCShoreFoamRelief foam = (FSCShoreFoamRelief)0;
+    float detail = (1.0 - smoothstep(0.035, 0.13, pixelM)) * (1.0 - smoothstep(17.0, 25.0, metres));
+    foam.Mass = SCShoreFoamMass(amount, rank, lip);
+    foam.Shade = 1.0;
+    foam.Bubbles = 0.65;
+    [branch] if (detail > 0.0)
+    {
+        float elevation = saturate(dot(up, view));
+        float march = detail * (1.0 - smoothstep(0.38, 0.66, elevation));
+        [branch] if (march > 0.01)
+        {
+            float top = 0.045 + 0.23 * lip * smoothstep(0.39, 0.88, amount);
+            float3 slant = (view - elevation * up) * (march * lerp(0.37, 0.76, lip) / max(0.38, elevation));
+            float stepM = 0.25 * top;
+            float lastGap = 0.0;
+            [loop] for (int step = 0; step < 4; ++step)
+            {
+                float level = top - stepM * (step + 1);
+                float2 hit = SCShoreBubble(film, filmSampler, at + slant * level, up, amount, lip);
+                float gap = level - hit.x;
+                [branch] if (gap <= 0.0 || step == 3)
+                {
+                    float blend = step == 0 ? 1.0 : saturate(lastGap / max(1e-4, lastGap - gap));
+                    at += slant * (level + stepM * (1.0 - blend));
+                    foam.Mass = hit;
+                    break;
+                }
+                lastGap = gap;
+            }
+        }
+        [branch] if (foam.Mass.x > 0.001)
+        {
+            float span = max(0.028, pixelM);
+            float hx = SCShoreBubble(film, filmSampler, at + axisX * span, up, amount, lip).x;
+            float hy = SCShoreBubble(film, filmSampler, at + axisY * span, up, amount, lip).x;
+            foam.Slope = clamp((foam.Mass.x - float2(hx, hy)) / span, -0.42, 0.42) * detail;
+            foam.Bubbles = lerp(0.65, smoothstep(0.17, 0.84, SCShoreRank(film, filmSampler, at * 5.0, up)), detail);
+            foam.Mass.y *= lerp(0.57, 1.0, foam.Bubbles);
+            float rise = dot(sun, up);
+            [branch] if (rise > 0.025 && detail > 0.18)
+            {
+                float3 toward = sun - up * rise;
+                float reach = 0.038 + 0.14 * lip;
+                float h1 = SCShoreBubble(film, filmSampler, at + toward * reach, up, amount, lip).x;
+                float h2 = SCShoreBubble(film, filmSampler, at + toward * (2.0 * reach), up, amount, lip).x;
+                float obstruction = max(h1 - reach * rise, h2 - 2.0 * reach * rise) - foam.Mass.x;
+                foam.Shade = 1.0 - 0.53 * detail * smoothstep(0.002, 0.046, obstruction);
+            }
+        }
+    }
+    return foam;
+}
+
+float3 SCShoreFoamLight(float2 mass, float shade, float3 normal, float3 up, float3 view,
+                        float3 sun, float3 sunlight, float lux)
+{
+    float forward = smoothstep(0.22, 0.93, dot(-view, sun));
+    float wrap = saturate((dot(normal, sun) + 0.35) / 1.35);
+    float sunUp = dot(up, sun);
+    float lowSun = 1.0 - smoothstep(0.20, 0.61, sunUp);
+    float daylight = smoothstep(-0.02, 0.14, sunUp);
+    float forwardScatter = (0.16 + 0.84 * forward * forward) * exp(-9.0 * mass.x);
+    float soft = 0.34 * wrap * shade + lerp(0.12, 0.92, lowSun) * forwardScatter;
+    float3 tint = sunlight / max(1.0, max(sunlight.r, max(sunlight.g, sunlight.b)));
+    tint = lerp(0.72, tint, 0.54);
+    return mass.y * daylight * lux * lerp(0.004, 0.048, lowSun) * soft * tint * float3(0.86, 0.95, 1.0);
+}

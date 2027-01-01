@@ -170,7 +170,7 @@ FVector UCPlanetSea::EvaluateWave(const FVector& BodyPositionM, float DepthM, fl
         HeightM += (1.0 - FMath::SmoothStep(FadeStartM[0], FadeEndM[0], CameraDistanceM))
             * SCSeaShore::Elevation(BodyPositionM, DepthM, Slope, WindSpeedMps * ShoreDrive,
                                     State.SignificantHeightM * ShoreDrive,
-                                    float(Tick % PeriodTicks) / 60.f, PostM);
+                                    float(Tick % PeriodTicks) / 60.f, PostM, 1.f - FMath::SmoothStep(70.f, 170.f, CameraDistanceM));
     }
     const FVector Choppy = FVector::VectorPlaneProject(ChopM, Up) * (Damp * SCSeaShore::Horizontal(DepthM));
     return (Up * HeightM + Choppy).GetClampedToMaxSize(MaxWpoDisplacementCm * 0.01);

@@ -792,12 +792,15 @@ void AUCPlanetHost::UpdateSunRotation(uint64 Tick)
     }
     if (const ACameraActor* Camera = CameraActor.Get())
         Sky.ApplyBody(Camera->GetActorLocation(), SunToDirection, SunLux);
-    if (SeaMaterial)
+    const FVector Sun = SunToDirection.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::UpVector);
+    const FLinearColor SunDirection(float(Sun.X), float(Sun.Y), float(Sun.Z), 0.f);
+    const auto SetSun = [&](UMaterialInstanceDynamic& Material)
     {
-        const FVector Sun = SunToDirection.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::UpVector);
-        SeaMaterial->SetVectorParameterValue(TEXT("SunDirection"), FLinearColor(float(Sun.X), float(Sun.Y), float(Sun.Z), 0.f));
-        SeaMaterial->SetScalarParameterValue(TEXT("SunLux"), FMath::Max(0.f, SunLux));
-    }
+        Material.SetVectorParameterValue(TEXT("SunDirection"), SunDirection);
+        Material.SetScalarParameterValue(TEXT("SunLux"), FMath::Max(0.f, SunLux));
+    };
+    if (SeaMaterial) SetSun(*SeaMaterial);
+    if (UMaterialInstanceDynamic* Ground = Cast<UMaterialInstanceDynamic>(GroundMaterial.Get())) SetSun(*Ground);
 }
 
 void AUCPlanetHost::RefreshAir()

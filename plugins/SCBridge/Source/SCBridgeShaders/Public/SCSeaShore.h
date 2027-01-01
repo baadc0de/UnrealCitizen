@@ -24,5 +24,5 @@ SCBRIDGESHADERS_API float BreakerPhase(const FVector3f& PeriodicM, float Seconds
 SCBRIDGESHADERS_API float ChartInfluence(double DistanceM, float WindMps);
 SCBRIDGESHADERS_API float PostSpacing(float LeafM, float FineFade, float MiddleFade);
 SCBRIDGESHADERS_API float Elevation(const FVector& BodyPositionM, float DepthM, float Slope, float WindMps,
-                                    float HeightM, float Seconds, float PostM = 0.f);
+                                    float HeightM, float Seconds, float PostM = 0.f, float BreakerDetail = 1.f);
 }

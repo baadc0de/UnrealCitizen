@@ -14,8 +14,11 @@ float clamp(float Value, float Min, float Max) { return FMath::Clamp(Value, Min,
 float sqrt(float Value) { return FMath::Sqrt(Value); }
 float floor(float Value) { return FMath::FloorToFloat(Value); }
 float sin(float Value) { return FMath::Sin(Value); }
+float cos(float Value) { return FMath::Cos(Value); }
+float exp(float Value) { return FMath::Exp(Value); }
 using float2 = FVector2f;
 using float3 = FVector3f;
+float dot(const float2& A, const float2& B) { return FVector2f::DotProduct(A, B); }
 float dot(const float3& A, const float3& B) { return FVector3f::DotProduct(A, B); }
 
 #include "../../../Shaders/Private/SCSeaShoreScalar.ush"
@@ -47,13 +50,16 @@ float SCSeaShore::PhaseShift(float DepthM, float Slope)
 }
 
 float SCSeaShore::Elevation(const FVector& BodyPositionM, float DepthM, float Slope, float WindMps,
-                            float HeightM, float Seconds, float PostM)
+                            float HeightM, float Seconds, float PostM, float BreakerDetail)
 {
     const FVector Wrapped(FMath::Fmod(BodyPositionM.X, 8192.0), FMath::Fmod(BodyPositionM.Y, 8192.0),
                           FMath::Fmod(BodyPositionM.Z, 8192.0));
     const FVector3f P(Wrapped);
     const float Set = SCShoreSet(P, Seconds);
-    return SCShoreElevation(DepthM, Slope, WindMps, HeightM, Set, SCShoreWave(P, Seconds, Set), PostM);
+    const float Wave = SCShoreWave(P, Seconds, Set);
+    const float Breaker = WindMps > 2.f && BreakerDetail > 0.f
+        ? FMath::Lerp(Wave, SCShoreBreakerWave(P, Seconds, Wave), BreakerDetail) : Wave;
+    return SCShoreElevation(DepthM, Slope, WindMps, HeightM, Set, Wave, Breaker, PostM);
 }
 
 float SCSeaShore::WaveAmplitude(float DepthM, float DeepM)
@@ -213,7 +219,7 @@ bool FSCSeaShallowsTest::RunTest(const FString&)
         double Sum = 0.0;
         for (int32 Y = 0; Y < Count; ++Y)
             for (int32 X = 0; X < Count; ++X)
-                Sum += SCShoreCaustic(FVector2f((X + 0.5f) * UE_TWO_PI / Count, (Y + 0.5f) * UE_TWO_PI / Count), D);
+                Sum += SCShoreCaustic((X + 0.5f) * UE_TWO_PI / Count, (Y + 0.5f) * UE_TWO_PI / Count, D);
         TestNearlyEqual(TEXT("caustic focusing conserves mean light at each depth"), Sum / (Count * Count), 1.0, 0.05);
     }
     for (float Rank : {0.f, 0.33f, 0.72f, 1.f})
