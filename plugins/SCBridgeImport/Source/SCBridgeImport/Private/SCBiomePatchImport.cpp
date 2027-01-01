@@ -1029,6 +1029,8 @@ bool FSCOutdoorsBiomeChoiceTest::RunTest(const FString&)
     USCViewerSubsystem* Viewer = USCViewerSubsystem::CreateHeadless();
     if (!TestNotNull(TEXT("viewer world"), Viewer)) return false;
     ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
+    Viewer->EnvironmentFolder = FSCOutdoors::Id;
+    Viewer->bEnvironmentPending = false;
     Viewer->Outdoors = MakeShared<FSCOutdoors>();
     Viewer->Outdoors->Ground = Viewer->GetGameInstance()->GetWorld()->SpawnActor<AActor>();
     auto& Acknowledged = USCViewerSettings::Get()->AcknowledgedOutdoorsBiomes;
