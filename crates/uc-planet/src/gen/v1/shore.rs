@@ -53,7 +53,7 @@ impl Ground {
         let (j, v) = land_coord(at.tj, at.y);
         let (u, v) = (corner(u), corner(v));
         let rock = |k| {
-            let resistance = [65536, 36_000, 61_000][usize::from(self.land[3 * k])];
+            let resistance = [65536, 42_000, 61_000][usize::from(self.land[3 * k])];
             [
                 resistance * (255 - i64::from(self.land[3 * k + 1]) / 2) / 255,
                 i64::from(self.land[3 * k + 2]),
@@ -67,7 +67,7 @@ impl Ground {
         }
         let resistance = mix(0) >> 32;
         let range = slope_range(rows, at.x, at.y);
-        let rock = smooth16(resistance, 26_000, 44_000);
+        let rock = smooth16(resistance, 17_000, 44_000);
         let steep = if rock > 0 {
             smooth16(self.terrain_slope(at, rows, 0, 0), 16_000, 60_000)
         } else {
