@@ -453,7 +453,17 @@ bool FSCWeatherSnowTest::RunTest(const FString&)
     TestEqual(TEXT("Low leaves ground snow off"), Amount(TEXT("SnowAmount")), 0.f);
     auto* Exposure = Outdoors.GetGround()->FindComponentByClass<UPostProcessComponent>();
     if (TestNotNull(TEXT("Outdoors has a weather exposure volume"), Exposure))
-        TestFalse(TEXT("Low leaves weather exposure off"), Exposure->bEnabled);
+    {
+        TestFalse(TEXT("Low has no exposure for snow that it does not show"), Exposure->bEnabled);
+        const auto Storm = [&](bool bLow) {
+            Outdoors.SetWeather(ESCSkyWeather::Storm, bLow, {}, true);
+            Tick(Outdoors, 400.0);
+            return Exposure->bEnabled ? Exposure->Settings.AutoExposureBias : USCViewerSettings::Get()->ExposureBias;
+        };
+        const float Low = Storm(true);
+        TestTrue(TEXT("a storm is dark at Low too"), Low < USCViewerSettings::Get()->ExposureBias - 1.f);
+        TestEqual(TEXT("and as dark as at Default"), Low, Storm(false));
+    }
     Outdoors.SetWeather(ESCSkyWeather::Clear, false);
     Tick(Outdoors, 400.0);
     TestEqual(TEXT("switching Low blizzard to Default clear exposes no hidden snow"), Amount(TEXT("SnowAmount")), 0.f);

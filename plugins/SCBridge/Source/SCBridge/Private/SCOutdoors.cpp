@@ -192,9 +192,10 @@ void FSCOutdoors::AdvanceWeather(double DeltaSec, bool bInstant)
     const float DesiredCloud = bSnow ? 0.f : WeatherExposureBias[uint8(Weather)];
     const float DesiredSnow = FMath::Lerp(FMath::Min(0.05f, SnowEV), SnowEV, Day);
     const bool bHasSnow = bSnow || Surface.SnowAmount > 0.f;
-    const bool bEase = !bInstant && (bHasSnow || bSnowExposureTransition);
+    // Low has no snow, and so none of its bias; the clouds keep theirs.
+    const bool bEase = !bInstant && !Surface.bLow && (bHasSnow || bSnowExposureTransition);
     const auto Ease = [&](float Bias, float Desired) {
-        return Surface.bLow ? 0.f : !bEase ? Desired : FMath::FInterpConstantTo(Bias, Desired, float(DeltaSec), 2.f);
+        return bEase ? FMath::FInterpConstantTo(Bias, Desired, float(DeltaSec), 2.f) : Desired;
     };
     CloudBias = Ease(CloudBias, DesiredCloud);
     SnowBias = Ease(SnowBias, DesiredSnow);
