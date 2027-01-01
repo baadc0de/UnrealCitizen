@@ -1,4 +1,6 @@
 //! Cross-platform generation pins and the big-body checks used by the night.
+#[path = "common/biomes.rs"]
+mod biomes;
 mod common;
 #[path = "common/bounds.rs"]
 mod tight_bounds;

@@ -7,6 +7,7 @@
 //!   counts (`map_texels`, `rain_len`, `choice_len`, `orbit_texels`), and a 32-byte keyed BLAKE3
 //!   checksum over `header[0..128]` followed by the entire payload.
 //! - Payload: `map` (`8 B` per texel), `tilt` (`1 B` per texel), `rain` (`1 B` per tile),
+//!   `land` (rock, sediment and coast distance, `3 B` per rain tile),
 //!   `choice` (`4 B` per cell), and six orbit faces (`19 B` per texel, face 0..6 row-major).
 //!
 //! Every header field and the exact file size are checked before any payload memory is allocated.
@@ -36,7 +37,7 @@ const MAGIC: [u8; 8] = *b"UCPMAP\0\x01";
 const HASH_CONTEXT: &str = "UnrealCitizen planet cache v1";
 const ORBIT_KEY_CONTEXT: &str = "UnrealCitizen planet orbit key v1";
 /// Current container format version stored in the cache header.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 /// Size in bytes of the fixed little-endian cache header.
 pub const HEADER_SIZE: usize = 160;
 const CHECKSUM_OFFSET: usize = 128;
@@ -114,7 +115,7 @@ fn expected_counts(k: u8, orbit_level: u8) -> Option<Counts> {
     let payload = map_texels
         .checked_mul(TEXEL_BYTES)?
         .checked_add(map_texels)? // tilt
-        .checked_add(rain_len)?
+        .checked_add(rain_len.checked_mul(4)?)? // rain and the three land fields
         .checked_add(choice_len.checked_mul(CHOICE_BYTES)?)?
         .checked_add(orbit_texels.checked_mul(ORBIT_TEXEL_BYTES)?)?;
     let file_bytes = (HEADER_SIZE as u64).checked_add(payload)?;
@@ -480,9 +481,10 @@ pub fn load(
         remaining -= take;
     }
 
-    // 2. River tilt classes (1 byte per texel) and 3. Rain tiles (1 byte per tile).
+    // 2. River tilt classes and 3. The four coarse fields.
     let tilt = read_raw_bytes(&mut file, counts.map_texels, &mut hasher, progress)?;
     let rain = read_raw_bytes(&mut file, counts.rain_len, &mut hasher, progress)?;
+    let land = read_raw_bytes(&mut file, counts.rain_len * 3, &mut hasher, progress)?;
 
     // 4. Piece choices (4 bytes per cell), validated against the opened piece library.
     let sheet_count = pieces.landscapes.len();
@@ -566,11 +568,16 @@ pub fn load(
         return Err(CacheRefusal::Corrupt("cache checksum mismatch".into()));
     }
 
+    if land.iter().step_by(3).any(|&rock| rock > 2) {
+        return Err(CacheRefusal::Corrupt("invalid rock kind in land map".into()));
+    }
+
     let orbit: [PaintMap; 6] = orbit_vec.try_into().ok().expect("six orbit faces");
     let cached = CachedGround {
         map,
         tilt,
         rain,
+        land,
         choice,
     };
     let planet = Planet::from_cached(seed, body, k, pieces, cached, threads, progress).map_err(
@@ -595,9 +602,11 @@ pub fn save(
     let counts = expected_counts(planet.k(), orbit_level)
         .ok_or_else(|| CacheRefusal::Corrupt("invalid lattice or orbit level".into()))?;
     let (map, tilt, rain, choice) = planet.ground().cached_arrays();
+    let land = planet.ground().land_map();
     if map.len() != counts.map_texels
         || tilt.len() != counts.map_texels
         || rain.len() != counts.rain_len
+        || land.len() != counts.rain_len * 3
         || choice.len() != counts.choice_len
         || orbit
             .iter()
@@ -648,11 +657,15 @@ pub fn save(
         write_chunk(&mut file, &buf, &mut hasher, progress)?;
     }
 
-    // 2. Tilt and 3. Rain.
+    // 2. Tilt and 3. The four coarse fields.
     for chunk in tilt.chunks(STREAM_CHUNK_BYTES) {
         write_chunk(&mut file, chunk, &mut hasher, progress)?;
     }
     for chunk in rain.chunks(STREAM_CHUNK_BYTES) {
+        write_chunk(&mut file, chunk, &mut hasher, progress)?;
+    }
+
+    for chunk in land.chunks(STREAM_CHUNK_BYTES) {
         write_chunk(&mut file, chunk, &mut hasher, progress)?;
     }
 
