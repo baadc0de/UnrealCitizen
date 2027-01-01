@@ -208,23 +208,37 @@ TArray<FColor> BakeMidRelief()
                 const FVector3f Q = P + .48f * Warp;
                 const int32 CX = FMath::FloorToInt(Q.X), CY = FMath::FloorToInt(Q.Y), CZ = FMath::FloorToInt(Q.Z);
                 float First = 100.f, Second = 100.f;
+                FVector3f FirstSite = FVector3f::ZeroVector, SecondSite = FVector3f::ZeroVector;
                 for (int32 J = CZ - 1; J <= CZ + 1; ++J)
                     for (int32 I = CY - 1; I <= CY + 1; ++I)
                         for (int32 K = CX - 1; K <= CX + 1; ++K)
                         {
                             const FVector3f Site = Sites[CellIndex(K, I, J)] + FVector3f(K, I, J);
                             const float D = ((Q - Site) * FVector3f(1.0f, .8f, 1.15f)).SizeSquared();
-                            Second = FMath::Min(Second, FMath::Max(First, D));
-                            First = FMath::Min(First, D);
+                            if (D < First)
+                            {
+                                Second = First;
+                                SecondSite = FirstSite;
+                                First = D;
+                                FirstSite = Site;
+                            }
+                            else if (D < Second)
+                            {
+                                Second = D;
+                                SecondSite = Site;
+                            }
                         }
                 const float Crown = FMath::Sqrt(First);
                 const float Gap = FMath::Sqrt(Second) - Crown;
                 const float Weathering = Noise.Sample(P, 8, 523);
                 const float Grain = Noise.Sample(P * 2.f, 16, 2971);
-                // Weathering closes some joints and roughens the exposed blocks.
+                // Fractures favour one direction and weathering breaks them into runs.
+                const FVector3f Spacing = (SecondSite - FirstSite).GetSafeNormal();
+                const float Alignment = FMath::Abs(Spacing | FVector3f(.872f, .434f, .221f));
+                const float Fracture = FMath::SmoothStep(.38f, .89f, Alignment);
                 const float Exposure = FMath::SmoothStep(-.44f, .47f, .85f * Warp.X + .52f * Weathering);
-                const float Joint = (1.f - FMath::SmoothStep(.012f, .16f, Gap)) * Exposure;
-                const float H = .32f * Weathering + .19f * Grain - .23f * Crown - .62f * Joint;
+                const float Joint = (1.f - FMath::SmoothStep(.012f, .16f, Gap)) * Exposure * Fracture;
+                const float H = .39f * Weathering + .29f * Grain - .26f * Crown - .67f * Joint;
                 Height[VoxelIndex(X, Y, Z)] = H;
                 Sum += H;
                 MinHeight = FMath::Min(MinHeight, H);
