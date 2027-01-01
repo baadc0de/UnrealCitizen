@@ -2085,10 +2085,15 @@ def ground_master():
     rough = g.sqrt(g.saturate(g.add(g.mul(fine, fine), g.scalar("Roughness", 0.8, "Ground"))))
     rough = g.lerp(rough, g.const(1.0), forest_bed)
     # The patch puts distant canopy in UV2. Reuse the kit's distant vegetation tint and the ground's macro breakup.
-    canopy = planet_value(g.const(0.0), g.mul(g.scalar("UseCanopyWeights", 0.0, "Ground"), part(g, climate, "r")))
+    use_canopy = planet_value(g.const(0.0), g.scalar("UseCanopyWeights", 0.0, "Ground"))
+    canopy = g.mul(use_canopy, part(g, climate, "r"))
+    far_ground = g.custom("""
+        float DistanceM = DistanceCm * 0.01;
+        return smoothstep(90000.0, 230400.0, min(DistanceM * DistanceM, dot(UV, UV)));
+        """, f1, DistanceCm=distance, UV=uv)
     canopy_mix = g.custom("""
-        return saturate(Canopy * (1.0 + 2.8 * Breakup)) * smoothstep(30000.0, 48000.0, DistanceCm);
-        """, f1, Canopy=canopy, Breakup=part(g, macro, "g"), DistanceCm=distance)
+        return saturate(Canopy * (1.0 + 2.8 * Breakup)) * Far;
+        """, f1, Canopy=canopy, Breakup=part(g, macro, "g"), Far=far_ground)
     canopy_colour = g.custom("""
         return Vegetation * float3(0.46, 0.60, 0.45) * (1.0 + 2.0 * Breakup);
         """, f3, Vegetation=cover, Breakup=part(g, macro, "g"))
@@ -2117,7 +2122,9 @@ def ground_master():
     albedo = ground_choice("PlanetBody", g.lerp(albedo, body_albedo, fade), albedo)
     normal = ground_choice("PlanetBody", g.normalize(g.lerp(normal, body_normal, fade)), normal)
     albedo, rough, normal = g.weather(g.conserve(albedo, f0), rough, normal, exterior_gated=False)
-    g.slab(albedo, f0, None, rough, normal)
+    # Suppress the bright grazing glints where the distant mesh smooths the forest's ridges.
+    specular = g.mul(f0, g.lerp(g.const(1.0), g.const(0.025), g.mul(use_canopy, far_ground)))
+    g.slab(albedo, specular, None, rough, normal)
     return g.save()
 
 
