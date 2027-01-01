@@ -50,7 +50,93 @@ constexpr FRayPreset Presets[] = {
 };
 
 const FColor WarmSunBloomTint(255, 244, 224, 255);
+
+template <typename T> struct TRaySetting
+{
+    TFunction<T()> Read;
+    TFunction<void(T)> Write;
+    T Before{};
+    TOptional<T> Applied;
+
+    T Base()
+    {
+        const T Current = Read();
+        if (!Applied || Current != *Applied) Before = Current;
+        return Before;
+    }
+
+    void Set(T Value, float Tolerance = 0.f)
+    {
+        const T Current = Read();
+        if (!Applied || Current != *Applied) Before = Current;
+        bool bSame = Current == Value;
+        if constexpr (std::is_floating_point_v<T>) bSame = FMath::IsNearlyEqual(Current, Value, Tolerance);
+        if (!bSame) Write(Value);
+        Applied = Read();
+    }
+
+    void Restore() const
+    {
+        if (Applied && Read() == *Applied && Before != *Applied) Write(Before);
+    }
+};
+
+template <typename C, typename P, typename T, typename S>
+TRaySetting<T> Track(C* Component, T P::*Field, S Setter)
+{
+    return {[Component, Field] { return Component->*Field; },
+        [Component, Setter](T Value) { (Component->*Setter)(Value); }};
+}
 } // namespace
+
+class FSCRayAir
+{
+public:
+    explicit FSCRayAir(USkyAtmosphereComponent* C)
+        : Mie(Track(C, &USkyAtmosphereComponent::MieScatteringScale, &USkyAtmosphereComponent::SetMieScatteringScale)),
+          Anisotropy(Track(C, &USkyAtmosphereComponent::MieAnisotropy, &USkyAtmosphereComponent::SetMieAnisotropy)),
+          Component(C) {}
+    void Restore() const
+    {
+        if (!Component.IsValid()) return;
+        Mie.Restore();
+        Anisotropy.Restore();
+    }
+    TRaySetting<float> Mie, Anisotropy;
+private:
+    TWeakObjectPtr<USkyAtmosphereComponent> Component;
+};
+
+class FSCRayLight
+{
+public:
+    explicit FSCRayLight(UDirectionalLightComponent* C)
+        : CloudAtmosphere{[C] { return C->CloudShadowOnAtmosphereStrength; },
+              [C](float Value) { C->CloudShadowOnAtmosphereStrength = Value; C->MarkRenderStateDirty(); }},
+          Scattering(Track(C, &ULightComponent::VolumetricScatteringIntensity, &ULightComponent::SetVolumetricScatteringIntensity)),
+          Bloom{[C] { return bool(C->bEnableLightShaftBloom); }, [C](bool bValue) { C->SetEnableLightShaftBloom(bValue); }},
+          Scale(Track(C, &ULightComponent::BloomScale, &ULightComponent::SetBloomScale)),
+          Threshold(Track(C, &ULightComponent::BloomThreshold, &ULightComponent::SetBloomThreshold)),
+          MaxBrightness(Track(C, &ULightComponent::BloomMaxBrightness, &ULightComponent::SetBloomMaxBrightness)),
+          Tint(Track(C, &ULightComponent::BloomTint, &ULightComponent::SetBloomTint)), Component(C) {}
+    void Restore() const
+    {
+        if (!Component.IsValid()) return;
+        CloudAtmosphere.Restore();
+        Scattering.Restore();
+        Bloom.Restore();
+        Scale.Restore();
+        Threshold.Restore();
+        MaxBrightness.Restore();
+        Tint.Restore();
+    }
+    TRaySetting<float> CloudAtmosphere, Scattering;
+    TRaySetting<bool> Bloom;
+    TRaySetting<float> Scale, Threshold, MaxBrightness;
+    TRaySetting<FColor> Tint;
+private:
+    TWeakObjectPtr<UDirectionalLightComponent> Component;
+};
 
 // Per-pixel atmosphere and cloud aerial perspective tracing while a sky draws cloud rays at Default quality.
 class FSCAirRayCVars
@@ -142,47 +228,6 @@ void FSCSky::ApplyRays(const FSCSkyState& State)
         return;
     }
 
-    // Save the level's own atmosphere and sun settings once before modifying them.
-    if (ASkyAtmosphere* AirActor = Air.Get(); AirActor && !bRayAirSaved)
-    {
-        USkyAtmosphereComponent* C = AirActor->GetComponent();
-        BaseMieScatteringScale = C->MieScatteringScale;
-        BaseMieAnisotropy = C->MieAnisotropy;
-        bRayAirSaved = true;
-        RestoreRayAir = [Weak = MakeWeakObjectPtr(C), Mie = BaseMieScatteringScale, Aniso = BaseMieAnisotropy] {
-            if (USkyAtmosphereComponent* Saved = Weak.Get())
-            {
-                Saved->SetMieScatteringScale(Mie);
-                Saved->SetMieAnisotropy(Aniso);
-            }
-        };
-    }
-
-    if (ADirectionalLight* LightActor = Sun.Get(); LightActor && !RestoreRayLight)
-    {
-        auto* C = CastChecked<UDirectionalLightComponent>(LightActor->GetLightComponent());
-        BaseSunVolumetricScattering = C->VolumetricScatteringIntensity;
-        RestoreRayLight = [Weak = MakeWeakObjectPtr(C), CloudAtm = C->CloudShadowOnAtmosphereStrength,
-                           VSI = BaseSunVolumetricScattering, bBloom = bool(C->bEnableLightShaftBloom),
-                           Scale = C->BloomScale, Threshold = C->BloomThreshold, MaxBright = C->BloomMaxBrightness,
-                           Tint = C->BloomTint] {
-            if (UDirectionalLightComponent* Saved = Weak.Get())
-            {
-                if (Saved->CloudShadowOnAtmosphereStrength != CloudAtm)
-                {
-                    Saved->CloudShadowOnAtmosphereStrength = CloudAtm;
-                    Saved->MarkRenderStateDirty();
-                }
-                Saved->SetVolumetricScatteringIntensity(VSI);
-                Saved->SetEnableLightShaftBloom(bBloom);
-                Saved->SetBloomScale(Scale);
-                Saved->SetBloomThreshold(Threshold);
-                Saved->SetBloomMaxBrightness(MaxBright);
-                Saved->SetBloomTint(Tint);
-            }
-        };
-    }
-
     // 1. Air: Mie haze and cloud-shadow-on-atmosphere strength; per-pixel tracing at Default for Broken and Deck.
     const bool bWantPerPixelAir = Preset.bPerPixelAir && !bLow;
     if (bWantPerPixelAir) AirRayCVars = FSCAirRayCVars::Hold();
@@ -190,25 +235,27 @@ void FSCSky::ApplyRays(const FSCSkyState& State)
 
     if (ASkyAtmosphere* AirActor = Air.Get())
     {
-        USkyAtmosphereComponent* C = AirActor->GetComponent();
-        float TargetMie = BaseMieScatteringScale;
-        float TargetAniso = BaseMieAnisotropy;
+        if (!RayAir) RayAir = MakeShared<FSCRayAir>(AirActor->GetComponent());
+        const float BaseMie = RayAir->Mie.Base();
+        const float BaseAniso = RayAir->Anisotropy.Base();
+        float TargetMie = BaseMie;
+        float TargetAniso = BaseAniso;
         if (!bLow)
         {
             if (Weather == ESCSkyWeather::Clear)
             {
-                TargetMie = FMath::Lerp(BaseMieScatteringScale, FMath::Max(BaseMieScatteringScale, Preset.MieLow), LowSun);
-                TargetAniso = FMath::Lerp(BaseMieAnisotropy, Preset.MieAnisotropy, LowSun);
+                TargetMie = FMath::Lerp(BaseMie, FMath::Max(BaseMie, Preset.MieLow), LowSun);
+                TargetAniso = FMath::Lerp(BaseAniso, Preset.MieAnisotropy, LowSun);
             }
             else
             {
                 const float PresetMie = FMath::Lerp(Preset.MieHigh, Preset.MieLow, LowAirBlend);
-                TargetMie = FMath::Lerp(BaseMieScatteringScale, FMath::Max(BaseMieScatteringScale, PresetMie), AboveHorizon);
-                TargetAniso = FMath::Lerp(BaseMieAnisotropy, Preset.MieAnisotropy, AboveHorizon);
+                TargetMie = FMath::Lerp(BaseMie, FMath::Max(BaseMie, PresetMie), AboveHorizon);
+                TargetAniso = FMath::Lerp(BaseAniso, Preset.MieAnisotropy, AboveHorizon);
             }
         }
-        if (!FMath::IsNearlyEqual(C->MieScatteringScale, TargetMie, 1e-5f)) C->SetMieScatteringScale(TargetMie);
-        if (!FMath::IsNearlyEqual(C->MieAnisotropy, TargetAniso, 1e-4f)) C->SetMieAnisotropy(TargetAniso);
+        RayAir->Mie.Set(TargetMie, 1e-5f);
+        RayAir->Anisotropy.Set(TargetAniso, 1e-4f);
     }
 
     // Blizzard visibility holds through noon and night. Fair-weather mist follows the low sun.
@@ -225,25 +272,19 @@ void FSCSky::ApplyRays(const FSCSkyState& State)
     // 3. Sun properties: cloud shadow on atmosphere, volumetric scattering boost, subtle screen-space bloom edge glow.
     if (ADirectionalLight* LightActor = Sun.Get())
     {
-        auto* C = CastChecked<UDirectionalLightComponent>(LightActor->GetLightComponent());
-        const float CloudAtm = Preset.CloudShadowAtm * AboveHorizon;
-        if (!FMath::IsNearlyEqual(C->CloudShadowOnAtmosphereStrength, CloudAtm, 1e-3f))
-        {
-            C->CloudShadowOnAtmosphereStrength = CloudAtm;
-            C->MarkRenderStateDirty();
-        }
-        const float VSI = FogDensity > 1e-5f ? Preset.SunVolumetricScattering : BaseSunVolumetricScattering;
-        if (!FMath::IsNearlyEqual(C->VolumetricScatteringIntensity, VSI, 1e-3f)) C->SetVolumetricScatteringIntensity(VSI);
+        if (!RayLight) RayLight = MakeShared<FSCRayLight>(CastChecked<UDirectionalLightComponent>(LightActor->GetLightComponent()));
+        RayLight->CloudAtmosphere.Set(Preset.CloudShadowAtm * AboveHorizon, 1e-3f);
+        RayLight->Scattering.Set(FogDensity > 1e-5f ? Preset.SunVolumetricScattering : RayLight->Scattering.Base(), 1e-3f);
 
         const float BloomScale = Preset.BloomScale * LowSun;
         const bool bBloom = BloomScale > 1e-4f;
-        if (bool(C->bEnableLightShaftBloom) != bBloom) C->SetEnableLightShaftBloom(bBloom);
+        RayLight->Bloom.Set(bBloom);
         if (bBloom)
         {
-            if (!FMath::IsNearlyEqual(C->BloomScale, BloomScale, 1e-4f)) C->SetBloomScale(BloomScale);
-            if (!FMath::IsNearlyEqual(C->BloomThreshold, Preset.BloomThreshold, 1e-3f)) C->SetBloomThreshold(Preset.BloomThreshold);
-            if (!FMath::IsNearlyEqual(C->BloomMaxBrightness, Preset.BloomMaxBrightness, 1e-3f)) C->SetBloomMaxBrightness(Preset.BloomMaxBrightness);
-            if (C->BloomTint != WarmSunBloomTint) C->SetBloomTint(WarmSunBloomTint);
+            RayLight->Scale.Set(BloomScale, 1e-4f);
+            RayLight->Threshold.Set(Preset.BloomThreshold, 1e-3f);
+            RayLight->MaxBrightness.Set(Preset.BloomMaxBrightness, 1e-3f);
+            RayLight->Tint.Set(WarmSunBloomTint);
         }
     }
 }
@@ -269,14 +310,10 @@ void FSCSky::RemoveRays(bool bLeaving)
     if (UWorld* World = Installed.Get(); World && !World->bIsTearingDown)
     {
         if (USCVolumetricFog* Host = World->GetSubsystem<USCVolumetricFog>()) Host->SetSky({});
-        if (RestoreRayLight) RestoreRayLight();
-        if (RestoreRayAir) RestoreRayAir();
+        if (RayLight) RayLight->Restore();
+        if (RayAir) RayAir->Restore();
     }
-    RestoreRayLight = nullptr;
-    RestoreRayAir = nullptr;
-    bRayAirSaved = false;
-    BaseMieScatteringScale = 0.f;
-    BaseMieAnisotropy = 0.f;
-    BaseSunVolumetricScattering = 1.f;
+    RayLight.Reset();
+    RayAir.Reset();
     AirRayCVars.Reset();
 }
