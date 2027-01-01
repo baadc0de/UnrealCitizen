@@ -62,8 +62,8 @@ public:
     /** Speed band (m/s) over which falling drops cross-fade into travel-aligned flight streaks. */
     static constexpr float FlightFadeStartMS = 40.f;
     static constexpr float FlightFadeEndMS = 80.f;
-    /** Clamped flight streak length (cm): exceeds 200 m/s @ 60 fps frame travel (333 cm) so drops never dot. */
-    static constexpr float MaxFlightStreakCm = 380.f;
+    /** Cap the airborne rain streak at roughly a 1/100 s exposure. */
+    static constexpr float MaxFlightStreakCm = 145.f;
 
     ~FSCSkyPrecip() { Remove(); }
 

@@ -147,6 +147,17 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
         GeometryStreaming = Importer->NewGeometryStreaming();
 #endif
     TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &USCViewerSubsystem::Tick));
+    // Sample the cabin after vehicle movement. Scripted captures sample it after applying their pose instead.
+    OutdoorsViewHandle = FWorldDelegates::OnWorldPostActorTick.AddWeakLambda(this, [this](UWorld* World, ELevelTick, float) {
+        if (!Outdoors || bOutdoorsCaptureDriven || !World || World != GetViewerWorld() || World->bIsTearingDown) return;
+        if (APlayerController* Player = World->GetFirstPlayerController())
+        {
+            FVector Eye;
+            FRotator Rotation;
+            Player->GetPlayerViewPoint(Eye, Rotation);
+            Outdoors->UpdateView(Eye);
+        }
+    });
     FrameCapHandle = FCoreDelegates::OnBeginFrame.AddWeakLambda(this, [this] {
         SCFrameCap::Wait(IsLoadingByFrames());
     });
@@ -275,6 +286,7 @@ void USCViewerSubsystem::Deinitialize()
     FCoreDelegates::OnBeginFrame.Remove(FrameCapHandle);
     FWorldDelegates::OnWorldCleanup.Remove(WorldCleanupHandle);
     FWorldDelegates::OnWorldInitializedActors.Remove(WorldActorsHandle);
+    FWorldDelegates::OnWorldPostActorTick.Remove(OutdoorsViewHandle);
     FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
     SCLook::EndRunQuality();
     Automation.Reset();
@@ -2136,14 +2148,6 @@ void USCViewerSubsystem::SyncOutdoorsForCapture(const FVector& Eye)
 
 bool USCViewerSubsystem::Tick(float)
 {
-    if (Outdoors && !bOutdoorsCaptureDriven && GetViewerWorld())
-        if (APlayerController* Player = GetViewerWorld()->GetFirstPlayerController())
-        {
-            FVector Eye;
-            FRotator Rotation;
-            Player->GetPlayerViewPoint(Eye, Rotation);
-            Outdoors->UpdateView(Eye);
-        }
     if (OpenTask.IsValid() && OpenTask.IsCompleted())
     {
         const FSCOpenResult Result = OpenTask.GetResult();

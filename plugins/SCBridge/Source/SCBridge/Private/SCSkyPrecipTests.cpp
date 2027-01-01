@@ -5,6 +5,7 @@
 #include "SCSky.h"
 #include "SCSkyPrecip.h"
 #include "SCSkyShelter.h"
+#include "SCVehicle.h"
 #include "SCViewerSettings.h"
 #include "Components/PostProcessComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -14,6 +15,11 @@
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#if WITH_EDITOR
+#include "Materials/Material.h"
+#include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialExpressionCustom.h"
+#endif
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "Misc/AutomationTest.h"
@@ -46,6 +52,68 @@ FLinearColor PrecipMpcVector(UWorld* World, const TCHAR* Name)
     return V;
 }
 } // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCWeatherMovingCabinTest, "SCBridge.Weather.MovingCabin",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCWeatherMovingCabinTest::RunTest(const FString&)
+{
+    FPrecipTestWorld Scene;
+    auto* Ship = Scene.World->SpawnActor<ASCVehicle>();
+    auto* Anchor = NewObject<USceneComponent>(Ship);
+    Anchor->SetupAttachment(Ship->GetRootComponent());
+    Anchor->RegisterComponent();
+    FSCLightArea& Area = Ship->LightAreas.AddDefaulted_GetRef();
+    Area.Anchor = Anchor;
+    FSCRoomVolume& Room = Area.Volumes.AddDefaulted_GetRef();
+    Room.Room = TEXT("test cabin");
+    Room.Min = FVector(-250, -90, -110);
+    Room.Max = FVector(170, 90, 110);
+
+    FSCSkyPrecip Precip;
+    FSCSkyState State;
+    State.bOn = true;
+    State.Weather.RainIntensity = 1.f;
+    Precip.Apply(*Scene.World, State);
+#if WITH_EDITOR
+    for (const TCHAR* Path : {FSCSkyPrecip::PrecipMaterialPath, FSCSkyPrecip::SplashMaterialPath})
+    {
+        const auto* Master = LoadObject<UMaterial>(nullptr, Path);
+        if (!TestNotNull(TEXT("saved precipitation material"), Master)) return false;
+        const auto& Expressions = Master->GetPartial<FMaterialBuildData>().GetExpressionCollection().Expressions;
+        TestTrue(TEXT("the saved shader clips displaced pixels"), Expressions.ContainsByPredicate([](const UMaterialExpression* Expression) {
+            const auto* Custom = Cast<UMaterialExpressionCustom>(Expression);
+            return Custom && Custom->Code.Contains(TEXT("GetTranslatedWorldPosition(Parameters)")) &&
+                Custom->Code.Contains(TEXT("dot(p, CabinX)"));
+        }));
+    }
+#endif
+    auto CheckPose = [&](double Time, const FVector& Position, const FRotator& Rotation) {
+        Ship->SetActorLocationAndRotation(Position, Rotation);
+        const FTransform& Pose = Anchor->GetComponentTransform();
+        const FVector Eye = Pose.TransformPosition(FVector(45, 0, 0));
+        Precip.UpdateView(Eye, Time); // No shelter capture in this world, including after the roll.
+        for (auto* Mesh : {Precip.GetRainMeshComponent(), Precip.GetSplashMeshComponent()})
+        {
+            if (!TestNotNull(TEXT("precipitation mesh"), Mesh)) continue;
+            auto* Mid = CastChecked<UMaterialInstanceDynamic>(Mesh->GetMaterial(0));
+            auto Inside = [&](const FVector& Local) {
+                const FVector Delta = Pose.TransformPosition(Local) - Eye;
+                for (const FName Plane : {FName(TEXT("CabinX")), FName(TEXT("CabinY")), FName(TEXT("CabinZ"))})
+                {
+                    const FLinearColor Coefficients = Mid->K2_GetVectorParameterValue(Plane);
+                    const FVector Normal(Coefficients.R, Coefficients.G, Coefficients.B);
+                    if (FMath::Abs((Delta | Normal) + Coefficients.A) > 1.0) return false;
+                }
+                return true;
+            };
+            TestTrue(TEXT("the end of a streak ahead of the eye is clipped"), Inside(FVector(150, 25, 30)));
+            TestFalse(TEXT("the same streak outside the hull stays visible"), Inside(FVector(220, 25, 30)));
+        }
+    };
+    CheckPose(1.0, FVector(500, 300, 1200), FRotator::ZeroRotator);
+    CheckPose(1.0 + 1.0 / 60.0, FVector(500 + 20000.0 / 60.0, 300, 1200), FRotator(14, -20, 86));
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCWeatherRainTest, "SCBridge.Weather.Rain",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -179,7 +247,7 @@ bool FSCWeatherRainTest::RunTest(const FString&)
         }
     }
 
-    // 4. Flight-speed streak blend & clamped length from 0 to 400 m/s (no dotted lines >= 200 m/s, continuous stop).
+    // 4. Flight-speed streak blend and shutter-length cap, with a continuous stop.
     {
         float Blend = -1.f, Len = -1.f;
         FSCSkyPrecip::ComputeFlightStreak(0.f, 38.f, Blend, Len);
@@ -197,10 +265,10 @@ bool FSCWeatherRainTest::RunTest(const FString&)
         TestNearlyEqual(TEXT("80 m/s reaches full flight blend"), Blend, 1.f, 1e-5f);
 
         FSCSkyPrecip::ComputeFlightStreak(150.f, 38.f, Blend, Len);
-        TestTrue(TEXT("150 m/s streak >= 250 cm (60 fps frame travel)"), Len >= 250.f && Len <= FSCSkyPrecip::MaxFlightStreakCm);
+        TestNearlyEqual(TEXT("150 m/s reaches the rain shutter cap"), Len, FSCSkyPrecip::MaxFlightStreakCm, 1e-4f);
 
         FSCSkyPrecip::ComputeFlightStreak(200.f, 38.f, Blend, Len);
-        TestTrue(TEXT("200 m/s streak >= 333 cm (no dotted lines at 60 fps)"), Len >= 333.f && Len <= FSCSkyPrecip::MaxFlightStreakCm);
+        TestNearlyEqual(TEXT("200 m/s cannot extend the streak"), Len, FSCSkyPrecip::MaxFlightStreakCm, 1e-4f);
 
         FSCSkyPrecip::ComputeFlightStreak(400.f, 38.f, Blend, Len);
         TestNearlyEqual(TEXT("400 m/s clamps cleanly at MaxFlightStreakCm"), Len, FSCSkyPrecip::MaxFlightStreakCm, 1e-4f);
