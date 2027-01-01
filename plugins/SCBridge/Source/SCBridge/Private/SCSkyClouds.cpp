@@ -471,6 +471,7 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
     {
         Layer->SetMaterial(Material);
         Layer->RegisterComponent();
+        UE_LOGF(LogSCClouds, Display, "SKY_CLOUDS installed weather=%d", int32(Next.Weather)); // the nightly viewer check's witness
     }
     ShownClouds = Next;
 }

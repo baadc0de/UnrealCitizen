@@ -151,7 +151,7 @@ function Measure-ViewerPicture([string]$Path) {
     } finally { $image.Dispose() }
 }
 
-function Assert-ViewerLog([string]$Text) {
+function Assert-ViewerRan([string]$Text) {
     if ($Text -match '(?im)fatal error|critical error|assertion failed|could not (?:find|load) (?:the )?module|(?:module|plugin)[^\r\n]*(?:not found|failed to load|could not be (?:found|loaded))|missing modules?') {
         throw 'Fatal error or missing module in viewer log'
     }
@@ -159,6 +159,11 @@ function Assert-ViewerLog([string]$Text) {
         $Text -notmatch 'AUTOMATION_DONE all_succeeded=1' -or $Text -notmatch 'SCRIPT_DONE ') {
         throw 'Shipping load or screenshot route did not finish'
     }
+    if ($Text -match 'Missing master material') { throw 'Missing master material in viewer log' }
+}
+
+function Assert-ViewerLog([string]$Text) {
+    Assert-ViewerRan $Text
     $ship = [regex]::Match($Text, 'VIEWER_LOAD result=ESCLoadPhase::Succeeded entity=DRAK_Cutlass_Black reused=0 [^\r\n]*export_cache_hit=0 tar_bytes=[1-9]\d*\b[^\r\n]*').Value
     if (-not $ship -or $Text -notmatch 'ENVIRONMENT_IMPORT [^\r\n]*\bmeshes=[1-9]' -or $Text -match 'ENVIRONMENT failed:') {
         throw 'Cold ship or default hangar import not witnessed'
@@ -166,10 +171,59 @@ function Assert-ViewerLog([string]$Text) {
     foreach ($counter in 'assets', 'instances', 'live_static_meshes', 'live_mids') {
         if ($ship -notmatch "\b$counter=[1-9]\d*\b") { throw "Ship load has no positive $counter count" }
     }
-    if ($Text -match 'Missing master material') { throw 'Missing master material in viewer log' }
     if ($Text -notmatch '(?m)^[^\r\n]*: RUNTIME_NANITE ' -or $Text -match '\bRUNTIME_NANITE_FALLBACK\b') {
         throw 'Runtime Nanite build missing or fell back'
     }
+}
+
+function Assert-OutdoorsLog([string]$Text) {
+    Assert-ViewerRan $Text
+    foreach ($witness in 'OUTDOORS entered mesh=1 material=1 ', 'SKY_CLOUDS installed weather=3', 'SKY_SHELTER installed ', 'PRECIP_CREATED drops=[1-9]\d* splashes=[1-9]') {
+        if ($Text -notmatch $witness) { throw "Outdoors without its witness: $witness" }
+    }
+}
+
+# Runs the unpacked Shipping viewer to its end. With $Loaded, notes which of the DLLs it has to bring along were loaded from its folder.
+function Invoke-ShippingViewer([string]$Install, [string[]]$Argv, [string[]]$Needed = @(), [hashtable]$Loaded = @{}) {
+    $startup = [Diagnostics.ProcessStartInfo]::new("$Install\SCViewer.exe", (($Argv | ForEach-Object { Format-EditorArg $_ }) -join ' '))
+    $startup.WorkingDirectory = $Install
+    $startup.UseShellExecute = $false
+    $startup.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+    $startup.EnvironmentVariables.Remove('SC_DATA_P4K')
+    $launcher = [Diagnostics.Process]::Start($startup)
+    try {
+        $shipping = $null
+        $deadline = (Get-Date).AddMinutes(20)
+        while (-not $launcher.WaitForExit(500)) {
+            if ((Get-Date) -ge $deadline) { throw 'Shipping viewer timed out after 20 minutes' }
+            if ($Loaded.Count -eq $Needed.Count) { continue }
+            if (-not $shipping) {
+                $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($launcher.Id)" |
+                    Where-Object { $_.ExecutablePath -like "$Install\SCViewer\Binaries\Win64\SCViewer*.exe" } | Select-Object -First 1
+                if ($child) { $shipping = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue }
+            }
+            if ($shipping -and -not $shipping.HasExited) {
+                $shipping.Refresh() # The mesh builder can load dependencies after the first sample.
+                foreach ($dll in $shipping.Modules) {
+                    if ($dll.ModuleName -notin $Needed) { continue }
+                    if (-not $dll.FileName.StartsWith("$Install\", [StringComparison]::OrdinalIgnoreCase)) { throw "Loaded outside the unpacked viewer: $($dll.FileName)" }
+                    $Loaded[$dll.ModuleName] = $dll.FileName
+                }
+            }
+        }
+        if ($launcher.ExitCode -ne 0) { throw "Shipping viewer exit $($launcher.ExitCode)" }
+    } finally {
+        if (-not $launcher.HasExited) {
+            $null = & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $launcher.Id
+            $null = $launcher.WaitForExit(5000)
+        }
+    }
+}
+
+function Assert-ViewerPicture([string]$Path) {
+    $measured = Measure-ViewerPicture $Path
+    "VIEWER_PICTURE $([IO.Path]::GetFileName($Path)) $($measured.Size) luma_p05=$($measured.P05) luma_p95=$($measured.P95)"
+    if (-not $measured.Good) { throw "Shipping screenshot is too small, dark or uniform: $([IO.Path]::GetFileName($Path))" }
 }
 
 function Invoke-ViewerCheck {
@@ -177,61 +231,33 @@ function Invoke-ViewerCheck {
     $null = New-Item -ItemType Directory -Path $unpacked
     $install = "$unpacked\SCViewer"
     $verify = "$install\verify"
-    $log = "$verify\viewer-shipping.log"
-    $picture = "$verify\viewer-check.png"
-    $launcher = $null
     try {
         $zip = Get-ViewerZip $out $day
         Invoke-Checked { & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $unpacked }
         $null = New-Item -ItemType Directory -Path $verify
+        $common = @('-unattended', '-nosplash', '-muteaudio', '-nohdr', '-RenderOffScreen', '-windowed', '-ForceRes', '-ResX=1280', '-ResY=720',
+            "-userdir=$verify\user", "-SCCacheDir=$verify\cache", '-SCLoad=DRAK_Cutlass_Black', '-SCCamera=orbit', "-SCShotDir=$verify", '-SCQuitAfterLoad')
+
         [IO.File]::WriteAllText("$verify\route.txt", "4 shot viewer-check 1`n")
-        # A fresh user dir gets the archive hangar. -SCDefaults would select the procedural hangar.
-        $argv = @('-unattended', '-nosplash', '-muteaudio', '-nohdr', '-RenderOffScreen', '-windowed', '-ForceRes', '-ResX=1280', '-ResY=720',
-            "-userdir=$verify\user", "-SCCacheDir=$verify\cache", "-abslog=$log", '-SCLoad=DRAK_Cutlass_Black',
-            '-SCCamera=orbit', "-SCScript=$verify\route.txt", "-SCShotDir=$verify", '-SCQuitAfterLoad', '-SCHold=15')
-        $startup = [Diagnostics.ProcessStartInfo]::new("$install\SCViewer.exe", (($argv | ForEach-Object { Format-EditorArg $_ }) -join ' '))
-        $startup.WorkingDirectory = $install
-        $startup.UseShellExecute = $false
-        $startup.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
-        $startup.EnvironmentVariables.Remove('SC_DATA_P4K')
-        $launcher = [Diagnostics.Process]::Start($startup)
         $needed = 'scbridge.dll', 'embree4.dll', 'tbb12.dll', 'tbbmalloc.dll'
         $loaded = @{}
-        $shipping = $null
-        $deadline = (Get-Date).AddMinutes(20)
-        while (-not $launcher.WaitForExit(500)) {
-            if ((Get-Date) -ge $deadline) { throw 'Shipping viewer timed out after 20 minutes' }
-            if ($loaded.Count -eq $needed.Count) { continue }
-            if (-not $shipping) {
-                $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($launcher.Id)" |
-                    Where-Object { $_.ExecutablePath -like "$install\SCViewer\Binaries\Win64\SCViewer*.exe" } | Select-Object -First 1
-                if ($child) { $shipping = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue }
-            }
-            if ($shipping -and -not $shipping.HasExited) {
-                $shipping.Refresh() # The mesh builder can load dependencies after the first sample.
-                foreach ($dll in $shipping.Modules) {
-                    if ($dll.ModuleName -notin $needed) { continue }
-                    if (-not $dll.FileName.StartsWith("$install\", [StringComparison]::OrdinalIgnoreCase)) { throw "Loaded outside the unpacked viewer: $($dll.FileName)" }
-                    $loaded[$dll.ModuleName] = $dll.FileName
-                }
-            }
-        }
-        if ($launcher.ExitCode -ne 0) { throw "Shipping viewer exit $($launcher.ExitCode)" }
+        # A fresh user dir gets the archive hangar. -SCDefaults would select the procedural hangar.
+        Invoke-ShippingViewer $install ($common + "-abslog=$verify\viewer-shipping.log", "-SCScript=$verify\route.txt", '-SCHold=15') $needed $loaded
         $missing = @($needed | Where-Object { -not $loaded.ContainsKey($_) })
         if ($missing) { throw "Packaged DLLs not witnessed: $($missing -join ', ')" }
         $loaded.Values | Sort-Object | ForEach-Object { "Loaded $_" }
-        Assert-ViewerLog ([IO.File]::ReadAllText($log))
-        $measured = Measure-ViewerPicture $picture
-        "VIEWER_PICTURE $($measured.Size) luma_p05=$($measured.P05) luma_p95=$($measured.P95)"
-        if (-not $measured.Good) { throw 'Shipping screenshot is too small, dark or uniform' }
+        Assert-ViewerLog ([IO.File]::ReadAllText("$verify\viewer-shipping.log"))
+        Assert-ViewerPicture "$verify\viewer-check.png"
+
+        # The same ship from the cache, outdoors in the weather that uses every part of the sky.
+        [IO.File]::WriteAllText("$verify\outdoors.txt", "20 shot viewer-outdoors 1`n")
+        Invoke-ShippingViewer $install ($common + "-abslog=$verify\viewer-outdoors.log", "-SCScript=$verify\outdoors.txt", '-SCHold=30', '-SCEnvironment=outdoors', '-SCWeather=storm')
+        Assert-OutdoorsLog ([IO.File]::ReadAllText("$verify\viewer-outdoors.log"))
+        Assert-ViewerPicture "$verify\viewer-outdoors.png"
     } finally {
         try {
-            if ($launcher -and -not $launcher.HasExited) {
-                $null = & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $launcher.Id
-                $null = $launcher.WaitForExit(5000)
-            }
-            foreach ($file in $log, $picture) {
-                if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination $out }
+            foreach ($file in 'viewer-shipping.log', 'viewer-check.png', 'viewer-outdoors.log', 'viewer-outdoors.png') {
+                if (Test-Path -LiteralPath "$verify\$file") { Copy-Item -LiteralPath "$verify\$file" -Destination $out }
             }
         } finally { Remove-Folder $unpacked }
     }

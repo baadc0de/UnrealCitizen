@@ -13,8 +13,8 @@ class SCBRIDGE_API FSCOutdoors
 public:
     /** Its name where a hangar has its archive path (settings, -SCEnvironment, sc.Environment, /environment). */
     static constexpr const TCHAR* Id = TEXT("outdoors");
-    /** The menu lists Outdoors with -SCOutdoors while the films await acceptance. */
-    static constexpr bool bReleased = false;
+    /** The menu lists Outdoors. Off, only -SCOutdoors lists it, and a Shipping build refuses it: the way back for a fault in a release. */
+    static constexpr bool bReleased = true;
     static bool IsListed();
     /** Whether the command line, the console and RPC may go there: in a Shipping build only while the menu lists it. */
     static bool IsOpen(bool bShipping = UE_BUILD_SHIPPING, bool bListed = IsListed()) { return !bShipping || bListed; }
