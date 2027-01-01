@@ -170,7 +170,7 @@ impl Valley {
             grid.name()
         );
         let mut placement = Placement::new(terrain, &self.kit);
-        let instances = placement.tile(grid, ix, iy)?;
+        let instances = placement.tile(grid, ix, iy, None)?;
         self.contact_tile(&placement.terrain, grid, ix, iy, instances)
     }
 
@@ -267,13 +267,11 @@ impl Valley {
                     if !placement.terrain.has_tile(grid, ix, iy) {
                         continue;
                     }
-                    let placed = placement.tile(grid, ix, iy)?;
+                    let crowns = (!with_contact && grid != Grid::Core).then_some(&mut crown_templates);
+                    let placed = placement.tile(grid, ix, iy, crowns)?;
                     let row = TileRow { grid, ix, iy, first: instances.len() / 32, count: placed.len() };
                     for &item in &placed {
                         item.append(&mut instances);
-                    }
-                    if !with_contact && grid != Grid::Core {
-                        crown_templates.extend(placed.iter().filter_map(|&item| placement.crown_template(item)));
                     }
                     if with_contact {
                         let tile = self.contact_tile(&placement.terrain, grid, ix, iy, placed)?;
@@ -406,7 +404,7 @@ mod tests {
                 }
             }
             let mut placement = Placement::new(terrain, &valley.kit);
-            for instance in placement.tile(grid, ix, iy).unwrap() {
+            for instance in placement.tile(grid, ix, iy, None).unwrap() {
                 instance.append(&mut out);
             }
             out

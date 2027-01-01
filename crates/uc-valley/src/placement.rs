@@ -129,6 +129,7 @@ struct Candidate {
     shade: i64,
     canopy: bool,
     extra_rock: bool,
+    distant_tree: bool,
 }
 
 impl Candidate {
@@ -190,7 +191,9 @@ impl<'a> Placement<'a> {
         }
     }
 
-    pub fn tile(&mut self, grid: Grid, ix: i32, iy: i32) -> Result<Vec<Instance>> {
+    pub fn tile(
+        &mut self, grid: Grid, ix: i32, iy: i32, mut crowns: Option<&mut Vec<(Instance, i64)>>,
+    ) -> Result<Vec<Instance>> {
         let spec = self.terrain.spec(grid);
         let [x, y] = [ix, iy].map(|n| spec.coord(n * spec.tile_quads));
         let mut instances = Vec::new();
@@ -205,7 +208,14 @@ impl<'a> Placement<'a> {
             for iy in y / edge..(y + spec.tile_edge()) / edge {
                 for ix in x / edge..(x + spec.tile_edge()) / edge {
                     let cell = Cell { level, ix, iy };
-                    let [living, cover] = self.kept(cell)?.map(|c| c.map(|c| c.instance));
+                    let [living, cover] = self.kept(cell)?;
+                    if let Some(templates) = crowns.as_deref_mut()
+                        && let Some(tree) = living.filter(|c| c.distant_tree)
+                        && let Some(template) = self.crown_template(tree.instance)
+                    {
+                        templates.push(template);
+                    }
+                    let [living, cover] = [living, cover].map(|c| c.map(|c| c.instance));
                     if grid == Grid::Far {
                         instances.extend(living.map(|mut plant| {
                             plant.flags &= !1;
@@ -230,11 +240,11 @@ impl<'a> Placement<'a> {
         Ok(instances)
     }
 
-    pub fn crown_template(&self, item: Instance) -> Option<(Instance, i64)> {
+    fn crown_template(&self, item: Instance) -> Option<(Instance, i64)> {
         let mesh = &self.kit.meshes[item.mesh as usize];
         let scale = i64::from(item.scale);
         let height = i64::from(mesh.max_mm[2]) - i64::from(mesh.min_mm[2]);
-        (item.flags & 6 == 0 && height >= 6_000 && height * scale >= 6_000 * 10_000)
+        (height >= 6_000 && height * scale >= 6_000 * 10_000)
             .then(|| (item, (2 * i64::from(mesh.crown_mm)).max(height / 2).min(height) * scale / 10_000))
     }
 
@@ -420,6 +430,7 @@ impl<'a> Placement<'a> {
                 shade: pick.shade,
                 canopy: pick.canopy,
                 extra_rock,
+                distant_tree: !pick.rock && !pick.cover && pick.variant.biome_tag != Some(0),
             });
         }
         self.raw.insert(cell, picked);

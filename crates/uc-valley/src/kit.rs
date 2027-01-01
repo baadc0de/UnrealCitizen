@@ -102,6 +102,7 @@ pub(crate) struct Variant {
     pub stages: [u32; 2],
     pub cover: bool,
     pub canopy_mm: Option<i32>,
+    pub biome_tag: Option<u64>,
     #[serde(default)]
     pub litter: bool,
     pub scale_ppm: [i32; 2],
