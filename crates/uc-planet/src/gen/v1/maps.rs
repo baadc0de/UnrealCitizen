@@ -1541,6 +1541,7 @@ fn restore_outfalls(
             continue;
         }
         let mut c = start;
+        let mut previous_without_exit = None;
         while h[c] > 0 {
             let flow = water[c];
             let lake = |t: usize| {
@@ -1570,17 +1571,19 @@ fn restore_outfalls(
                 break;
             }
             let t = adjacent(c, usize::from((routes[c] >> RECEIVER_SHIFT) & 7));
-            let next = (0..8)
+            let lower_neighbour = (0..8)
                 .map(|way| adjacent(c, way))
                 .filter(|&t| lower(t))
                 .min_by_key(|&next| (t != next, h[next], next));
             let dry = |t: usize| t != c && g.kind[t] != 0 && routes[t] & RETAINED_BASIN == 0;
-            let next = next.or_else(|| dry(t).then_some(t)).or_else(|| {
-                (0..8)
-                    .map(|way| adjacent(c, way))
-                    .filter(|&t| dry(t))
-                    .min_by_key(|&t| (h[t], t))
-            });
+            let next = lower_neighbour
+                .or_else(|| dry(t).then_some(t))
+                .or_else(|| {
+                    (0..8)
+                        .map(|way| adjacent(c, way))
+                        .filter(|&t| dry(t))
+                        .min_by_key(|&t| (h[t], t))
+                });
             let Some(t) = next else {
                 // A dry island surrounded by a lake drains at its lowest bank.
                 if let Some(stage) = (0..8)
@@ -1592,6 +1595,17 @@ fn restore_outfalls(
                 }
                 break;
             };
+            if lower_neighbour.is_none() && previous_without_exit == Some(t) {
+                // With no lower exit on either side, the two cells alternate
+                // until one reaches sea level. Parity gives the same final bed.
+                let [sea, bank] = if h[c] & 1 == 0 { [c, t] } else { [t, c] };
+                h[sea] = 0;
+                h[bank] = 1;
+                water[sea] = 0;
+                water[bank] = flow;
+                break;
+            }
+            previous_without_exit = lower_neighbour.is_none().then_some(c);
             h[t] = h[t].min(h[c] - 1);
             water[t] = if h[t] <= 0 { 0 } else { water[t].max(flow) };
             c = t;
@@ -3135,6 +3149,36 @@ mod tests {
     fn bathymetry_does_not_obstruct_wind() {
         assert_eq!(wind_height(-2000 * HU as i32), wind_height(0));
         assert_eq!(wind_height(500 * HU as i32), 500);
+    }
+
+    #[test]
+    fn a_dry_pair_without_a_lower_exit_keeps_its_final_bank_and_flow() {
+        let mut grid = Grid::new(TEXELS, 10_000);
+        let [a, b] = [8, 9].map(|i| grid.id(0, i, 8) as usize);
+        let len = grid.kind.len();
+        grid.kind.fill(0);
+        grid.kind[a] = 1;
+        grid.kind[b] = 1;
+        let mut routes = vec![0; len];
+        routes[b] = 4 << RECEIVER_SHIFT;
+        for (start, sea, bank) in [(6, a, b), (7, b, a)] {
+            let (mut h, mut water) = (vec![0; len], vec![0; len]);
+            h[a] = start;
+            h[b] = start;
+            water[a] = 12;
+            water[b] = 9;
+            restore_outfalls(
+                &grid,
+                &mut h,
+                &mut water,
+                &routes,
+                &[],
+                &crate::progress::NoProgress,
+            )
+            .unwrap();
+            assert_eq!((h[sea], water[sea]), (0, 0));
+            assert_eq!((h[bank], water[bank]), (1, 12));
+        }
     }
 
     #[test]
