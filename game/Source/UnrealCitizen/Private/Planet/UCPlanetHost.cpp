@@ -499,7 +499,7 @@ void AUCPlanetHost::RefreshAir()
             FloorM = LowestM;
         }
     }
-    SkyBody.BottomRadiusKm = float(FMath::Max(0.1, (SelectionBody.RadiusM + FloorM - 200.0) * 0.001));
+    SkyBody.BottomRadiusKm = float(FMath::Max(0.1, (SelectionBody.RadiusM + FloorM - UCSky::AirBelowGroundM) * 0.001));
     SkyBody.bAirless = LoadParams.bAirless;
     Sky.SetBody(SkyBody);
 }

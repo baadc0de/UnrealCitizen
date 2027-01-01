@@ -23,6 +23,8 @@ namespace UCSky
  *  origin at 35 degrees north, where tick 0 is noon. Its heading is the one that puts the fixed sun of the prepared level
  *  (150 degrees from +X, 45 degrees high) where this one stands at 09:59. */
 UNREALCITIZEN_API const FUCSkyPlace& ValleyStandIn();
+/** The air's bottom sphere lies this far under the sea, or under the lowest ground of a dry body. */
+constexpr double AirBelowGroundM = 200;
 /** Air and spin of the generated body used by the planet host. */
 FSCSkyBody GeneratedAir(double RadiusM, int32 SeaMm, bool bAirless);
 UcSkyBody GeneratedSpin(double SunLatitudeRad);

@@ -549,8 +549,10 @@ starts with the machine to itself (RTX 4090, 1080p, a Gladius outdoors):
 So the address stands in a hit record that no visible mesh owns. Both projects set `r.RayTracing.PersistentSBT=0`: the table is made new in each
 frame. It costs 1.3 ms per frame (8.6 to 9.9 ms) with a C2 in the large hangar and nothing outdoors with one small ship (three profiles each,
 RTX 4090, 1080p). The engine's likely fault: it lets go of what a cleared record points to without emptying the record
-(`ClearHitRecordData` in `D3D12RayTracing.cpp`), and never clears the records of the last frame's dynamic meshes. The setting goes when a
-repair of that has passed the same count.
+(`ClearHitRecordData` in `D3D12RayTracing.cpp`), and never clears the records of the last frame's dynamic meshes. The fork repairs both, and the
+copy of a record that inline ray tracing reads (WP-E1 rows E1-14 and E1-15). Counted in turn in one build (`35afe4b7`) with the persistent table
+on: 2 lost of 80 with the old behaviour (`r.D3D12.RayTracing.NullClearedRecords=0`), 0 of 80 with the repair. At that rate 80 clean starts
+happen by chance once in 8 times, so the setting stays until the repaired engine has passed a longer count.
 
 ### 7.4 Machine notes
 
