@@ -350,10 +350,8 @@ class Graph:
             self.out(e, "", MP.MP_FRONT_MATERIAL)
         return e
 
-    def weather(self, albedo, roughness, normal, exterior_gated=True):
-        """Shared MF_SC_WeatherSurface splice (WP-Y6 PR 2): wets exterior open-to-sky surfaces with soft irregular
-        shelter borders, level-face puddles + ripples and steep-side runoff; [branch] early-out costs 0.00 ms when dry.
-        Ship parts carry WeatherShip (CPD 6) beside DirtExterior (CPD 0): both must allow it, and ships stay dry without a shelter map."""
+    def weather(self, albedo, roughness, normal, exterior_gated=True, snow_mask=False):
+        """Shared wetness and snow on surfaces exposed to the sky."""
         call = self.node(unreal.MaterialExpressionMaterialFunctionCall)
         call.set_material_function(Graph.weather_function)
         self.link(*albedo, call, "Albedo")
@@ -363,7 +361,8 @@ class Graph:
         ship = self.primitive_scalar("WeatherShip", WEATHER_SHIP_INDEX, 0.0, "Weather") if exterior_gated else self.const(0.0)
         self.link(*ext, call, "Exterior")
         self.link(*ship, call, "Ship")
-        return (call, "Albedo"), (call, "Roughness"), (call, "Normal")
+        result = ((call, "Albedo"), (call, "Roughness"), (call, "Normal"))
+        return (*result, (call, "Snow")) if snow_mask else result
 
     def weight(self, slab, coverage):
         """Substrate coverage (MP_Opacity is only live for AlphaComposite under Substrate)."""
@@ -1154,14 +1153,14 @@ def decal_master(name, colour):
         base = g.mul(base, vertex_albedo)
         coverage = g.mul(coverage, vertex_alpha)
         base, f0, smooth, dirt = g.dirt(base, f0, smooth, blend, vertex_wear, g.const(1.0), object_space=False)
-        albedo, rough, normal = g.weather(g.conserve(base, f0), g.gloss_to_roughness(smooth), normal, exterior_gated=True)
+        albedo, rough, normal, snow = g.weather(g.conserve(base, f0), g.gloss_to_roughness(smooth), normal, snow_mask=True)
         slab = g.slab(albedo, f0, None, rough, normal, g.mul(glow, g.one_minus(dirt)), front=False)
     else:
-        _, rough, normal = g.weather(g.const3((0.5, 0.5, 0.5)), g.roughness("", uv), normal, exterior_gated=True)
+        _, rough, normal, snow = g.weather(g.const3((0.5, 0.5, 0.5)), g.roughness("", uv), normal, snow_mask=True)
         slab = g.slab(None, None, None, rough, normal, front=False)
     decal = g.node(unreal.MaterialExpressionSubstrateConvertToDecal)
     g.link_any(slab, "", decal, ("DecalMaterial", "Decal Material"))
-    g.link_any(*coverage, decal, ("Coverage",))
+    g.link_any(*g.mul(coverage, g.one_minus(snow)), decal, ("Coverage",))
     g.out(decal, "", MP.MP_FRONT_MATERIAL)
     return g.save()
 
@@ -2298,14 +2297,8 @@ WEATHER_SCALARS = (
     "Wetness", "Drying", "RainIntensity", "SnowAmount", "SnowIntensity", "WeatherTime", "PuddleRoughnessFloor",
 )
 WEATHER_VECTORS = ("ShelterOriginHi", "ShelterOriginLo", "ShelterRight", "ShelterForward", "ShelterUp", "WeatherWind", "WeatherCamVel", "WeatherSkyAmbient")
-WEATHER_SURFACE_HLSL = """[branch] if ((Wetness <= 0.001 && SnowAmount <= 0.001) || (Exterior <= 0.001 && Ship <= 0.001) || (Ship > 0.5 && ShelterActive <= 0.5))
-{
-    OutRoughness = Roughness;
-    OutWorldNormal = WorldNormal;
-    OutWetBlend = 0.0;
-    return Albedo;
-}
-if (Wetness <= 0.001)
+WEATHER_SURFACE_HLSL = """OutSnowBlend = 0.0;
+[branch] if ((Wetness <= 0.001 && SnowAmount <= 0.001) || (Exterior <= 0.001 && Ship <= 0.001) || (Ship > 0.5 && ShelterActive <= 0.5))
 {
     OutRoughness = Roughness;
     OutWorldNormal = WorldNormal;
@@ -2415,7 +2408,7 @@ float edgeRunoff = 0.0;
 // Precompute macro/medium/small basin octaves once when level (reused for both shelter creep breakup and puddles).
 float b0 = 0.5, b1 = 0.5, b2 = 0.5, b3 = 0.5;
 float s3 = 0.0;
-if (levelMask > 0.001)
+if (Wetness > 0.001 && levelMask > 0.001)
 {
     b0 = U.rotNoise(uTile, 1, 0, 32, float2(1.7, 9.3));
     float wY = U.rotNoise(uTile, 0, 1, 48, float2(13.4, 5.1));
@@ -2428,11 +2421,10 @@ if (levelMask > 0.001)
     b3 = s3 > 0.01 ? lerp(0.5, U.rotNoise(uW, 3, 2, 288, float2(7.9, 31.4)), s3) : 0.5;
 }
 
-bool bInShelterMap = false;
-if (ShelterActive > 0.5)
+float2 uv = float2(dot(RelPos, ShelterRight.xyz), dot(RelPos, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
+bool bInShelterMap = ShelterActive > 0.5 && all(uv >= 0.0) && all(uv <= 1.0);
+if (Wetness > 0.001 && ShelterActive > 0.5)
 {
-    float2 uv = float2(dot(RelPos, ShelterRight.xyz), dot(RelPos, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
-    bInShelterMap = (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0);
     if (uv.x >= -0.02 && uv.x <= 1.02 && uv.y >= -0.02 && uv.y <= 1.02)
     {
         float h = dot(RelPos, ShelterUp.xyz);
@@ -2516,6 +2508,59 @@ if (surfaceGate <= 0.001)
     return Albedo;
 }
 
+float3 snowCol = Albedo;
+float3 snowN = nW;
+float snowR = Roughness;
+[branch] if (SnowAmount > 0.001 && ShelterActive > 0.5)
+{
+    float3 faceN = normalize(Parameters.TangentToWorld[2]);
+    float slope = dot(faceN, ShelterUp.xyz);
+    float slopeCover = smoothstep(0.08, 0.92, slope);
+    if (slopeCover > 0.001)
+    {
+        float2 uv = float2(dot(RelPos, ShelterRight.xyz), dot(RelPos, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
+        float2 texel = uv * 512.0 - 0.5;
+        float2 f = frac(texel);
+        float2 o = (floor(texel) + 0.5) / 512.0;
+        float h = dot(RelPos, ShelterUp.xyz);
+        float bias = ShelterBias + (1.0 - slope) * 10.0;
+        float o00 = U.sampleOpen(ShelterTex, ShelterTexSampler, o, h, ShelterTopOffset, bias);
+        float o10 = U.sampleOpen(ShelterTex, ShelterTexSampler, o + float2(1, 0) / 512.0, h, ShelterTopOffset, bias);
+        float o01 = U.sampleOpen(ShelterTex, ShelterTexSampler, o + float2(0, 1) / 512.0, h, ShelterTopOffset, bias);
+        float o11 = U.sampleOpen(ShelterTex, ShelterTexSampler, o + float2(1, 1) / 512.0, h, ShelterTopOffset, bias);
+        float open = smoothstep(0.10, 0.94, lerp(lerp(o00, o10, f.x), lerp(o01, o11, f.x), f.y));
+        // Avoid interpolating across the roof onto interior ship surfaces.
+        if (Ship > 0.5) open *= U.sampleOpen(ShelterTex, ShelterTexSampler, uv, h, ShelterTopOffset, bias);
+        if (open > 0.001)
+        {
+            float basin = lerp(0.5, U.noise2(pXY / 256.0, 256), 1.0 - smoothstep(110.0, 280.0, footMax));
+            float edge = lerp(0.5, U.noise2(pXY / 64.0, 1024), 1.0 - smoothstep(25.0, 70.0, footMax));
+            float threshold = lerp(1.02, 0.10, smoothstep(0.0, 0.85, SnowAmount));
+            float fill = smoothstep(threshold - 0.16, threshold + 0.09, lerp(basin, edge, 0.28));
+            OutSnowBlend = fill * open * slopeCover * smoothstep(0.0, 0.54, SnowAmount);
+            if (OutSnowBlend > 0.001)
+            {
+                float grain = 0.5;
+                float glint = 0.0;
+                float grainFade = 1.0 - smoothstep(0.55, 2.5, footMax);
+                if (grainFade > 0.001)
+                {
+                    float2 g = pXY / 4.0;
+                    float a = U.noise2(g, 16384) - 0.5;
+                    float b = U.noise2(g + 11.7, 16384) - 0.5;
+                    grain += a * grainFade;
+                    snowN = normalize(faceN + 0.17 * grainFade * (a * ShelterRight.xyz + b * ShelterForward.xyz));
+                    float facing = dot(snowN, Parameters.CameraVector);
+                    glint = smoothstep(0.23, 0.43, b) * smoothstep(0.36, 0.82, facing) * grainFade;
+                }
+                else snowN = faceN;
+                snowCol = float3(0.76, 0.79, 0.82) * (0.95 + 0.065 * grain + 0.045 * basin + 0.045 * glint);
+                snowR = 0.60 + 0.08 * (grain - 0.5) - 0.05 * glint;
+            }
+        }
+    }
+}
+
 float dryR = saturate(Roughness);
 float porous = smoothstep(0.66, 0.86, dryR);
 float hullOpen = saturate(max(fineOpen, edgeRunoff * 0.88));
@@ -2523,10 +2568,10 @@ float surfOpen = lerp(hullOpen, dampOpen, porous * levelMask);
 float maxW = saturate(Wetness * max(surfOpen, hullOpen));
 if (maxW <= 0.001)
 {
-    OutRoughness = Roughness;
-    OutWorldNormal = WorldNormal;
-    OutWetBlend = 0.0;
-    return Albedo;
+    OutRoughness = lerp(Roughness, snowR, OutSnowBlend);
+    OutWorldNormal = normalize(lerp(nW, snowN, OutSnowBlend));
+    OutWetBlend = OutSnowBlend > 0.001 ? 1.0 : 0.0;
+    return lerp(Albedo, snowCol, OutSnowBlend);
 }
 
 // Drying order on porous ground: continuous Drying state (0 = wetting, 1 = drying) avoids curve pops on weather change.
@@ -2603,10 +2648,10 @@ if (steepMask > 0.01)
     wetN = normalize(wetN + ShelterUp.xyz * ((s1 - 0.5) * 0.14 * streak));
 }
 
-OutRoughness = wetR;
-OutWorldNormal = wetN;
+OutRoughness = lerp(wetR, snowR, OutSnowBlend);
+OutWorldNormal = normalize(lerp(wetN, snowN, OutSnowBlend));
 OutWetBlend = 1.0;
-return wetCol;"""
+return lerp(wetCol, snowCol, OutSnowBlend);"""
 SHELTER_DEBUG_HLSL = """float3 col = SceneColor.rgb;
 if (ShelterActive < 0.5 || SceneDepth.r > 200000.0) return col;
 float2 uv = float2(dot(RelPos, ShelterRight.xyz), dot(RelPos, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
@@ -2749,8 +2794,9 @@ float3 velB = windB + float3(0.0, 0.0, -dropFall);
 // World-space wrapping around the camera (walking or turning the head never drags a drop).
 float3 camTile = CamRelPos + ShelterOriginLo.xyz;
 float3 camB = float3(dot(camTile, ShelterRight.xyz), dot(camTile, ShelterForward.xyz), dot(camTile, ShelterUp.xyz));
+float flutterTime = WeatherTime * FlutterFreq * lerp(0.65, 1.4, alphaSeed);
 float3 flutter = FlutterAmp > 0.01
-    ? float3(sin(WeatherTime * FlutterFreq + layer * 62.8318), cos(WeatherTime * FlutterFreq * 0.83 + sx * 62.8318), 0.0) * FlutterAmp
+    ? float3(sin(flutterTime + layer * 62.8318), cos(flutterTime * 0.83 + sx * 62.8318), 0.0) * FlutterAmp
     : float3(0.0, 0.0, 0.0);
 float3 baseB = float3(sx, sy, sz) * B + velB * WeatherTime + flutter;
 float3 localB = frac((baseB - camB) / B + 0.5) * B - 0.5 * B;
@@ -2830,7 +2876,7 @@ float3 upFallback = normalize(cross(viewDir, side));
 
 // Fine ~1 px screen floor avoids TSR aliasing while keeping streaks thin; varied opacity across drops.
 float nearThin = lerp(0.55, 1.0, smoothstep(85.0, 380.0, dist));
-float baseHalfW = 0.5 * SpriteWidth * nearThin * lerp(0.60, 1.40, sizeSeed) * lerp(1.0, 1.35, flightBlend);
+float baseHalfW = 0.5 * lerp(SpriteWidth, 0.65, flightBlend) * nearThin * lerp(0.60, 1.40, sizeSeed) * lerp(1.0, 1.35, flightBlend);
 float minHalfW = dist * 0.00055;
 float halfW = max(baseHalfW, minHalfW);
 float thinAtten = saturate(baseHalfW / max(halfW, 1e-4));
@@ -2840,7 +2886,7 @@ float uSide = UV0.x * 2.0 - 1.0;
 float headOnPad = (1.0 - smoothstep(0.05, 0.35, sideLen)) * halfW * 3.0;
 float3 quadPos = lerp(pA, pB, vAlong) + side * (uSide * halfW) + upFallback * ((vAlong * 2.0 - 1.0) * headOnPad);
 
-float opacityVar = lerp(0.28, 1.15, alphaSeed * alphaSeed);
+float opacityVar = lerp(lerp(0.28, 1.15, alphaSeed * alphaSeed), lerp(0.53, 1.15, alphaSeed), saturate(FlutterAmp));
 OutAlpha = SpriteOpacity * dropActive * nearFade * edgeFade * opacityVar
          * pow(thinAtten, 0.45) * lerp(1.0, 1.35, flightBlend);
 return quadPos;"""
@@ -2856,9 +2902,20 @@ float pixOpen = smoothstep(-2.0, 6.0, hP - (ShelterTopOffset - dP));
 float u = abs(UV0.x * 2.0 - 1.0);
 float v = UV0.y;
 float rainShape = exp(-u * u * 3.0) * (1.0 - u * u) * smoothstep(0.0, 0.28, v) * smoothstep(1.0, 0.82, v) * lerp(0.50, 1.0, v);
-float2 c = UV0 * 2.0 - 1.0;
-float snowShape = smoothstep(1.0, 0.15, dot(c, c));
-float shape = lerp(rainShape, snowShape, saturate(SpriteShape));
+float shape = rainShape;
+[branch] if (SpriteShape > 0.5)
+{
+    float flakeBlend = 1.0 - smoothstep(40.0, 80.0, length(WeatherCamVel.xyz) * 0.01);
+    float2 c = UV0 * 2.0 - 1.0;
+    c.x += c.y * lerp(-0.4, 0.4, UV1.x);
+    c.y *= lerp(1.1, 1.6, UV1.y);
+    float2 lobe = float2(lerp(-0.33, 0.33, UV1.x), lerp(-0.35, 0.35, UV1.y));
+    float core = length(c);
+    float edge = min(core, length(c - lobe) * 1.35);
+    float snowShape = (1.0 - smoothstep(0.08, 0.79, edge));
+    snowShape *= 1.0 - smoothstep(0.76, 1.0, max(u, abs(2.0 * v - 1.0)));
+    shape = lerp(rainShape, snowShape, flakeBlend);
+}
 return saturate(VertexAlpha * pixOpen * shape);"""
 
 SPLASH_VS_HLSL = """if (PrecipAmount <= 0.001 || ShelterActive < 0.5)
@@ -3029,11 +3086,12 @@ def weather_precip_master():
     g.link(vs[0], "OutAlpha", vi, "Input")
     ps_alpha = g.custom(
         PRECIP_PS_HLSL, f1,
-        UV0=uv0, VertexAlpha=(vi, ""), PixRelPos=pix_rel, ShelterTex=tex,
+        UV0=uv0, UV1=uv1, VertexAlpha=(vi, ""), PixRelPos=pix_rel, ShelterTex=tex,
         SpriteShape=g.scalar("SpriteShape", 0.0, "Weather"),
         ShelterActive=mpc_s["ShelterActive"], ShelterInvWidth=mpc_s["ShelterInvWidth"],
         ShelterTopOffset=mpc_s["ShelterTopOffset"],
         ShelterRight=mpc_v["ShelterRight"], ShelterForward=mpc_v["ShelterForward"], ShelterUp=mpc_v["ShelterUp"],
+        WeatherCamVel=mpc_v["WeatherCamVel"],
     )
     # Full volumetric lighting (including local night lamps) + physical sky ambient bounce (0 at night) so drops never darken bright sky.
     sky_amb = g.op(unreal.MaterialExpressionComponentMask,
@@ -3188,7 +3246,8 @@ def weather_surface_function():
     extra_outputs = []
     for out_name, out_type in (("OutRoughness", unreal.CustomMaterialOutputType.CMOT_FLOAT1),
                                ("OutWorldNormal", unreal.CustomMaterialOutputType.CMOT_FLOAT3),
-                               ("OutWetBlend", unreal.CustomMaterialOutputType.CMOT_FLOAT1)):
+                               ("OutWetBlend", unreal.CustomMaterialOutputType.CMOT_FLOAT1),
+                               ("OutSnowBlend", unreal.CustomMaterialOutputType.CMOT_FLOAT1)):
         o = unreal.CustomOutput()
         o.set_editor_property("output_name", out_name)
         o.set_editor_property("output_type", out_type)
@@ -3222,6 +3281,8 @@ def weather_surface_function():
     link(custom, "OutRoughness", out_rough, "")
     out_normal = get_out("Normal", 900, 140, 2)
     link(blend_n, "", out_normal, "")
+    out_snow = get_out("Snow", 900, 300, 3)
+    link(custom, "OutSnowBlend", out_snow, "")
 
     mel.update_material_function(fn)
     eal.save_loaded_asset(fn)
