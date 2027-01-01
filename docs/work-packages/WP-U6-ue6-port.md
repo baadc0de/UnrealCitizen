@@ -546,13 +546,16 @@ starts with the machine to itself (RTX 4090, 1080p, a Gladius outdoors):
 | `35afe4b7` | 9 lost of 187 | 4 of 80 | **0 of 80** |
 | newer (`1b716c57`, `997f2fe9`) | 1 of 155 | - | 0 of 65 |
 
-So the address stands in a hit record that no visible mesh owns. Both projects set `r.RayTracing.PersistentSBT=0`: the table is made new in each
-frame. It costs 1.3 ms per frame (8.6 to 9.9 ms) with a C2 in the large hangar and nothing outdoors with one small ship (three profiles each,
-RTX 4090, 1080p). The engine's likely fault: it lets go of what a cleared record points to without emptying the record
+So the address stands in a hit record that no visible mesh owns. For a day both projects set `r.RayTracing.PersistentSBT=0`: the table is made
+new in each frame. It costs 1.3 ms per frame (8.6 to 9.9 ms) with a C2 in the large hangar and nothing outdoors with one small ship (three
+profiles each, RTX 4090, 1080p). The engine's likely fault: it lets go of what a cleared record points to without emptying the record
 (`ClearHitRecordData` in `D3D12RayTracing.cpp`), and never clears the records of the last frame's dynamic meshes. The fork repairs both, and the
 copy of a record that inline ray tracing reads (WP-E1 rows E1-14 and E1-15). Counted in turn in one build (`35afe4b7`) with the persistent table
-on: 2 lost of 80 with the old behaviour (`r.D3D12.RayTracing.NullClearedRecords=0`), 0 of 80 with the repair. At that rate 80 clean starts
-happen by chance once in 8 times, so the setting stays until the repaired engine has passed a longer count.
+on: 2 lost of 80 with the old behaviour (`r.D3D12.RayTracing.NullClearedRecords=0`), 0 of 80 with the first repair, then 0 of 75 with both. 160
+starts were planned for the last count; the owner ended it at 75 and took it as passed. All 155 clean would happen by chance about once in 50 times
+at the old behaviour's 2 in 80. So the setting is gone since 2027-01-01 and the 1.3 ms are back. **When a start loses the device again**, the
+setting is the way out: `-dpcvars=r.RayTracing.PersistentSBT=0` for one session, the line in both `DefaultEngine.ini` for everybody. The starts of a
+packaged viewer are not counted yet.
 
 ### 7.4 Machine notes
 
