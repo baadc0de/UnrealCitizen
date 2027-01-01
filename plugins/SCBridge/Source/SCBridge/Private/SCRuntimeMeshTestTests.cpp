@@ -3,6 +3,7 @@
 // of module SCMeshBuilder, which only a game loads; the nightly gate `runtime-mesh` runs the two files' tests together.
 #include "CoreMinimal.h"
 #include "Algo/Count.h"
+#include "Components/DirectionalLightComponent.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/AutomationTest.h"
 #include "SCRuntimeMeshTest.h"
@@ -13,6 +14,20 @@ namespace
 {
 // No renderer's, and no game's either: the same test runs in the editor (-nullrhi) and in the game (the gate).
 const EAutomationTestFlags TestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRuntimeMeshSunTest, "SCBridge.RuntimeMesh.Sun", TestFlags)
+bool FSCRuntimeMeshSunTest::RunTest(const FString&)
+{
+    auto* Light = NewObject<UDirectionalLightComponent>();
+    const FRotator Original(-32.0, 20.0, 0.0);
+    Light->SetWorldRotation(Original);
+    SCRuntimeMeshTest::FSunTurn Sun;
+    Sun.Take(*Light);
+    Light->SetWorldRotation(FRotator(-45.0, 70.0, 0.0));
+    Sun.Restore();
+    TestTrue(TEXT("ending the rings returns the level sun to its original rotation"), Light->GetComponentRotation().Equals(Original));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRuntimeMeshOptionsTest, "SCBridge.RuntimeMesh.Options", TestFlags)
@@ -30,6 +45,8 @@ bool FSCRuntimeMeshOptionsTest::RunTest(const FString&)
     TestTrue(TEXT("a planet tile"), Options.bPlanet);
     TestEqual(TEXT("the sea section"), Options.Sections, 2);
     TestFalse(TEXT("no collision"), Options.bCollision);
+    TestEqual(TEXT("planet log names the unused mesh options"), FString(Options.IgnoredMeshOptions()),
+        FString(TEXT("collision,cards,fallback,field")));
     TestTrue(TEXT("the camera's speed"), FMath::IsNearlyEqual(Options.CameraMps, 300.0));
 
     // Without the new options the command does what it did before (WP-U7).
@@ -37,6 +54,7 @@ bool FSCRuntimeMeshOptionsTest::RunTest(const FString&)
     TestTrue(TEXT("a bare tiles run parses"), Parse({TEXT("tiles")}, Bare, Refusal));
     TestEqual(TEXT("500 tiles by default"), Bare.Count, 500);
     TestFalse(TEXT("no planet tile"), Bare.bPlanet);
+    TestEqual(TEXT("bare mesh log lists no ignored options"), FString(Bare.IgnoredMeshOptions()), FString());
     TestTrue(TEXT("collision on by default"), Bare.bCollision);
     TestTrue(TEXT("no camera"), Bare.CameraMps == 0.0);
     TestTrue(TEXT("a bare tile parses"), Parse({TEXT("tile")}, Bare, Refusal));
