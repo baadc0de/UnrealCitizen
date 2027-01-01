@@ -35,6 +35,7 @@
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionOneMinus.h"
+#include "Materials/MaterialExpressionStaticSwitchParameter.h"
 #include "Materials/MaterialExpressionSubstrate.h"
 #include "Materials/MaterialExpressionSubstrateEngineTypes.h"
 #include "Materials/MaterialFunction.h"
@@ -659,10 +660,31 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
             }
             if (TestNotNull(FString::Printf(TEXT("%ls has Substrate slab"), M.Name), Slab))
             {
-                TestTrue(FString::Printf(TEXT("%ls slab Roughness reads weather call"), M.Name), Slab->Roughness.Expression == Call);
-                TestTrue(FString::Printf(TEXT("%ls slab Normal reads weather call"), M.Name), Slab->Normal.Expression == Call);
+                // The ground alone has the planet's shore between the weather and the slab, behind a static switch: off,
+                // the weather passes through; on, the shore takes the same weather output and wets it further.
+                const bool bGround = FStringView(M.Name) == TEXT("M_SC_Ground");
+                const auto ReadsWeather = [&](const FExpressionInput& Input, const TCHAR* Output, const TCHAR* ShoreInput) {
+                    const int32 Index = Call->FunctionOutputs.IndexOfByPredicate([Output](const FFunctionExpressionOutput& Out) {
+                        return Out.ExpressionOutput && Out.ExpressionOutput->OutputName == Output;
+                    });
+                    const auto IsWeather = [&](const FExpressionInput& In) {
+                        return Index != INDEX_NONE && In.Expression == Call && In.OutputIndex == Index;
+                    };
+                    if (!bGround) return IsWeather(Input);
+                    const auto* Switch = Cast<UMaterialExpressionStaticSwitchParameter>(Input.Expression);
+                    const auto* Shore = Switch ? Cast<UMaterialExpressionCustom>(Switch->A.Expression) : nullptr;
+                    const FCustomInput* Wetted = Shore ? Shore->Inputs.FindByPredicate([ShoreInput](const FCustomInput& In) {
+                        return In.InputName == ShoreInput;
+                    }) : nullptr;
+                    return Switch && !Switch->DefaultValue && IsWeather(Switch->B) && Wetted && IsWeather(Wetted->Input);
+                };
+                TestTrue(FString::Printf(TEXT("%ls slab Roughness reads the weather"), M.Name),
+                    ReadsWeather(Slab->Roughness, TEXT("Roughness"), TEXT("Rough")));
+                TestTrue(FString::Printf(TEXT("%ls slab Normal reads the weather"), M.Name),
+                    ReadsWeather(Slab->Normal, TEXT("Normal"), TEXT("Normal")));
                 if (M.bHasAlbedo)
-                    TestTrue(FString::Printf(TEXT("%ls slab Albedo reads weather call"), M.Name), Slab->DiffuseAlbedo.Expression == Call);
+                    TestTrue(FString::Printf(TEXT("%ls slab Albedo reads the weather"), M.Name),
+                        ReadsWeather(Slab->DiffuseAlbedo, TEXT("Albedo"), TEXT("Dry")));
             }
         }
     }

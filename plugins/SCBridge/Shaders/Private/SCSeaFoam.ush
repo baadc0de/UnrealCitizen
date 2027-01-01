@@ -16,7 +16,7 @@ float SCSeaFoamInterior(float2 grid, float2 origin)
     return smoothstep(2.0, 2.0 + SCSeaFoamSide / 3.0, min(edge.x, edge.y));
 }
 
-float3 SCSeaFoamAmount(Texture2DArray map, SamplerState mapSampler, float2 driftingM,
+float4 SCSeaFoamAmount(Texture2DArray map, SamplerState mapSampler, float2 driftingM,
                       float4 origins, float swellCompression, float meanCover, float pixelM)
 {
     float2 fine = SCSeaFoamGrid(driftingM, 0);
@@ -28,18 +28,18 @@ float3 SCSeaFoamAmount(Texture2DArray map, SamplerState mapSampler, float2 drift
     float resolved = 1.0 - smoothstep(3.0, 16.0, pixelM);
     float crestGain = lerp(5.82, 4.68, smoothstep(0.025, 0.095, meanCover));
     float farCover = saturate(meanCover * lerp(1.0, 0.16 + crestGain * crest, resolved));
-    float2 amount = farCover * float2(0.75, 0.25);
+    float4 amount = float4(farCover * float2(0.75, 0.25), 0.0, 0.0);
     [branch] if (fineWeight < 1.0 && coarseWeight > 0.0)
     {
-        float2 foam = map.SampleLevel(mapSampler, float3(frac(coarse / SCSeaFoamSide), 1), 0).rg;
+        float4 foam = map.SampleLevel(mapSampler, float3(frac(coarse / SCSeaFoamSide), 1), 0);
         amount = lerp(amount, foam, coarseWeight);
     }
     [branch] if (fineWeight > 0.0)
     {
-        float2 foam = map.SampleLevel(mapSampler, float3(frac(fine / SCSeaFoamSide), 0), 0).rg;
+        float4 foam = map.SampleLevel(mapSampler, float3(frac(fine / SCSeaFoamSide), 0), 0);
         amount = lerp(amount, foam, fineWeight);
     }
-    return float3(saturate(amount.x + amount.y), 1.0 - fineWeight, amount.y);
+    return float4(saturate(amount.x + amount.y), 1.0 - fineWeight, amount.y, saturate(amount.z + amount.w));
 }
 
 float SCSeaFilmCover(float share, float rank, float resolved)

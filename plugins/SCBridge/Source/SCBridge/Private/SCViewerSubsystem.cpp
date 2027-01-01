@@ -180,6 +180,9 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     // Environment: -SCEnvironment wins; -SCDefaults (reproducible review routes) keeps the procedural hangar; else
     // the saved choice.
     FString EnvironmentArg;
+    FString WeatherArg;
+    if (FParse::Value(FCommandLine::Get(), TEXT("SCWeather="), WeatherArg))
+        SessionWeather = FSCOutdoors::ParseWeather(WeatherArg).Get(ESCSkyWeather::Clear);
     if (FParse::Value(FCommandLine::Get(), TEXT("SCEnvironment="), EnvironmentArg)) SetEnvironment(EnvironmentArg);
     else if (FParse::Value(FCommandLine::Get(), TEXT("SCOutdoors="), EnvironmentArg) && FSCOutdoors::ParseBiome(EnvironmentArg))
         SetOutdoorsBiome(EnvironmentArg);
@@ -886,24 +889,55 @@ void USCViewerSubsystem::SetSpace(bool bInSpace)
     UE_LOGF(LogSCViewer, Display, "VIEWER_SPACE on=%d gravity_z=%.1f sun=%d", bSpace, World->GetGravityZ(), SpaceSun.IsValid());
 }
 
-void USCViewerSubsystem::SetSun(float Height, float Heading, bool bSave)
+float USCViewerSubsystem::GetSunHeight() const
 {
-    USCViewerSettings* Settings = USCViewerSettings::Get();
-    Settings->SunHeight = FMath::Clamp(Height, FSCOutdoors::NightHeight, FSCOutdoors::NoonHeight);
-    Settings->SunHeading = FRotator::ClampAxis(Heading);
-    if (Outdoors) Outdoors->SetSun(Settings->SunHeight, Settings->SunHeading);
-    if (bSave) Settings->Save();
+    return SessionSunHeight.Get(USCViewerSettings::Get()->SunHeight);
 }
 
-void USCViewerSubsystem::SetWeather(ESCSkyWeather Weather, bool bLow, bool bSave, TOptional<double> CloudTime, bool bInstant)
+float USCViewerSubsystem::GetSunHeading() const
+{
+    return SessionSunHeading.Get(USCViewerSettings::Get()->SunHeading);
+}
+
+ESCSkyWeather USCViewerSubsystem::GetWeather() const
+{
+    return SessionWeather.Get(FSCOutdoors::ParseWeather(USCViewerSettings::Get()->OutdoorsWeather).Get(ESCSkyWeather::Clear));
+}
+
+bool USCViewerSubsystem::IsLowCloudQuality() const
+{
+    return SessionCloudQuality.Get(USCViewerSettings::Get()->bLowCloudQuality);
+}
+
+void USCViewerSubsystem::SetSun(TOptional<float> Height, TOptional<float> Heading, bool bSave)
 {
     USCViewerSettings* Settings = USCViewerSettings::Get();
-    Settings->OutdoorsWeather = FSCOutdoors::WeatherId(Weather);
-    Settings->bLowCloudQuality = bLow;
+    if (Height) SessionSunHeight = FMath::Clamp(*Height, FSCOutdoors::NightHeight, FSCOutdoors::NoonHeight);
+    if (Heading) SessionSunHeading = FRotator::ClampAxis(*Heading);
+    if (Outdoors) Outdoors->SetSun(GetSunHeight(), GetSunHeading());
+    if (bSave && (Height || Heading))
+    {
+        if (Height) Settings->SunHeight = *SessionSunHeight;
+        if (Heading) Settings->SunHeading = *SessionSunHeading;
+        Settings->Save();
+    }
+}
+
+void USCViewerSubsystem::SetWeather(TOptional<ESCSkyWeather> Weather, TOptional<bool> Low, bool bSave, TOptional<double> CloudTime, bool bInstant)
+{
+    USCViewerSettings* Settings = USCViewerSettings::Get();
+    if (Weather) SessionWeather = Weather;
+    if (Low) SessionCloudQuality = Low;
+    const bool bLow = IsLowCloudQuality();
     if (UWorld* World = GetWorld())
         if (USCVolumetricFog* Fog = World->GetSubsystem<USCVolumetricFog>()) Fog->SetLowQuality(bLow);
-    if (Outdoors) Outdoors->SetWeather(Weather, bLow, CloudTime, bInstant);
-    if (bSave) Settings->Save();
+    if (Outdoors) Outdoors->SetWeather(GetWeather(), bLow, CloudTime, bInstant);
+    if (bSave && (Weather || Low))
+    {
+        if (Weather) Settings->OutdoorsWeather = FSCOutdoors::WeatherId(*Weather);
+        if (Low) Settings->bLowCloudQuality = *Low;
+        Settings->Save();
+    }
 }
 
 static FAutoConsoleCommandWithWorldAndArgs GSCWeather(
@@ -912,7 +946,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSCWeather(
         if (!World || !World->GetGameInstance() || Args.IsEmpty()) return;
         const auto Weather = FSCOutdoors::ParseWeather(Args[0]);
         if (auto* Viewer = World->GetGameInstance()->GetSubsystem<USCViewerSubsystem>(); Viewer && Weather.IsSet())
-            Viewer->SetWeather(*Weather, USCViewerSettings::Get()->bLowCloudQuality, false, {},
+            Viewer->SetWeather(Weather, {}, false, {},
                                Args.IsValidIndex(1) && Args[1].Equals(TEXT("instant"), ESearchCase::IgnoreCase));
     }));
 
@@ -1003,11 +1037,8 @@ void USCViewerSubsystem::StepOutdoors()
     Outdoors = MakeShared<FSCOutdoors>();
     OutdoorsArchiveGeneration.Reset();
     Outdoors->Enter(*World, ViewerFloorZ);
-    const USCViewerSettings* Settings = USCViewerSettings::Get();
-    SetSun(Settings->SunHeight, Settings->SunHeading, false);
-    FString Weather = Settings->OutdoorsWeather;
-    FParse::Value(FCommandLine::Get(), TEXT("SCWeather="), Weather);
-    SetWeather(FSCOutdoors::ParseWeather(Weather).Get(ESCSkyWeather::Clear), Settings->bLowCloudQuality, false);
+    SetSun(GetSunHeight(), GetSunHeading(), false);
+    SetWeather({}, {}, false);
     SCLook::UpdateShortRangeAO(World);
     if (ASCViewerPawn* Pawn = GetViewerPawn()) Pawn->SetOrbitObstacle(OrbitObstacle());
 }
