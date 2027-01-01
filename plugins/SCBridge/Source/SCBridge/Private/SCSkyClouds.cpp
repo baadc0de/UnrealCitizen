@@ -2,6 +2,7 @@
 #include "SCCloudCoverageData.h"
 #include "Async/ParallelFor.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/PostProcessComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/VolumetricCloudComponent.h"
 #include "Engine/DirectionalLight.h"
@@ -26,6 +27,8 @@ namespace
 constexpr float LayerBaseKm = 1.5f;
 constexpr float LayerHeightKm = 5.f;
 constexpr float WeatherTileKm = 96.f;
+TAutoConsoleVariable<int32> CVarRainShafts(
+    TEXT("sc.Weather.RainShafts"), 1, TEXT("Draw distant rain under the storm clouds."), ECVF_Default);
 constexpr int32 WeatherSide = 256;
 constexpr int32 NoiseSide = 128;
 constexpr TCHAR NoiseAsset[] = TEXT("T_SC_CloudNoise");
@@ -485,6 +488,75 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
     ShownClouds = Next;
 }
 
+void FSCSky::ApplyRainShafts(const FSCSkyState& State)
+{
+    if (!Cloud.IsValid() || ShownClouds.Weather != ESCSkyWeather::Storm || ShownClouds.bLow)
+    {
+        if (UPostProcessComponent* ShaftComponent = RainShafts.Get()) ShaftComponent->DestroyComponent();
+        RainShafts.Reset();
+        RainShaftMaterial.Reset();
+        return;
+    }
+
+    if (!RainShafts.IsValid())
+    {
+        auto* Master = LoadCloudTexture<UMaterialInterface>(TEXT("M_SC_RainShafts"), LOAD_NoWarn | LOAD_Quiet);
+        auto* Map = LoadCloudTexture<UTexture2D>(CoverageAssets[uint8(ShownClouds.Weather)]);
+        auto* Noise = LoadCloudTexture<UVolumeTexture>(NoiseAsset);
+        if (!Master || !Map || !Noise) return;
+        auto* ShaftComponent = NewObject<UPostProcessComponent>(Cloud.Get(), NAME_None, RF_Transient);
+        auto* Material = UMaterialInstanceDynamic::Create(Master, ShaftComponent);
+        Material->SetTextureParameterValue(TEXT("Coverage"), Map);
+        Material->SetTextureParameterValue(TEXT("CloudNoise"), Noise);
+        ShaftComponent->bUnbound = true;
+        ShaftComponent->bEnabled = false;
+        ShaftComponent->AddOrUpdateBlendable(Material);
+        Cloud->AddInstanceComponent(ShaftComponent);
+        ShaftComponent->RegisterComponent();
+        RainShafts = ShaftComponent;
+        RainShaftMaterial = Material;
+    }
+    UMaterialInstanceDynamic* Material = RainShaftMaterial.Get();
+    if (!Material) return;
+
+    const FMatrix Basis = FRotationMatrix::MakeFromZ(CloudUp);
+    const auto SetDir = [Material](FName Name, const FVector& V) {
+        Material->SetVectorParameterValue(Name, FLinearColor(V.X, V.Y, V.Z, 0.f));
+    };
+    const FVector East = Basis.GetUnitAxis(EAxis::X), North = Basis.GetUnitAxis(EAxis::Y);
+    SetDir(TEXT("East"), East);
+    SetDir(TEXT("North"), North);
+    SetDir(TEXT("Up"), CloudUp);
+    const FVector2D Offset = CloudOffset(ShownClouds);
+    Material->SetVectorParameterValue(TEXT("WindKm"), FLinearColor(Offset.X, Offset.Y, ShownClouds.bDrift ? 1.f : 0.f, 0.f));
+    Material->SetScalarParameterValue(TEXT("TileKm"), WeatherTileKm);
+    Material->SetScalarParameterValue(TEXT("LayerBaseKm"), LayerBaseKm);
+    Material->SetScalarParameterValue(TEXT("LayerHeightKm"), LayerHeightKm);
+    const ASkyAtmosphere* Atmosphere = Air.Get();
+    const float RadiusKm = Atmosphere ? Atmosphere->GetComponent()->BottomRadius : GetCloud()->PlanetRadius;
+    Material->SetVectorParameterValue(TEXT("CloudAltitude"),
+        FLinearColor(State.AltitudeM * 0.001, State.GroundAboveBottomM * 0.001, 0.5f / RadiusKm, 0.f));
+    Material->SetVectorParameterValue(TEXT("ShaftLight"), CachedSkyAmbient);
+    const float SunElevation = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(State.ToSun | CloudUp, -1.0, 1.0)));
+    Material->SetScalarParameterValue(TEXT("RainDaylight"), FMath::SmoothStep(-4.f, 2.5f, SunElevation));
+    Material->SetScalarParameterValue(TEXT("RainNightExtinction"), 0.45f);
+    UpdateRainShafts(State.Weather);
+}
+
+void FSCSky::UpdateRainShafts(const FSCSkyWeatherState& Weather)
+{
+    auto* ShaftComponent = RainShafts.Get();
+    auto* Material = RainShaftMaterial.Get();
+    if (!ShaftComponent || !Material) return;
+    const float Rain = FSCSkyPrecip::GetRainOverride().Get(Weather.RainIntensity);
+    ShaftComponent->bEnabled = CVarRainShafts.GetValueOnGameThread() != 0 && !Weather.bLow && Rain > 0.001f;
+    if (!ShaftComponent->bEnabled) return;
+    Material->SetScalarParameterValue(TEXT("Rain"), Rain);
+    const FMatrix Basis = FRotationMatrix::MakeFromZ(CloudUp);
+    Material->SetVectorParameterValue(TEXT("RainWind"),
+        FLinearColor(Weather.WindCmS | Basis.GetUnitAxis(EAxis::X), Weather.WindCmS | Basis.GetUnitAxis(EAxis::Y), 0.f, 0.f));
+}
+
 float FSCSky::BelowClouds(const FVector& Position) const
 {
     return 1.0 - FMath::SmoothStep(double(LayerBaseKm), double(LayerBaseKm + LayerHeightKm), Position * 1e-5 | CloudUp);
@@ -528,6 +600,8 @@ void FSCSky::RemoveClouds()
     }
     RestoreCloudSun = nullptr;
     Cloud.Reset();
+    RainShafts.Reset();
+    RainShaftMaterial.Reset();
     WeatherCoverage.Reset();
     if (CloudSampling) CloudSampling->RemoveShadowDistance(this);
     CloudSampling.Reset();

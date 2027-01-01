@@ -541,6 +541,7 @@ private:
 
     TSharedPtr<ISCArchive, ESPMode::ThreadSafe> Client;
     FTSTicker::FDelegateHandle TickHandle;
+    FDelegateHandle OutdoorsViewHandle;
     FDelegateHandle WorldCleanupHandle;
     FDelegateHandle FrameCapHandle;
     TOptional<uint64> LoadingNotedFrame;

@@ -2,10 +2,13 @@
 #include "SCSkyPrecip.h"
 #include "Components.h"
 #include "SCSky.h"
+#include "SCVehicle.h"
 #include "SCViewerSettings.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
@@ -181,6 +184,96 @@ void ConfigurePrecipComponent(UStaticMeshComponent* Comp, UStaticMesh* Mesh, UMa
     Comp->bRenderInDepthPass = false;
     Comp->SetMobility(EComponentMobility::Movable);
 }
+
+// A doorway contributes only an interior connection. Exterior openings leave rain beyond the room to shelter.
+TSet<FString> OpenRooms(const ASCVehicle& Ship, const FString& Occupied)
+{
+    TArray<TPair<FString, FString>, TInlineAllocator<8>> Links;
+    for (int32 Index = 0; Index < Ship.ShipDoors.Num(); ++Index)
+    {
+        const FBox& Aperture = Ship.ShipDoors[Index].Aperture;
+        if (!Aperture.IsValid || !Ship.IsDoorOpen(Index)) continue;
+        const FVector Extent = Aperture.GetExtent();
+        int32 Axis = Extent.Y < Extent.X ? 1 : 0;
+        if (Extent.Z < Extent[Axis]) Axis = 2;
+        const FVector Centre = Aperture.GetCenter();
+        for (double Gap : {10.0, 25.0, 50.0})
+        {
+            FVector Offset = FVector::ZeroVector;
+            Offset[Axis] = Extent[Axis] + Gap;
+            FString A = Ship.LightRoomAt(Ship.GetActorTransform().TransformPosition(Centre + Offset));
+            FString B = Ship.LightRoomAt(Ship.GetActorTransform().TransformPosition(Centre - Offset));
+            if (A.IsEmpty() || B.IsEmpty() || A == B) continue;
+            Links.Emplace(MoveTemp(A), MoveTemp(B));
+            break;
+        }
+    }
+    TSet<FString> Rooms{Occupied};
+    int32 PreviousCount;
+    do
+    {
+        PreviousCount = Rooms.Num();
+        for (const auto& Link : Links)
+        {
+            if (Rooms.Contains(Link.Key)) Rooms.Add(Link.Value);
+            else if (Rooms.Contains(Link.Value)) Rooms.Add(Link.Key);
+        }
+    } while (Rooms.Num() != PreviousCount);
+    return Rooms;
+}
+
+FLinearColor AffineRow(const FMatrix& Transform, int32 Axis, const FVector& Origin)
+{
+    const FVector Normal = Transform.GetColumn(Axis);
+    return FLinearColor(Normal.X, Normal.Y, Normal.Z, Origin[Axis]);
+}
+
+// A segment has three affine rows, its bounds, then its native polygon or triangle vertices in metres.
+int32 RoomGeometry(const ASCVehicle& Ship, const TSet<FString>& Rooms, TArray<FLinearColor>& Geometry)
+{
+    int32 Segments = 0;
+    const FMatrix ShipMetresToWorld = FScaleMatrix(100.0) * Ship.GetActorTransform().ToMatrixWithScale();
+    for (const FSCLightArea& Area : Ship.LightAreas)
+    {
+        const USceneComponent* Anchor = Area.Anchor.Get();
+        if (!Anchor) continue;
+        const FMatrix ToContainer = ShipMetresToWorld * Anchor->GetComponentTransform().ToInverseMatrixWithScale() * Area.AnchorToContainer;
+        for (const FSCRoomVolume& Room : Area.Volumes)
+        {
+            if (!Rooms.Contains(Room.Room)) continue;
+            const FBox Bounds = Room.SegmentBounds();
+            if (!Bounds.IsValid) continue;
+            const FMatrix ToSegment = ToContainer * Room.FromContainer;
+            for (int32 Axis = 0; Axis < 3; ++Axis)
+            {
+                FLinearColor Row = AffineRow(ToSegment, Axis, ToSegment.GetOrigin());
+                // Remove numerical pose noise without moving a room edge by a visible distance.
+                for (int32 I = 0; I < 4; ++I) Row.Component(I) = FMath::RoundToFloat(Row.Component(I) * 100000.f) * 0.00001f;
+                Geometry.Add(Row);
+            }
+            Geometry.Emplace(Bounds.Min.X, Bounds.Min.Y, Bounds.Min.Z, int32(Room.Shape));
+            Geometry.Emplace(Bounds.Max.X, Bounds.Max.Y, Bounds.Max.Z, Room.Points.Num());
+            for (const FVector& Point : Room.Points) Geometry.Emplace(Point.X, Point.Y, Point.Z, 0.f);
+            ++Segments;
+        }
+    }
+    return Segments;
+}
+
+UTexture2D* UploadRoomGeometry(TArray<FLinearColor> Geometry)
+{
+    constexpr int32 Width = 256; // The material uses the same row stride.
+    const int32 Rows = FMath::DivideAndRoundUp(Geometry.Num(), Width);
+    Geometry.SetNumZeroed(Rows * Width);
+    UTexture2D* Texture = UTexture2D::CreateTransient(Width, Rows, PF_A32B32G32R32F);
+    if (!Texture) return nullptr;
+    auto& Bulk = Texture->GetPlatformData()->Mips[0].BulkData;
+    FMemory::Memcpy(Bulk.Lock(LOCK_READ_WRITE), Geometry.GetData(), Geometry.Num() * sizeof(FLinearColor));
+    Bulk.Unlock();
+    Texture->SRGB = false;
+    Texture->UpdateResource();
+    return Texture;
+}
 } // namespace
 
 void FSCSkyPrecip::SetRainOverride(TOptional<float> Value)
@@ -233,7 +326,7 @@ int32 FSCSkyPrecip::ResolveSplashCount(int32 DropCount)
 
 FVector FSCSkyPrecip::MaxFieldHalfExtentCm()
 {
-    // Outer shell half-extent (1638.4, 1638.4, 1024) + max flight streak half-length (190 cm) + margin -> (2200, 2200, 1500) cm.
+    // Outer shell half-extent (1638.4, 1638.4, 1024) plus flight streak and culling margin.
     return FVector(2200.0, 2200.0, 1500.0);
 }
 
@@ -258,14 +351,15 @@ void FSCSkyPrecip::ComputeFlightStreak(float SpeedMS, float BaseLengthCm, float&
     const float S = FMath::Max(0.f, SpeedMS);
     OutFlightBlend = FMath::SmoothStep(FlightFadeStartMS, FlightFadeEndMS, S);
     const float LenFlight = bSnow ? FMath::Clamp(S * 0.52f, BaseLengthCm, 115.f)
-                                  : FMath::Clamp(S * 2.2f, FMath::Max(BaseLengthCm, 55.f), MaxFlightStreakCm);
+                                  : FMath::Clamp(S * 1.05f, BaseLengthCm, FMath::Max(BaseLengthCm, MaxFlightStreakCm));
     OutStreakLengthCm = FMath::Lerp(BaseLengthCm, LenFlight, OutFlightBlend);
 }
 
-void FSCSkyPrecip::Apply(UWorld& World, const FSCSkyState& State)
+void FSCSkyPrecip::Apply(UWorld& World, const FSCSkyState& State, const FSCSkyShelter* InShelter)
 {
     if (Installed.Get() != &World) Remove();
     Installed = &World;
+    Shelter = InShelter;
     GActivePrecips.AddUnique(this);
     bSkyOn = State.bOn;
     SnowGroundZ = -100.0 * State.AltitudeM;
@@ -388,6 +482,77 @@ void FSCSkyPrecip::PlaceField(const FVector& Position)
     if (AActor* Actor = PrecipActor.Get()) Actor->SetActorLocation(Position);
     if (auto* Veil = SnowVeilComp.Get())
         Veil->SetRelativeLocation(FVector(0, 0, SnowGroundZ + 2800.0 - Position.Z));
+
+    UWorld* World = Installed.Get();
+    if (!World) return;
+    const ASCVehicle* Cabin = nullptr;
+    FString Occupied;
+    for (TActorIterator<ASCVehicle> It(World); It; ++It)
+    {
+        if (It->IsHidden()) continue;
+        Occupied = It->LightRoomAt(Position);
+        if (!Occupied.IsEmpty())
+        {
+            Cabin = *It;
+            break;
+        }
+    }
+
+    int32 Segments = 0;
+    FLinearColor Axes[3] = {};
+    if (Cabin)
+    {
+        TArray<FLinearColor> Geometry;
+        Segments = RoomGeometry(*Cabin, OpenRooms(*Cabin, Occupied), Geometry);
+        if (Segments && (!CabinTexture.IsValid() || Geometry != CachedRoomGeometry))
+        {
+            CabinTexture = UploadRoomGeometry(Geometry);
+            CachedRoomGeometry = MoveTemp(Geometry);
+        }
+        const FMatrix ToShip = Cabin->GetActorTransform().ToInverseMatrixWithScale() * FScaleMatrix(0.01);
+        const FVector Eye = ToShip.TransformPosition(Position);
+        for (int32 Axis = 0; Axis < 3; ++Axis) Axes[Axis] = AffineRow(ToShip, Axis, Eye);
+    }
+    FLinearColor ShelterAxes[3] = {};
+    FLinearColor CapturedUp(0, 0, 0, 0);
+    if (const FTransform* CapturedPose = Cabin && Shelter ? Shelter->GetCapturedShipPose(Cabin) : nullptr;
+        CapturedPose && !CapturedPose->Equals(Cabin->GetActorTransform(), 0.0001))
+    {
+        if (RoofShip != Cabin)
+        {
+            RoofShip = Cabin;
+            RoofBounds = Cabin->CalculateComponentsBoundingBoxInLocalSpace(true);
+        }
+        if (RoofBounds.IsValid)
+        {
+            const FMatrix ToCapture = FScaleMatrix(100.0) * CapturedPose->ToMatrixWithScale();
+            const auto& Basis = Shelter->GetBasis();
+            const FVector Offset = ToCapture.GetOrigin() - Basis.Origin;
+            const FVector Up = CapturedPose->InverseTransformVector(Basis.Up) * 0.01;
+            for (int32 Axis = 0; Axis < 3; ++Axis) ShelterAxes[Axis] = AffineRow(ToCapture, Axis, Offset);
+            CapturedUp = FLinearColor(Up.X, Up.Y, Up.Z, 1);
+        }
+    }
+
+    for (UMaterialInstanceDynamic* Mid : {RainMid.Get(), SplashMid.Get()})
+    {
+        if (!Mid) continue;
+        Mid->SetScalarParameterValue(TEXT("CabinSegments"), CabinTexture.IsValid() ? Segments : 0);
+        Mid->SetVectorParameterValue(TEXT("CabinShelterUp"), CapturedUp);
+        if (Segments && CabinTexture.IsValid()) Mid->SetTextureParameterValue(TEXT("CabinGeometry"), CabinTexture.Get());
+        if (!Cabin) continue;
+        Mid->SetVectorParameterValue(TEXT("CabinX"), Axes[0]);
+        Mid->SetVectorParameterValue(TEXT("CabinY"), Axes[1]);
+        Mid->SetVectorParameterValue(TEXT("CabinZ"), Axes[2]);
+        if (CapturedUp.A > 0)
+        {
+            Mid->SetVectorParameterValue(TEXT("CabinShelterX"), ShelterAxes[0]);
+            Mid->SetVectorParameterValue(TEXT("CabinShelterY"), ShelterAxes[1]);
+            Mid->SetVectorParameterValue(TEXT("CabinShelterZ"), ShelterAxes[2]);
+            Mid->SetVectorParameterValue(TEXT("CabinRoofMin"), FLinearColor(FVector3f(RoofBounds.Min * 0.01)));
+            Mid->SetVectorParameterValue(TEXT("CabinRoofMax"), FLinearColor(FVector3f(RoofBounds.Max * 0.01)));
+        }
+    }
 }
 
 void FSCSkyPrecip::DestroyActors()
@@ -409,6 +574,10 @@ void FSCSkyPrecip::DestroyActors()
     SplashMesh.Reset();
     RainMid.Reset();
     SplashMid.Reset();
+    CabinTexture.Reset();
+    CachedRoomGeometry.Reset();
+    RoofShip.Reset();
+    RoofBounds.Init();
     ActiveDropCount = 0;
     ActiveSplashCount = 0;
     SmoothedCamVelCmS = FVector::ZeroVector;
@@ -420,7 +589,6 @@ void FSCSkyPrecip::DestroyActors()
             if (auto* Inst = Mpc ? World->GetParameterCollectionInstance(Mpc) : nullptr)
             {
                 Inst->SetVectorParameterValue(TEXT("WeatherCamVel"), FLinearColor(0.f, 0.f, 0.f, 0.f));
-                Inst->SetVectorParameterValue(TEXT("WeatherSkyAmbient"), FLinearColor(0.f, 0.f, 0.f, 0.f));
             }
         }
         bParametersPushed = false;
@@ -455,7 +623,6 @@ void FSCSkyPrecip::PushCameraVelocity(UWorld& World)
     Inst->SetVectorParameterValue(TEXT("WeatherCamVel"),
                                   FLinearColor(float(SmoothedCamVelCmS.X), float(SmoothedCamVelCmS.Y),
                                                float(SmoothedCamVelCmS.Z), float(SmoothedCamVelCmS.Length())));
-    Inst->SetVectorParameterValue(TEXT("WeatherSkyAmbient"), WeatherState.SkyAmbient);
     bParametersPushed = true;
 }
 
@@ -504,6 +671,7 @@ void FSCSkyPrecip::UpdateView(const FVector& CameraPosition, double NowSec)
 void FSCSkyPrecip::Remove()
 {
     GActivePrecips.Remove(this);
+    Shelter = nullptr;
     DestroyActors();
     Installed.Reset();
     WeatherState = {};

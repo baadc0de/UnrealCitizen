@@ -62,12 +62,12 @@ public:
     /** Speed band (m/s) over which falling drops cross-fade into travel-aligned flight streaks. */
     static constexpr float FlightFadeStartMS = 40.f;
     static constexpr float FlightFadeEndMS = 80.f;
-    /** Clamped flight streak length (cm): exceeds 200 m/s @ 60 fps frame travel (333 cm) so drops never dot. */
-    static constexpr float MaxFlightStreakCm = 380.f;
+    /** Cap the airborne rain streak at roughly a 1/100 s exposure. */
+    static constexpr float MaxFlightStreakCm = 145.f;
 
     ~FSCSkyPrecip() { Remove(); }
 
-    void Apply(UWorld& World, const FSCSkyState& State);
+    void Apply(UWorld& World, const FSCSkyState& State, const FSCSkyShelter* InShelter = nullptr);
     void UpdateWeather(UWorld& World, const FSCSkyWeatherState& Weather);
     void UpdateView(const FVector& CameraPosition, double NowSec = -1.0);
     void Remove();
@@ -117,6 +117,11 @@ private:
     TWeakObjectPtr<UStaticMesh> SplashMesh;
     TWeakObjectPtr<UMaterialInstanceDynamic> RainMid;
     TWeakObjectPtr<UMaterialInstanceDynamic> SplashMid;
+    TWeakObjectPtr<class UTexture2D> CabinTexture;
+    TArray<FLinearColor> CachedRoomGeometry;
+    const FSCSkyShelter* Shelter = nullptr;
+    TWeakObjectPtr<const class ASCVehicle> RoofShip;
+    FBox RoofBounds{ForceInit};
 
     FSCSkyWeatherState WeatherState;
     FSCSkyPrecipStyle Style = FSCSkyPrecipStyle::Rain();
