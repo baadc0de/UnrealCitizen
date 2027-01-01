@@ -1,5 +1,6 @@
 //! Centred valley grids, joined heights and surface fields.
 
+use anyhow::Result;
 use serde::Serialize;
 use uc_pack::{Point, Triangle};
 
@@ -172,7 +173,12 @@ impl<'a> Terrain<'a> {
 
     pub fn valley_shelter(&self, [x, y]: [i32; 2], z: i32) -> i64 {
         let spread = 112_000;
-        let nearby = [[x - spread, y], [x + spread, y], [x, y - spread], [x, y + spread]];
+        let nearby = [
+            [x - spread, y],
+            [x + spread, y],
+            [x, y - spread],
+            [x, y + spread],
+        ];
         let mean = nearby.into_iter().map(|p| i64::from(self.relief(p))).sum::<i64>() / 4;
         ramp(27_000, -9_000, i64::from(z) - mean)
     }
@@ -201,16 +207,21 @@ impl<'a> Terrain<'a> {
         })
     }
 
-    pub fn cache_heights(&mut self) {
-        for grid in [Grid::Core, Grid::Ring, Grid::Far] {
-            let n = self.spec(grid).posts;
-            self.heights[grid.index()] = Some(
-                (0..n)
-                    .flat_map(|iy| (0..n).map(move |ix| (ix, iy)))
-                    .map(|(ix, iy)| self.uncached(grid, ix, iy))
-                    .collect(),
-            );
+    pub fn cache_heights(
+        &mut self,
+        grid: Grid,
+        mut check_row: impl FnMut(i32) -> Result<()>,
+    ) -> Result<()> {
+        let n = self.spec(grid).posts;
+        let mut heights = Vec::with_capacity((n * n) as usize);
+        for iy in 0..n {
+            if iy % 16 == 0 {
+                check_row(iy)?;
+            }
+            heights.extend((0..n).map(|ix| self.uncached(grid, ix, iy)));
         }
+        self.heights[grid.index()] = Some(heights);
+        Ok(())
     }
 
     pub fn height(&self, grid: Grid, ix: i32, iy: i32) -> i32 {
@@ -334,7 +345,11 @@ impl<'a> Terrain<'a> {
         let [x, y, z] = self.post(grid, ix, iy);
         let edge = x.abs().max(y.abs());
         if self.viewer_patch && grid != Grid::Far && edge == self.spec(grid).half() {
-            let next_grid = if grid == Grid::Core { Grid::Ring } else { Grid::Far };
+            let next_grid = if grid == Grid::Core {
+                Grid::Ring
+            } else {
+                Grid::Far
+            };
             let next = self.spec(next_grid);
             let [sx, sy] = [x, y].map(|p| (p + next.half()) / next.step_mm);
             let axis = usize::from(x.abs() == edge);
@@ -343,11 +358,13 @@ impl<'a> Terrain<'a> {
             if offset == 0 {
                 return a;
             }
-            let b = self.weights(next_grid, sx + i32::from(axis == 0), sy + i32::from(axis == 1));
+            let [dx, dy] = if axis == 0 { [1, 0] } else { [0, 1] };
+            let b = self.weights(next_grid, sx + dx, sy + dy);
             let mut sum = 0;
             let mut previous = 0;
             return std::array::from_fn(|i| {
-                sum += i64::from(a[i]) * i64::from(next.step_mm - offset) + i64::from(b[i]) * i64::from(offset);
+                sum += i64::from(a[i]) * i64::from(next.step_mm - offset)
+                    + i64::from(b[i]) * i64::from(offset);
                 let rounded = round(sum, i64::from(next.step_mm));
                 let weight = (rounded - previous) as u8;
                 previous = rounded;
@@ -355,7 +372,9 @@ impl<'a> Terrain<'a> {
             });
         }
         let (_, mut gradient) = self.sample(grid, [x, y]);
-        if self.viewer_patch && [Grid::Core, Grid::Ring].into_iter().any(|g| edge == self.spec(g).half()) {
+        if self.viewer_patch
+            && [Grid::Core, Grid::Ring].into_iter().any(|g| edge == self.spec(g).half())
+        {
             // Use one surface field for the paint on both sides of each join.
             let a = self.relief([x - 2_500, y]);
             let b = self.relief([x + 2_500, y]);

@@ -211,17 +211,28 @@ impl Valley {
         } else {
             Terrain::viewer_patch(&self.key, &self.kit)
         };
-        terrain.cache_heights();
+        let grids = [Grid::Core, Grid::Ring, Grid::Far];
+        for (index, grid) in grids.into_iter().enumerate() {
+            let posts = terrain.spec(grid).posts;
+            terrain.cache_heights(grid, |row| {
+                let phase = format!("Baking {} heights {}/{posts}", grid.name(), row + 1);
+                progress(0.1 * (index as f32 + row as f32 / posts as f32) / 3.0, &phase)
+            })?;
+        }
         let mut files = BTreeMap::new();
-        for (grid, height_name, ground_name) in [
+        for (index, (grid, height_name, ground_name)) in [
             (Grid::Core, "height_core.bin", "ground_core.bin"),
             (Grid::Ring, "height_ring.bin", "ground_ring.bin"),
             (Grid::Far, "height_far.bin", "ground_far.bin"),
-        ] {
+        ].into_iter().enumerate() {
             let posts = terrain.spec(grid).posts;
             let mut height = Vec::with_capacity((4 * posts * posts) as usize);
             let mut ground = Vec::with_capacity(height.capacity());
             for iy in 0..posts {
+                if iy % 16 == 0 {
+                    let phase = format!("Painting {} ground {}/{posts}", grid.name(), iy + 1);
+                    progress(0.1 + 0.1 * (index as f32 + iy as f32 / posts as f32) / 3.0, &phase)?;
+                }
                 for ix in 0..posts {
                     height.extend(terrain.height(grid, ix, iy).to_le_bytes());
                     ground.extend(terrain.weights(grid, ix, iy));

@@ -191,7 +191,11 @@ impl<'a> Placement<'a> {
         let spec = self.terrain.spec(grid);
         let [x, y] = [ix, iy].map(|n| spec.coord(n * spec.tile_quads));
         let mut instances = Vec::new();
-        let min_level = match grid { Grid::Core => 0, Grid::Ring => RING_LEVEL, Grid::Far => FAR_LEVEL };
+        let min_level = match grid {
+            Grid::Core => 0,
+            Grid::Ring => RING_LEVEL,
+            Grid::Far => FAR_LEVEL,
+        };
         for level in (min_level..EDGES.len() as u32).rev() {
             let edge = EDGES[level as usize];
             for iy in y / edge..(y + spec.tile_edge()) / edge {
@@ -246,13 +250,15 @@ impl<'a> Placement<'a> {
         let distance = i64::from(point[0].abs().max(point[1].abs()));
         if self.terrain.is_viewer_patch() {
             let join = i64::from(self.terrain.spec(Grid::Ring).half());
-            if grid == Grid::Far && (cell.level < FAR_LEVEL ||
-                draw(cell.bits(seed, 25), ONE) >= ramp(join + 1_024_000, join + 55_000, distance))
+            if grid == Grid::Far
+                && (cell.level < FAR_LEVEL
+                    || draw(cell.bits(seed, 25), ONE)
+                        >= ramp(join + 1_024_000, join + 55_000, distance))
             {
                 return None;
             }
-            if grid == Grid::Ring && cell.level < FAR_LEVEL &&
-                draw(cell.bits(seed, 25), ONE) >= ramp(join, join - 230_000, distance)
+            if grid == Grid::Ring && cell.level < FAR_LEVEL
+                && draw(cell.bits(seed, 25), ONE) >= ramp(join, join - 230_000, distance)
             {
                 return None;
             }
