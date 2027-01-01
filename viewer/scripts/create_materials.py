@@ -1039,13 +1039,10 @@ OutWater = 0;
 
 float2 uv = float2(dot(Rel, Right), dot(Rel, Forward)) * InvWidth + 0.5;
 [branch] if (any(uv <= 0) || any(uv >= 1)) return 0;
-float3 ng = normalize(Parameters.TangentToWorld[2]);
-float3 n = float3(dot(ng, Right), dot(ng, Forward), dot(ng, Up));
-float2 centre = (floor(uv * 512) + 0.5) / 512;
-// Move the pane depth to the depth map's texel centre before comparing it to its own proxy.
-float depth = Top - dot(Rel, Up);
-depth += clamp(dot(n.xy, centre - uv) / (InvWidth * max(abs(n.z), 0.38)) * (n.z < 0 ? -1 : 1), -22, 22);
-float roof = Shelter.SampleLevel(ShelterSampler, centre, 0).r;
+// Sloping glass can sit below its own proxy depth in an adjacent texel.
+// Check for a roof above the pane's upper bound at this XY.
+float depth = Top - dot(PaneCentre, Up) - dot(PaneExtent, abs(Up));
+float roof = Shelter.SampleLevel(ShelterSampler, uv, 0).r;
 [branch] if (depth - roof > Bias) return 0;
 
 // The projection axis is chosen once from the unrotated mesh bounds.
@@ -1055,9 +1052,9 @@ float2 run = Axis < 1.5 ? planar.yz : (Axis < 2.5 ? planar.zx : planar.xy);
 float speed = Run.w;
 float fast = smoothstep(55, 155, speed);
 float moving = smoothstep(18, 60, speed);
-float cell = 3.5;
+float cell = 5.5;
 float2 q = p / cell;
-q += 0.21 * sin(q.yx * float2(0.94, 1.43) + float2(2.2, 0.6));
+q += 0.26 * sin(q.yx * float2(0.94, 1.43) + float2(2.2, 0.6));
 int2 id = int2(floor(q));
 uint h = (uint(id.x) * 1597334677u) ^ (uint(id.y) * 3812015801u) ^ 0x9e3779b9u;
 h = (h ^ (h >> 16)) * 0x7feb352du;
@@ -1072,7 +1069,7 @@ float flow = smoothstep(0.02, 0.35, length(run));
 float2 cross = float2(-dir.y, dir.x);
 float2 d = frac(q) - lerp(0.29, 0.71, r.xy);
 d -= dir * (released * released) * (0.17 - 0.08 * fast) * flow;
-float radius = lerp(0.055, 0.143, r.w * r.w) * (0.66 + 0.34 * size);
+float radius = lerp(0.045, 0.174, r.w) * (0.67 + 0.33 * size);
 float2 dp = d + 0.17 * float2(d.y, -d.x) * (2 * r.z - 1);
 float bead = saturate(1 - dot(dp, dp) / (radius * radius));
 // A smaller bead closes the gap before both move as one.
@@ -1084,13 +1081,14 @@ float along = dot(d, dir);
 float lane = dot(d, cross) - (0.017 + 0.012 * fast) * sin(72 * along + 6 * r.x + fast * Clock * 12);
 float width = radius * lerp(0.48, 0.17, fast);
 float trail = saturate(1 - abs(lane) / width)
-            * smoothstep(-0.18 + 0.09 * fast, -0.035, along) * (1 - smoothstep(0, 0.035, along))
+            * smoothstep(-0.27 + 0.15 * fast, -0.044, along) * (1 - smoothstep(0, 0.035, along))
             * smoothstep(-0.32, 0.55, sin(89 * along + 13 * r.y)) * (0.25 + 0.75 * released) * flow;
 slope -= cross * (lane / width) * trail * 0.45;
 float show = smoothstep(r.x * 0.68, r.x * 0.68 + 0.24, Amount);
 float footprint = max(length(ddx(q)), length(ddy(q)));
 show *= 1 - smoothstep(radius * 0.5, radius * 2.1, footprint);
-OutWater = show * saturate(max(bead, join) * (1 - fast) + trail);
+float lens = smoothstep(0, 0.52, max(bead, join));
+OutWater = show * saturate(lens * (1 - fast) + trail);
 slope *= show * 0.47;
 return Axis < 1.5 ? float3(0, slope) : (Axis < 2.5 ? float3(slope.y, 0, slope.x) : float3(slope, 0));
 """
@@ -1098,6 +1096,8 @@ return Axis < 1.5 ? float3(0, slope) : (Axis < 2.5 ? float3(slope.y, 0, slope.x)
 
 def canopy_rain(g, normal):
     rel, _ = _weather_rel_pos(g, exclude_wpo=True)
+    centre, _ = _weather_rel_pos(g, exclude_wpo=True, position=(g.node(unreal.MaterialExpressionObjectPositionWS), ""))
+    extent = (g.node(unreal.MaterialExpressionObjectBounds), "")
     local = (g.node(unreal.MaterialExpressionLocalPosition, local_origin=unreal.LocalPositionOrigin.INSTANCE,
                     included_offsets=unreal.PositionIncludedOffsets.EXCLUDE_OFFSETS), "")
     run = (g.node(unreal.MaterialExpressionVectorParameter, parameter_name="CanopyRun",
@@ -1111,7 +1111,8 @@ def canopy_rain(g, normal):
     f1, f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT1, unreal.CustomMaterialOutputType.CMOT_FLOAT3
     slope = g.custom(CANOPY_RAIN, f3, outputs=(("OutWater", f1),),
                      Amount=weather("CanopyWetness"), Active=weather("ShelterActive"), Axis=g.primitive_scalar("CanopyAxis", 32, 0),
-                     Rel=rel, Local=local, LocalNormal=g.normalize(g.transform(g.const3((0, 0, 1)), "TANGENT", "LOCAL")),
+                     Rel=rel, PaneCentre=centre, PaneExtent=extent,
+                     Local=local, LocalNormal=g.normalize(g.transform(g.const3((0, 0, 1)), "TANGENT", "LOCAL")),
                      Run=run, Clock=weather("WeatherTime"), Shelter=shelter,
                      Right=weather("ShelterRight", True), Forward=weather("ShelterForward", True), Up=weather("ShelterUp", True),
                      Top=weather("ShelterTopOffset"), InvWidth=weather("ShelterInvWidth"), Bias=weather("ShelterBias"))
@@ -3194,8 +3195,11 @@ def shelter_debug_master():
 
 
 RAIN_SHAFTS = """
-float3 dir = normalize(RayCm);
-float distance = min(DepthCm * 0.00001 / max(0.05, TransformWorldVectorToView(dir).z), 15);
+// Reconstruct from the viewport ray. The post-process quad has no useful world depth of its own.
+float2 ndc = GetViewportUV(Parameters) * float2(2, -2) + float2(-1, 1);
+float2 screen = ndc / float2(ResolvedView.ViewToClip[0][0], ResolvedView.ViewToClip[1][1]);
+float3 dir = normalize(ResolvedView.ViewForward + screen.x * ResolvedView.ViewRight + screen.y * ResolvedView.ViewUp);
+float distance = min(DepthCm * 0.00001 * sqrt(1 + dot(screen, screen)), 15);
 [branch] if (distance <= 0.08) return SceneColor.rgb;
 float3 eye = EyeCm * 0.00001;
 float3 start = float3(dot(eye, East), dot(eye, North), dot(eye, Up));
@@ -3219,17 +3223,17 @@ const float edges[6] = {0.08, 1.15, 3.2, 6.1, 10.1, 15.0};
                 float3(xy, LayerBase * 1.35) / 5.7 + float3(0.17, 0.53, 0.31), 0).rgb;
             float3 w = Cover.SampleLevel(CoverSampler, (xy + 2 * (noise.gb - 0.48)) / Tile + 0.5, 0).rgb;
             float cloud = smoothstep(0.68, 0.88, w.r) * smoothstep(0.12, 0.45, w.b - w.g);
-            float column = cloud * smoothstep(0.37, 0.69, noise.r * 0.58 + noise.g * 0.22 + 0.2 * w.r);
+            float column = cloud * smoothstep(0.59, 0.77, noise.r * 0.48 + noise.g * 0.31 + 0.21 * w.r);
             float base = LayerBase + LayerHeight * w.g;
             float top = 1 - smoothstep(base - 0.12, base + 0.22, height);
-            float bottom = smoothstep(-0.25, 0.27, height - Altitude.y - (noise.b - 0.56) * 1.30);
+            float bottom = smoothstep(-0.27, 0.27, height - Altitude.y - (noise.b - 0.54) * 1.75);
             float range = smoothstep(0.10, 1.15, travel) * (1 - smoothstep(12, 15, travel));
             integral += width * column * top * bottom * range;
         }
     }
 }
-float opacity = 1 - exp2(-1.10 * Rain * integral);
-return lerp(SceneColor.rgb, ShaftLight * 0.45, opacity);
+float opacity = 0.80 * (1 - exp2(-1.04 * Rain * integral));
+return lerp(SceneColor.rgb, ShaftLight * 0.61, opacity);
 """
 
 
@@ -3240,14 +3244,13 @@ def rain_shafts_master():
     scene = (g.node(unreal.MaterialExpressionSceneTexture, scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0), "Color")
     depth = part(g, (g.node(unreal.MaterialExpressionSceneTexture, scene_texture_id=unreal.SceneTextureId.PPI_SCENE_DEPTH), "Color"), "r")
     eye = (g.node(unreal.MaterialExpressionCameraPositionWS), "")
-    world = (g.node(unreal.MaterialExpressionWorldPosition), "")
 
     def texture(name, asset):
         return (g.node(unreal.MaterialExpressionTextureObjectParameter, parameter_name=name,
                        texture=unreal.load_asset(ROOT + "/" + asset), sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), "")
 
     colour = g.custom(RAIN_SHAFTS, unreal.CustomMaterialOutputType.CMOT_FLOAT3, SceneColor=scene, DepthCm=depth,
-                      EyeCm=eye, RayCm=g.sub(world, eye), East=g.vector("East", (1, 0, 0)),
+                      EyeCm=eye, East=g.vector("East", (1, 0, 0)),
                       North=g.vector("North", (0, 1, 0)), Up=g.vector("Up", (0, 0, 1)),
                       WindKm=g.vector("WindKm", (0, 0, 0)), RainWind=g.vector("RainWind", (0, 0, 0)),
                       Altitude=g.vector("CloudAltitude", (0, 0, 0)), ShaftLight=g.vector("ShaftLight", (0, 0, 0)),
@@ -3581,10 +3584,10 @@ float crown = saturate(max(cup, max(max(p1, p2), p3) * 0.85)) * edgeMask;
 return saturate(alpha * env * crown * pixOpen);"""
 
 
-def _weather_rel_pos(g, exclude_wpo):
+def _weather_rel_pos(g, exclude_wpo, position=None):
     mode = (unreal.WorldPositionIncludedOffsets.WPT_EXCLUDE_ALL_SHADER_OFFSETS
             if exclude_wpo else unreal.WorldPositionIncludedOffsets.WPT_DEFAULT)
-    wp = (g.node(unreal.MaterialExpressionWorldPosition, world_position_shader_offset=mode), "")
+    wp = position or (g.node(unreal.MaterialExpressionWorldPosition, world_position_shader_offset=mode), "")
     hi = g.op(unreal.MaterialExpressionComponentMask, g.collection("ShelterOriginHi", vector=True, of=Graph.weather_collection),
               names=("",), r=True, g=True, b=True, a=False)
     lo = g.collection("ShelterOriginLo", vector=True, of=Graph.weather_collection)
