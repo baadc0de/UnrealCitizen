@@ -315,8 +315,30 @@ bool FUCPlanetDryBodyTest::RunTest(const FString&)
         AUCPlanetHost* Host = AUCPlanetHost::Find(TestWorld.World);
         if (!Host || !TestTrue(TEXT("bake the dry body"), PumpUntil(Host, [Host] { return Host->IsBakeReady(); }))) return false;
         TActorIterator<ASkyAtmosphere> Air(TestWorld.World);
-        int32 BasinMm = 0;
-        if (!Air || !Host->QueryHeightMm(-FVector::UpVector, BasinMm)) return false;
+        if (!TestTrue(TEXT("dry body has a sky atmosphere"), bool(Air))) return false;
+        constexpr uint8 SearchLevel = 5;
+        const double SearchStart = FPlatformTime::Seconds();
+        int32 BasinMm = MAX_int32;
+        for (uint8 Face = 0; Face < SCPlanetLattice::FaceCount; ++Face)
+        {
+            for (uint32 J = 0; J <= (1u << SearchLevel); ++J)
+            {
+                for (uint32 I = 0; I <= (1u << SearchLevel); ++I)
+                {
+                    int32 HeightMm = 0;
+                    if (!Host->QueryHeightMm(SCPlanetLattice::PostDirection(Face, SearchLevel, I, J), HeightMm))
+                    {
+                        AddError(TEXT("could not query the dry body's search grid"));
+                        return false;
+                    }
+                    BasinMm = FMath::Min(BasinMm, HeightMm);
+                }
+            }
+        }
+        const double SearchSeconds = FPlatformTime::Seconds() - SearchStart;
+        UE_LOGF(LogUCPlanetHostTest, Display, "PLANET_DRY_BASIN airless=%d height_mm=%d search_ms=%.2f",
+                int32(bAirless), BasinMm, SearchSeconds * 1000.0);
+        TestTrue(TEXT("the basin search takes less than one second"), SearchSeconds < 1.0);
         TestTrue(TEXT("the corpus has ground deeper than the wet atmosphere floor"), BasinMm < -200000);
         TestTrue(TEXT("the dry atmosphere bottom lies below the basin"),
                  Air->GetComponent()->BottomRadius < 10.0 + BasinMm * 1e-6);
