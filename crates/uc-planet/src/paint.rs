@@ -16,7 +16,7 @@ use crate::{
 use std::sync::LazyLock;
 
 /// Version of the surface paint rule (`WP-W9` §5.1, stored orbit maps' key). Moves whenever painted records move.
-pub const PAINT_VERSION: u32 = 3;
+pub const PAINT_VERSION: u32 = 4;
 
 const SHORE_MM: i64 = 6_000;
 const BANK_MM: i64 = 65_000;
@@ -103,7 +103,8 @@ fn paint_layers(fields: &super::SurfaceFields, local: &Local) -> SurfaceRecord {
     let dry_sand = (255 - ramp(moisture, 32, 99)) * ramp(temp, 550, 1700) / 255
         * (255 - ramp(slope, 160, 620))
         / 255;
-    let sand = beach.max(dry_sand * (255 - local.bank) / 255);
+    let dune = i64::from(fields.dune) * (210 + (255 - ramp(slope, 160, 620)) * 45 / 255) / 255;
+    let sand = beach.max(dune.max(dry_sand * (255 - local.bank) / 255));
     let bedrock = fields
         .landscape
         .and_then(|id| BEDROCK.get(usize::from(id)))
@@ -113,13 +114,16 @@ fn paint_layers(fields: &super::SurfaceFields, local: &Local) -> SurfaceRecord {
         - crest * 125 / 255
         - wall * 50 / 255
         + (depth - 900) / 14;
-    let rock =
-        (255 - sand) * ramp(slope, onset, onset + ROCK_RAMP) / 255 * (255 - hollow / 3) / 255;
+    let bare = ramp(slope, onset, onset + ROCK_RAMP)
+        .max(i64::from(fields.riser))
+        .max(i64::from(fields.granite) * 3 / 4);
+    let rock = (255 - sand) * bare / 255 * (255 - hollow / 3) / 255;
     let scree = (255 - sand - rock) * ramp(wall, 74, 195) / 255 * ramp(slope, 230, 460) / 255
         * (255 - ramp(slope, onset - 75, onset + 55))
         / 255
         * (255 - ramp(sand, 16, 105))
         / 255;
+    let scree = scree.max((255 - sand - rock) * i64::from(fields.bench) / 340);
     let mut layers = [255 - sand - rock - scree, scree, rock, sand];
     // Both layers reach zero where they exchange the last slot.
     let mut floor = layers[0];

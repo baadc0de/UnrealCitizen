@@ -2,6 +2,7 @@
 mod bound;
 mod maps;
 mod parallel;
+mod relief;
 mod rivers;
 mod root;
 mod surface;
@@ -10,7 +11,7 @@ use crate::{
     climate::RAIN_TILE,
     hash::{body_seed, mix, stream},
     lattice,
-    noise::Noise,
+    noise::{self, Noise},
     pieces::{NODES, SHEET},
     progress::{check, slice_weight, tick},
 };
@@ -49,8 +50,6 @@ const SMALL_FULL_SLOPE_Q10: i64 = 600;
 const SMALL_SLOPE_FLOOR_Q8: [i64; 2] = [48, 160];
 /// Additional small-piece strength on steep walls, as a fraction in Q8.
 const WALL_RIBS_Q8: i64 = 200;
-/// Strength of the smaller ledges, as a fraction in Q10.
-const BANK_LEDGES_Q10: i64 = 300;
 /// Relief fades near water until the bed allows this many millimetres above it.
 const SMALL_RIVER_FADE_MM: i64 = 12_000;
 /// Fraction of the height over nearby lows that a hollow can use, Q8.
@@ -61,6 +60,8 @@ const HOLLOW_ROOM_MM: i64 = 10_000;
 const MAP_SHIFT_PER_MILLE: i64 = 600;
 /// Fine reading shift amplitude, in metres at the noise's maximum.
 const CHANNEL_SHIFT_M: i64 = 120;
+const CHANNEL_SHIFT: u32 = 19;
+const INLET_SHIFT_M: i64 = 172;
 /// Flow in texels at which the surface reader builds beds.
 const BED_FLOW_TEXELS: u32 = 3;
 /// Flow in texels at the low end of the relief's height-above-river law.
@@ -73,9 +74,8 @@ const SHORE_FADE_MM: i64 = 30_000;
 const CHOICE_GROUP_MASK: u64 = 3;
 pub(crate) const NONE: u32 = u32::MAX;
 pub(crate) const STARTS: usize = NODES - 6;
-/// The octaves: wavelengths of 2^-10 m (32, 16, 8 and 4 m), and their amplitudes in mm where the law is 1.
-const OCTAVES: [u32; 4] = [15, 14, 13, 12];
-const OCTAVE_MM: [i64; 4] = [1_300, 1_000, 800, 500];
+/// Low-amplitude roughness beneath the eroded pieces, at a wavelength of 32 m.
+const ROUGHNESS_MM: i64 = 1_300;
 const Q: i64 = 1 << 16;
 
 #[derive(Clone, Copy, Default)]
@@ -149,12 +149,14 @@ pub(crate) struct Ground {
     map: Vec<Texel>,
     rain: Vec<u8>,
     land: Vec<u8>,
+    sand: Vec<u8>,
+    wind_phase: relief::WindPhase,
     choice: Vec<u32>,
     pieces: Arc<Pieces>,
     hops: [[FaceEdge; 4]; 6],
     /// How far a face's line moves along the edge a texel beyond it, Q16, by the texel along the edge: the sine of twice the angle.
     slant: Vec<i64>,
-    octaves: [Noise; 4],
+    roughness: Noise,
     wobble: Noise,
     winds: [Noise; 2],
     field: [Noise; 2],
@@ -166,11 +168,13 @@ pub(crate) struct Ground {
     reach: Vec<[i32; 2]>,
     /// Bounds of small pieces, which may use any start on the selected sheet.
     sheet_reach: Vec<[i32; 2]>,
-    /// Two broad reading shifts and a finer shift, one field per axis at each scale.
-    bends: [Noise; 9],
+    /// Two broad reading shifts, one field per axis at each scale.
+    bends: [Noise; 6],
+    channel_seed: u64,
     lines: Vec<i64>,
     /// Rounded-up Q64 reciprocals of the widths between lattice lines.
     interval_reciprocals: Vec<u64>,
+    radius_reciprocal: u64,
     guess: Vec<u16>,
     laws: Laws,
     /// The class of a river's fall at its texels (rivers::fall_of), the same on all faces that hold one.
@@ -201,6 +205,42 @@ fn curve(h: [i64; 4], t: i64) -> i64 {
     between(h[1], d1, slope(d0, d1), slope(d1, d2), t)
 }
 
+/// Uniform cubic spline through the coastal control grid. The edge fade
+/// returns to the interpolating curve where the face's ghost heights change.
+#[inline]
+fn coastal_base(rows: &[[Texel; 4]; 4], x: i64, y: i64, height: i64, face_weight: i64) -> i64 {
+    let shore = height.abs();
+    if face_weight == 0 {
+        return height;
+    }
+    let weights = |t: i64| {
+        let t2 = t * t >> 16;
+        let t3 = t2 * t >> 16;
+        [
+            Q - 3 * t + 3 * t2 - t3,
+            4 * Q - 6 * t2 + 3 * t3,
+            Q + 3 * t + 3 * t2 - 3 * t3,
+            t3,
+        ]
+    };
+    let wx = weights(x);
+    let wy = weights(y);
+    let smooth = rows
+        .iter()
+        .zip(wy)
+        .map(|(row, wy)| {
+            row.iter()
+                .zip(wx)
+                .map(|(texel, w)| i64::from(texel.h) * w)
+                .sum::<i64>()
+                * wy
+        })
+        .sum::<i64>()
+        / (36 * Q * Q);
+    let share = (noise::smooth16(390_000 - shore, 0, 285_000) * face_weight) >> 16;
+    height + ((smooth - height) * share >> 16)
+}
+
 /// 0 for no river, 1 for a brook of 24 texels drained .. 255 from 2,048 texels.
 fn relief_river_size(a: u32, least: u32) -> u8 {
     if a < least {
@@ -213,18 +253,6 @@ fn relief_river_size(a: u32, least: u32) -> u8 {
         16 * l as i64 + ((u64::from(least) << 4) >> l) as i64 - 16
     };
     (1 + ((lg - from) * 254 / (176 - from)).clamp(0, 254)) as u8
-}
-
-/// Ledges: a 1-D gradient noise of the height itself, wavelength 2^shift mm, times `c`/1024. With the two calls below
-/// the ground stays a rising function of the height it had, so it makes no pit and no overhang of the order.
-fn ledges(seed: u64, x: i64, shift: u32, c: i64) -> i64 {
-    let (cell, one) = (x >> shift, 1i64 << shift);
-    let t = x & (one - 1);
-    let grad = |k: i64| (mix(seed ^ k as u64) & 2047) as i64 - 1024;
-    let (a, b) = (grad(cell) * t, grad(cell + 1) * (t - one));
-    let u = (t * t * (3 * one - 2 * t)) >> (2 * shift);
-    let n = a + (((b - a) * u) >> shift);
-    (n * c) >> 20
 }
 
 /// 0 .. 65,280 (255 with 8 more places) to 0 .. 65,536, smooth at both ends; `k` times as fast.
@@ -436,6 +464,8 @@ impl Ground {
             map: Vec::new(),
             rain: Vec::new(),
             land: Vec::new(),
+            sand: Vec::new(),
+            wind_phase: relief::WindPhase::new(body.radius_m),
             choice: Vec::new(),
             pieces,
             hops: hops(),
@@ -445,7 +475,7 @@ impl Ground {
                     libm::round(2.0 * y / (1.0 + y * y) * Q as f64) as i64
                 })
                 .collect(),
-            octaves: OCTAVES.map(|m| Noise::new(stream(7000 + m), m)),
+            roughness: Noise::new(stream(7015), 15),
             wobble: Noise::new(stream(7200), 18),
             winds: [0, 1].map(|k| Noise::new(stream(7400 + k), 18)),
             field: [22, 20].map(|m| Noise::new(stream(7300 + m), m)),
@@ -456,9 +486,11 @@ impl Ground {
             }),
             reach: Vec::new(),
             sheet_reach: Vec::new(),
-            bends: std::array::from_fn(|k| Noise::new(stream(800 + k as u32), [22, 24, 20][k / 3])),
+            bends: std::array::from_fn(|k| Noise::new(stream(800 + k as u32), [22, 24][k / 3])),
+            channel_seed: stream(806),
             lines,
             interval_reciprocals,
+            radius_reciprocal: u64::MAX / (u64::from(body.radius_m) * 1024) + 1,
             guess,
             laws: Laws::new(),
             tilt: Vec::new(),
@@ -525,6 +557,7 @@ impl Ground {
         self.rain = rain;
         self.land = land;
         self.coast_distances(progress)?;
+        self.init_sand();
         let n = self.texels as i64;
         let stride = self.stride;
         let mut map = vec![Texel::default(); 6 * stride * stride];
@@ -1329,25 +1362,107 @@ impl Ground {
         }
         count
     }
-    /// The reading shift, outermost: everything is read at the shifted place, the same from every face.
+    /// Rotate the displacement lattice away from the face and body axes.
+    fn warp_axes([x, y, z]: [i64; 3]) -> [i64; 3] {
+        [
+            (x + 2 * y + 2 * z) / 3,
+            (2 * x + y - 2 * z) / 3,
+            (-2 * x + 2 * y - z) / 3,
+        ]
+    }
+
     #[inline]
-    fn shifted(&self, p: [i64; 3]) -> [i64; 3] {
-        let mut q = p;
-        for x in 0..3 {
-            q[x] += (self.bends[x].sample_at::<22>(p) * MAP_SHIFT_PER_MILLE * 1229) >> 22;
-            q[x] += (self.bends[3 + x].sample_at::<24>(p) * MAP_SHIFT_PER_MILLE * 3072) >> 22;
-            q[x] += (self.bends[6 + x].sample_at::<20>(p) * CHANNEL_SHIFT_M) >> 12;
+    fn inlet_bend(&self, mut q: [i64; 3], coast: i64) -> [i64; 3] {
+        let wave = |along: i64, rate: i64, seed_shift: u32| {
+            let offset = ((self.channel_seed >> seed_shift) & (Q as u64 - 1)) as i64;
+            let phase = ((along * rate >> 10) + offset) & (Q - 1);
+            let ramp = (phase.min(Q - phase) << 2) - Q;
+            (ramp * (3 * Q - (ramp * ramp >> 16))) >> 17
+        };
+        // Take short steps in the tangent plane. A full Cartesian translation
+        // before projection can fold a thin channel or duplicate a headland.
+        let radius = self.wind_phase.radius_units as u64;
+        let normal = q.map(|v| rivers::fraction(v << 20, radius, self.radius_reciprocal));
+        let tangent = |d: [i64; 3]| {
+            let radial = normal[0] * d[0] + normal[1] * d[1] + normal[2] * d[2];
+            std::array::from_fn::<_, 3, _>(|i| (d[i] << 20) - (radial * normal[i] >> 20))
+        };
+        let da = tangent([1, -1, 0]);
+        let db = tangent([0, 1, 1]);
+        let dc = tangent([1, 0, 1]);
+        let scale = coast * INLET_SHIFT_M;
+        for _ in 0..2 {
+            let [x, y, z] = q;
+            let a = wave(x + y + z, 43, 0) * scale >> 23;
+            let q1 = std::array::from_fn::<_, 3, _>(|i| q[i] + (a * da[i] >> 20));
+            let [x, y, z] = q1;
+            let b = wave(x - y + z, 61, 19) * (scale * 4 / 5) >> 23;
+            let q2 = std::array::from_fn::<_, 3, _>(|i| q1[i] + (b * db[i] >> 20));
+            let [x, y, z] = q2;
+            let c = wave(x + y - z, 93, 37) * (scale * 4 / 5) >> 23;
+            q = std::array::from_fn(|i| q2[i] + (c * dc[i] >> 20));
         }
         q
     }
 
-    pub(crate) fn post(&self, p: [i64; 3], detail: u8) -> i64 {
-        let q = self.shifted(p);
+    /// Coast, river, sediment and rock all use the same displaced map position.
+    #[inline]
+    fn map_place(&self, p: [i64; 3]) -> ([i64; 3], Spot, i64) {
+        let mut q = p;
+        let warp = Self::warp_axes(p);
+        let channel = noise::vector::<CHANNEL_SHIFT>(self.channel_seed, warp);
+        for x in 0..3 {
+            q[x] += (self.bends[x].sample_at::<22>(p) * MAP_SHIFT_PER_MILLE * 1229) >> 22;
+            q[x] += (self.bends[3 + x].sample_at::<24>(p) * MAP_SHIFT_PER_MILLE * 3072) >> 22;
+            q[x] += (channel[x] * CHANNEL_SHIFT_M) >> 5;
+        }
         let at = self.on_face(q, Self::home(q));
+        if self.land.is_empty() {
+            return (q, at, 0);
+        }
+        let i = self.index(at.f, at.ti, at.tj);
+        let h = |i: usize| i64::from(self.map[i].h);
+        let mix = |a, b, t| a + ((b - a) * t >> 16);
+        let j = i + self.stride;
+        let [a, b, c, d] = [h(i), h(i + 1), h(j), h(j + 1)];
+        if a.min(b).min(c).min(d) >= 245_000 || a.max(b).max(c).max(d) <= -620_000 {
+            return (q, at, 0);
+        }
+        let x = noise::smooth16(at.x, 0, Q);
+        let y = noise::smooth16(at.y, 0, Q);
+        let height = mix(mix(a, b, x), mix(c, d, x), y);
+        let coast = noise::smooth16(height, -620_000, -210_000)
+            * (Q - noise::smooth16(height, 65_000, 245_000))
+            >> 16;
+        if coast == 0 {
+            return (q, at, 0);
+        }
+        let coast = coast * self.coast_envelope(&at) >> 16;
+        if coast == 0 {
+            return (q, at, 0);
+        }
+        // Ease the warp on the waterline and over low floodplains so a
+        // change in the width of a channel cannot pinch off its sides.
+        let w = |i: usize| {
+            let t = self.map[i];
+            (i64::from(t.water) + i64::from((255 - t.over) >> 2)) * Q
+        };
+        let flow = mix(mix(w(i), w(i + 1), x), mix(w(j), w(j + 1), x), y);
+        let floodplain = Q - noise::smooth16(flow, 10 * Q, 55 * Q) * 2 / 3;
+        let shore = Q / 2 + noise::smooth16(height.abs(), 18_000, 78_000) / 2;
+        let coast = (coast * floodplain >> 16) * shore >> 16;
+        q = self.inlet_bend(q, coast);
+        (q, self.on_face(q, Self::home(q)), coast)
+    }
+
+    pub(crate) fn post(&self, p: [i64; 3], detail: u8) -> i64 {
+        let (q, at, coast) = self.map_place(p);
         self.height::<false>(
             &at,
             q,
+            p,
             detail,
+            coast,
             &self.rows(&at),
             &mut crate::SurfaceFields::default(),
         )
@@ -1358,19 +1473,18 @@ impl Ground {
         p: [i64; 3],
         detail: u8,
     ) -> (i64, [i64; 3], crate::SurfaceFields) {
-        let q = self.shifted(p);
-        let at = self.on_face(q, Self::home(q));
+        let (q, at, coast) = self.map_place(p);
         let rows = self.rows(&at);
         let mut fields = crate::SurfaceFields::default();
         self.sample_land(&at, &mut fields);
-        let fine = self.height::<true>(&at, q, 16, &rows, &mut fields);
-        let middle = self.height::<false>(&at, q, 13, &rows, &mut fields);
-        let coarse = self.base(&rows, at.x, at.y, false);
+        let fine = self.height::<true>(&at, q, p, 16, coast, &rows, &mut fields);
+        let middle = self.height::<false>(&at, q, p, 13, coast, &rows, &mut fields);
+        let coarse = self.height::<false>(&at, q, p, 9, coast, &rows, &mut fields);
         let height = match detail {
             0..=9 => coarse,
             13 => middle,
             16 => fine,
-            _ => self.height::<false>(&at, q, detail, &rows, &mut fields),
+            _ => self.height::<false>(&at, q, p, detail, coast, &rows, &mut fields),
         };
         (height, [coarse, middle, fine], fields)
     }
@@ -1383,11 +1497,26 @@ impl Ground {
 
     /// The map between the texels: the maps' curve and cut.
     #[inline]
-    fn base(&self, rows: &[[Texel; 4]; 4], qi: i64, qj: i64, beds: bool) -> i64 {
+    fn base(&self, at: &Spot, rows: &[[Texel; 4]; 4], beds: bool) -> i64 {
+        let (qi, qj) = (at.x, at.y);
         let mut h = curve(
             std::array::from_fn(|b| curve(rows[b].map(|t| i64::from(t.h)), qi)),
             qj,
         );
+        if h.abs() < 390_000 {
+            let last = self.texels as i64 - 1;
+            let edge = |i, t| {
+                if i == 0 {
+                    corner(t)
+                } else if i == last {
+                    corner(Q - t)
+                } else {
+                    Q
+                }
+            };
+            let face_weight = edge(at.ti, qi) * edge(at.tj, qj) >> 16;
+            h = coastal_base(rows, qi, qj, h, face_weight);
+        }
         // Where a river of our own runs through the cell its bed does the same.
         let runs = |b: usize, a: usize, way: u8| beds && rows[b][a].link & 15 == rivers::LINK | way;
         let cuts = (rows[1][1].link >> 4)
@@ -1414,12 +1543,54 @@ impl Ground {
         }
         h
     }
+    /// Ground slope in Q18 from the map and its large pieces.
+    #[inline]
+    fn terrain_slope(&self, at: &Spot, rows: &[[Texel; 4]; 4], ex: i64, ey: i64) -> i64 {
+        let (qi, qj) = (at.x, at.y);
+        let h = |b: usize, a: usize| i64::from(rows[b][a].h);
+        let between = |p: i64, q: i64, r: i64, s: i64| {
+            ((p * (Q - qi) + q * qi) / Q * (Q - qj) + (r * (Q - qi) + s * qi) / Q * qj) / Q
+        };
+        // Convert the map and piece slopes to 1/1,024 with 8 more
+        // bits so the small-piece strength does not change in visible steps.
+        let mx = between(
+            h(1, 2) - h(1, 0),
+            h(1, 3) - h(1, 1),
+            h(2, 2) - h(2, 0),
+            h(2, 3) - h(2, 1),
+        ) * 256
+            / self.slope_run_m
+            + ex * 8 / 5;
+        let my = between(
+            h(2, 1) - h(0, 1),
+            h(2, 2) - h(0, 2),
+            h(3, 1) - h(1, 1),
+            h(3, 2) - h(1, 2),
+        ) * 256
+            / self.slope_run_m
+            + ey * 8 / 5;
+        // True spherical slope magnitude ||∇h|| in Q18 via G^-1 at `at.tangents`.
+        let (u, v) = (at.tangents[0] >> 15, at.tangents[1] >> 15);
+        let one = 1i64 << 15;
+        let (uu, vv) = (one + ((u * u) >> 15), one + ((v * v) >> 15));
+        let uv = (u * v) >> 15;
+        let w = uu + vv - one;
+        let (cx, cy) = (
+            (mx >> 4).clamp(-(64 << 14), 64 << 14),
+            (my >> 4).clamp(-(64 << 14), 64 << 14),
+        );
+        let quad = ((vv * cx * cx + 2 * uv * cx * cy + uu * cy * cy) >> 15).max(0);
+        (root::floor_sqrt((quad * w / ((uu * vv) >> 15)) as u64) as i64) << 4
+    }
+
     /// The ground in millimetres at a shifted place on a face.
     fn height<const FIELDS: bool>(
         &self,
         at: &Spot,
         p: [i64; 3],
+        body_place: [i64; 3],
         detail: u8,
+        coast: i64,
         rows: &[[Texel; 4]; 4],
         fields: &mut crate::SurfaceFields,
     ) -> i64 {
@@ -1430,9 +1601,11 @@ impl Ground {
         } else {
             detail
         };
+        let base = self.base(at, rows, detail >= 12);
         if detail < 12 {
-            return self.base(rows, qi, qj, false);
+            return base;
         }
+        let mid = self.field[1].sample_at::<20>(p);
         let (mut big_choices, mut small) = ([PieceHit::default(); 4], [PieceHit::default(); 4]);
         let (mb, ms) = (
             u32::from(15u8.saturating_sub(detail)),
@@ -1454,15 +1627,11 @@ impl Ground {
             .map(|hit| self.read_piece::<false>(f, hit, ms, 24 << SMALL_SCALE_SHIFT))
             .collect();
         // Slow fields vary the strength of the large and small pieces across kilometres.
-        let (far, mid) = (
-            self.field[0].sample_at::<22>(p),
-            self.field[1].sample_at::<20>(p),
-        );
+        let far = self.field[0].sample_at::<22>(p);
         let v = ((2 * far + mid) >> 5).clamp(-Q, Q);
         let w = ((2 * mid - far) >> 5).clamp(-Q, Q);
         let fine_k = fine_strength(w);
-        let base = self.base(rows, qi, qj, true);
-        let beds = self.rivers::<FIELDS>(at, p, rows, base, Q + v / 4);
+        let beds = self.rivers::<FIELDS>(at, p, rows, base, Q + v / 4, Q - coast);
         let base = beds.base;
         let near = [rows[1][1], rows[1][2], rows[2][1], rows[2][2]];
         // Smooth from texel to texel: these scale tens of metres of relief, and a straight mix bends on every line of the lattice.
@@ -1527,62 +1696,24 @@ impl Ground {
         if d < 0 {
             d = -beds.below(-d)
         }
-        let mut steep_here = 0;
+        // Dry relief also uses this slope where the small piece is absent.
+        let slope = if ns > 0 || detail >= 16 {
+            self.terrain_slope(at, rows, ex, ey)
+        } else {
+            0
+        };
+        // Steep walls get stronger small ribs and gullies.
+        let steep_here = noise::smooth16(slope, 358 << 8, (358 + 460) << 8);
         if ns > 0 {
             // A small piece uses the same sheets at one eighth of their height.
             let mut tiny = (self.blend_pieces::<false>(&small)[0] * small_amp(amp))
                 >> (14 + SMALL_SCALE_SHIFT);
             tiny = (tiny * fine_k) >> 16;
-            {
-                // And with the slope of the ground here, map and stamps together: benches, floors of gullies and round tops are
-                // smoother than the walls between them, and the small stamps do not dam what falls gently.
-                let h = |b: usize, a: usize| i64::from(rows[b][a].h);
-                let between = |p: i64, q: i64, r: i64, s: i64| {
-                    ((p * (Q - qi) + q * qi) / Q * (Q - qj) + (r * (Q - qi) + s * qi) / Q * qj) / Q
-                };
-                // Convert the map and piece slopes to 1/1,024 with 8 more
-                // bits so the small-piece strength does not change in visible steps.
-                let mx = between(
-                    h(1, 2) - h(1, 0),
-                    h(1, 3) - h(1, 1),
-                    h(2, 2) - h(2, 0),
-                    h(2, 3) - h(2, 1),
-                ) * 256
-                    / self.slope_run_m
-                    + ex * 8 / 5;
-                let my = between(
-                    h(2, 1) - h(0, 1),
-                    h(2, 2) - h(0, 2),
-                    h(3, 1) - h(1, 1),
-                    h(3, 2) - h(1, 2),
-                ) * 256
-                    / self.slope_run_m
-                    + ey * 8 / 5;
-                // True spherical slope magnitude ||∇h|| in Q18 via G^-1 at `at.tangents`.
-                // Both faces of an edge agree on ||∇h||, so `share` and `wall` need no edge fade.
-                let (u, v) = (at.tangents[0] >> 15, at.tangents[1] >> 15);
-                let one = 1i64 << 15;
-                let (uu, vv) = (one + ((u * u) >> 15), one + ((v * v) >> 15));
-                let uv = (u * v) >> 15;
-                let w = uu + vv - one;
-                let (cx, cy) = (
-                    (mx >> 4).clamp(-(64 << 14), 64 << 14),
-                    (my >> 4).clamp(-(64 << 14), 64 << 14),
-                );
-                let quad = ((vv * cx * cx + 2 * uv * cx * cy + uu * cy * cy) >> 15).max(0);
-                let slope = (root::floor_sqrt((quad * w / ((uu * vv) >> 15)) as u64) as i64) << 4;
-                let share = (slope * 256 / SMALL_FULL_SLOPE_Q10).clamp(
-                    amp.clamp(SMALL_SLOPE_FLOOR_Q8[0] << 8, SMALL_SLOPE_FLOOR_Q8[1] << 8),
-                    Q,
-                );
-                // walls get ribs and gullies: up to `steep` / 256 as much more from a slope of 0.35 to 0.8.
-                let wall = {
-                    let t = ((slope - (358 << 8)) * Q / (460 << 8)).clamp(0, Q);
-                    (t * t * (3 * Q - 2 * t)) >> 32
-                };
-                steep_here = wall;
-                tiny = (tiny * small_wall_strength(share, wall)) >> 16;
-            }
+            let share = (slope * 256 / SMALL_FULL_SLOPE_Q10).clamp(
+                amp.clamp(SMALL_SLOPE_FLOOR_Q8[0] << 8, SMALL_SLOPE_FLOOR_Q8[1] << 8),
+                Q,
+            );
+            tiny = (tiny * small_wall_strength(share, steep_here)) >> 16;
             if tiny > 0 {
                 tiny = tiny * SMALL_CREST_HALF_MM / (SMALL_CREST_HALF_MM + tiny)
             }
@@ -1604,40 +1735,29 @@ impl Ground {
                 .map(|pick| self.pieces.landscapes[(pick.piece >> 16) as usize]);
         }
         let mut fine = 0;
-        if detail >= 16 {
-            // Ledges along the contours, 65 m of height apart, wandering by 30 m over 256 m, only where it is steep.
-            let open = (amp - (40 << 8)).clamp(0, 56 << 8);
-            if open > 0 {
-                let x = base + d + ((self.wobble.sample_at::<18>(p) * 40_000) >> 22) + (1 << 30);
-                fine += ledges(self.seed, x, 16, 150) * open / (56 << 8);
-                // and on walls lesser ones, 16 m apart, on some mountains more than on others. Both together still rise with the height.
-                let banks = ((v + Q * 3 / 4).clamp(0, Q) * steep_here) >> 16;
-                if banks > 0 {
-                    fine += ((ledges(self.seed ^ 0x5a5a, x, 14, BANK_LEDGES_Q10) * open
-                        / (56 << 8))
-                        * banks)
-                        >> 16
-                }
-            }
-        }
         if detail >= 18 && down > 0 {
             let strength = octave_strength(amp, fine_k);
-            let mut sum = 0i64;
-            for (n, o) in self.octaves.iter().enumerate() {
-                if OCTAVES[n] + u32::from(detail) >= 33 {
-                    sum += o.sample(p) * OCTAVE_MM[n]
-                }
-            }
-            fine += ((((sum >> 22) * strength) / (64 << 8)) * down) >> 16;
+            let roughness = self.roughness.sample_at::<15>(p) * ROUGHNESS_MM >> 22;
+            fine = ((roughness * strength / (64 << 8)) * down) >> 16;
         }
-        // Ledges and octaves come back first.
+        // Fine roughness returns within four metres of the bank.
         fine = (fine * beds.share(4_000)) >> 16;
+        if detail >= 16 {
+            let dry = self.dry_relief(at, body_place, &beds, base + d, slope, [far, mid]);
+            fine += dry.height_mm;
+            if FIELDS {
+                fields.dune = dry.dune;
+                fields.riser = dry.riser;
+                fields.bench = dry.bench;
+                fields.granite = dry.granite;
+            }
+        }
         // Keep fine relief from crossing sea level on low shores.
         if base.abs() >= SHORE_FADE_MM {
             base + d + fine - beds.cut
         } else {
-            let share = base.abs().max(SHORE_FADE_MM / 20);
-            base + d * share / SHORE_FADE_MM + fine * share / SHORE_FADE_MM - beds.cut
+            let share = noise::smooth16(base.abs(), 0, SHORE_FADE_MM);
+            base + ((d + fine) * share >> 16) - beds.cut
         }
     }
 }
@@ -1742,6 +1862,7 @@ impl Ground {
         ground.tilt = cached.tilt;
         ground.rain = cached.rain;
         ground.land = cached.land;
+        ground.init_sand();
         ground.choice = cached.choice;
         ground.init_piece_tables(threads, progress)?;
         Ok(ground)
@@ -1760,14 +1881,12 @@ impl Ground {
     }
 
     pub(crate) fn map_amplitude(&self, place: [i64; 3]) -> u8 {
-        let q = self.shifted(place);
-        let at = self.on_face(q, Self::home(q));
+        let (_, at, _) = self.map_place(place);
         self.map[self.index(at.f, at.ti, at.tj)].amp
     }
 
     pub(crate) fn climate_texel(&self, place: [i64; 3]) -> (i32, u8, u8) {
-        let q = self.shifted(place);
-        let at = self.on_face(q, Self::home(q));
+        let (_, at, _) = self.map_place(place);
         let i = at.ti + i64::from(at.x >= Q / 2);
         let j = at.tj + i64::from(at.y >= Q / 2);
         let side = self.texels / RAIN_TILE;
@@ -1811,14 +1930,45 @@ impl Ground {
 }
 
 #[cfg(test)]
+mod regression;
+
+#[cfg(test)]
 mod pin {
     //! Fixed-point spline vectors for the four-texel reader.
-    use super::{Body, Ground, Pieces, Q, RAIN_TILE, curve, rivers};
+    use super::{Body, Ground, Pieces, Q, RAIN_TILE, Spot, Texel, curve, rivers};
     use crate::{
         PostAddr,
         planet::{CORPUS_RADIUS_M, CORPUS_SEED},
     };
     use std::sync::Arc;
+
+    #[test]
+    fn coastal_slope_changes_smoothly_at_a_map_line() {
+        let body = Body {
+            id: 0,
+            radius_m: 1_000_000,
+            sea_mm: 0,
+            relief_q16: 65_536,
+        };
+        let ground = Ground::new(1, body, 16, 19, Arc::new(Pieces::sample()));
+        // A shallow shore backed by a much steeper inland slope.
+        let row = [-82_000, -18_000, 3_000, 9_000, 150_000].map(|h| Texel {
+            h,
+            ..Texel::default()
+        });
+        let left = [row[..4].try_into().unwrap(); 4];
+        let right = [row[1..].try_into().unwrap(); 4];
+        let t = Q / 32;
+        let base = |rows, ti, x| {
+            let at = Spot { f: 0, ti, tj: 5, x, y: Q / 2, tangents: [0; 2] };
+            ground.base(&at, rows, false)
+        };
+        let [a, b, c] = [Q - 2 * t, Q - t, Q].map(|x| base(&left, 5, x));
+        let [d, e] = [t, 2 * t].map(|x| base(&right, 6, x));
+        assert_eq!(c, base(&right, 6, 0));
+        let (before, after) = (a - 2 * b + c, c - 2 * d + e);
+        assert!(before.abs_diff(after) <= 24, "{before} vs {after} mm");
+    }
 
     #[test]
     fn body_id_keys_maps_and_posts() {
@@ -1841,7 +1991,7 @@ mod pin {
         };
         let a = sample(&ground(0));
         let b = sample(&ground(1));
-        assert_eq!(a, (777_696, 868_194));
+        assert_eq!(a, (777_696, 907_548));
         assert_ne!(a.0, b.0);
         assert_ne!(a.1, b.1);
     }
@@ -1860,7 +2010,7 @@ mod pin {
         let height = |f, i, j| ground.map[ground.index(f, i, j)].h;
         let classify = |post: PostAddr| {
             let place = post.place(body.radius_m);
-            let shifted = ground.shifted(place);
+            let (shifted, _, _) = ground.map_place(place);
             let at = ground.on_face(shifted, Ground::home(shifted));
             let [a, b] = [at.x, at.y].map(|fraction| usize::from(fraction >= Q / 2));
             let texel = ground.rows(&at)[1 + b][1 + a];
