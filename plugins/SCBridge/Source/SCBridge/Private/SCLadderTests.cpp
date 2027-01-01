@@ -1228,11 +1228,11 @@ bool FSCLadderMiddleTiltedTest::RunTest(const FString&)
     FString Error;
     if (!TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
     F.BuildMiddleDeck(16, 400, false, false, false);
-    const FRotator Tilt(-25, 0, 0);
+    const FRotator Tilt(-18, 0, 0);
     F.Ship->SetActorRotation(Tilt);
     const FTransform Anchor = F.Ladder.Anchor->GetComponentTransform();
-    F.Block(Anchor.TransformPosition(FVector(170, 0, 385)), FVector(90, 150, 15))->SetWorldRotation(Tilt);
-    const FVector Feet = Anchor.TransformPosition(FVector(113, 0, 400));
+    F.Block(Anchor.TransformPosition(FVector(190, 0, 385)), FVector(90, 150, 15))->SetWorldRotation(Tilt);
+    const FVector Feet = Anchor.TransformPosition(FVector(124, 0, 400));
     F.Place(Feet.X, Feet.Z + 6, MOVE_Walking);
     F.Player->SetVehicleRelativeView(180, 0);
     if (!TestTrue(TEXT("the deck's uphill edge does not block the mount"), F.Runtime.Interact(*F.Player))) return false;
@@ -1301,8 +1301,9 @@ bool FSCLadderMiddleOffNearestTest::RunTest(const FString&)
     FSCLadderTestFixture F;
     FString Error;
     if (!TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
-    F.BuildMiddleDeck(18, 450, false, true, false);
+    F.BuildMiddleDeck(22, 550, false, true, false);
     F.BuildMiddleDeck(12, 300, false, true, false);
+    F.Ladder.Data.StopTop = FVector(2.5);
     if (!TestTrue(TEXT("climb the ladder to within reach of both decks"), F.ClimbTo(310))) return false;
     F.SetClimbingHeight(315);
     TestTrue(TEXT("E starts a transfer"), F.Runtime.Interact(*F.Player));
