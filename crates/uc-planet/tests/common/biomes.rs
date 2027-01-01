@@ -105,5 +105,5 @@ fn biome_fields() {
         );
     }
     assert!(globe_pct.into_iter().all(|p| p >= 0.5), "{globe_pct:?}");
-    assert!(pct[Biome::Desert as usize].min(pct[Biome::Arctic as usize]) <= 100.0 / 3.0);
+    assert!(pct[Biome::Desert as usize].max(pct[Biome::Arctic as usize]) <= 100.0 / 3.0);
 }

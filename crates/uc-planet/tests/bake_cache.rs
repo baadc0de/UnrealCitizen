@@ -394,7 +394,7 @@ fn cancelled_save_leaves_no_half_file_and_smallest_body_steps_match() {
     ));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 
-    // Expected 1,000 km body cache size (k = 21, orbit level 10): 160 + 235,020,774 + 119,537,664.
+    // Expected 1,000 km body cache size (k = 21, orbit level 10): 160 + 239,739,366 + 119,537,664.
     assert_eq!(cache::expected_file_size(21, 10), Some(359_277_190));
 }
 

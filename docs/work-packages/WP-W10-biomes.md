@@ -52,16 +52,16 @@ unresolved records contain only harvestable variants. The dry-ground rule added 
 ## 2. From climate to ground, without borders
 
 The painter reads the generator's temperature (latitude and lapse rate), rain, relief, slope, river distance, height over the river and flow.
-It adds up to 5.5 ?C on warm dry ground, with the largest adjustment inland. The new rules use integer arithmetic on the sampled fields.
+It adds up to 5.5 °C on warm dry ground, with the largest adjustment inland. The new rules use integer arithmetic on the sampled fields.
 
 | Quantity | Source | Storage at k = 21 |
 |---|---|---|
-| Rock kind | Continental crust and collision belts give granite, marine shelves give limestone, and arcs, hotspots and oceanic crust give volcanic rock. | One byte per 4?4 texels |
-| Sediment | Relief on the eroded map, rock, accumulated drainage and filled basins give a coarse sediment potential. | One byte per 4?4 texels |
-| Coast distance | A flood from sea cells crosses all six faces, with finer encoding near shore and a 25 km cap. | One byte per 4?4 texels |
-| Soil depth and kind | Sediment, rain, drainage, slope, hollows, crests and frost give 0?2,000 mm and five soil kinds. | Derived per post |
+| Rock kind | Continental crust and collision belts give granite, marine shelves give limestone, and arcs, hotspots and oceanic crust give volcanic rock. | One byte per 4×4 texels |
+| Sediment | Relief on the eroded map, rock, accumulated drainage and filled basins give a coarse sediment potential. | One byte per 4×4 texels |
+| Coast distance | A flood from sea cells crosses all six faces, with finer encoding near shore and a 25 km cap. | One byte per 4×4 texels |
+| Soil depth and kind | Sediment, rain, drainage, slope, hollows, crests and frost give 0–2,000 mm and five soil kinds. | Derived per post |
 | Waterlogging | Gentle slopes with shallow drainage, flow and rain retain water. Filled basins contribute through sediment. Closed lakes belong to PR 5. | Derived per post |
-| Lasting snow and ice | Snow starts below about ?2 ?C and depends on snowfall and slope. Sea ice starts below ?8 ?C. | Derived per post |
+| Lasting snow and ice | Snow starts below about −2 °C and depends on snowfall and slope. Sea ice starts below −8 °C. | Derived per post |
 
 The three grids add **4,718,592 bytes**. Cache format 2 stores them and paint version 3 selects the new surface rule.
 `Planet::paint_post_with_land` returns the rock and soil kind along with the other local fields.
@@ -170,7 +170,7 @@ deduplicated in cache to **~550–650 MB** for the first 3 biomes and **~0.9–1
 | **1. `M_SC_Ground` array rework** | The trial of section 3 (how a triangle gets one set of layers); then replace `GROUND_TURN` with 3 packed `Texture2DArray`s + top-3 vertex layers, 2-tap stochastic hex tiling, macro normal fade, slope-gated biplanar rock | Compiles; fixes 13 m squares, 30 m grid repeat, and 50 reads/px (≤10 typical, ≤19 max) on `valley_meadow` and WP-W9 planet | Material stats check (samplers/reads) + editor tile-border seam test + 30 m / 300 m shots |
 | **2. Exporter fixes & `sc_export_kit` FFI** | Whole-body kit with mesh/material variants, all boulder sizes, soil and water flags, plus snow, biplanar, medium and shading layers. Add `sc_export_kit` and `ISCArchive::ExportKit`. | Every resolvable native species, record-selected shared dry-ground plants, and the authored rock and layer sets. Report unresolved GUIDs. | Synthetic record and FFI tests, the nightly `nyx1` archive test, and a single-place kit file comparison |
 | **3. Outdoors multi-biome places** | Biome + weather + hour in `FSCOutdoors` / `FSCSky` / Picker / `/outdoors` RPC; on-demand 2 km patch import & cache for Forest, Desert, Arctic; snow & dust weather presets | Plain ground works without install; Forest/Desert/Arctic import once (~20 s), cache, reload <1.5 s | Editor tests for preset parsing, no-archive fallback, cache hit, and `/outdoors` RPC round-trip |
-| **4. Continuous biome fields in `uc-planet`** | Store rock, sediment and coast distance at 4?4 texels. Derive soil, waterlogging and ice and paint the existing atlas layers. | All nine biomes on the 1,000 km body with seed 1. Rock and soil kind queryable at any post. Cache 2 and paint 3. | `pin::biomes` checks area, 100,000 paired face posts, three weights summing to 255 and the Windows/Linux digest. `biome_maps` writes the atlas and two cut-outs. |
+| **4. Continuous biome fields in `uc-planet`** | Store rock, sediment and coast distance at 4×4 texels. Derive soil, waterlogging and ice and paint the existing atlas layers. | All nine biomes on the 1,000 km body with seed 1. Rock and soil kind queryable at any post. Cache 2 and paint 3. | `pin::biomes` checks area, 100,000 paired face posts, three weights summing to 255 and the Windows/Linux digest. `biome_maps` writes the atlas and two cut-outs. |
 | **5. Biome relief in `uc-planet`** | Limestone fine-terrace pieces, wind-aligned dunes, closed-basin lakes & marsh flats, small coastal islets, arctic sea-ice shelves + low-grip surface tag in `Post` | All 6 landforms present with post time ≤1 µs and intact face-edge continuity | Rust unit tests per landform (dune axis vs `winds()`, lake retention, terrace steps, ice tag, edge continuity) |
 | **6. Planet scatter & WP-W11 handoff** | Move scatter into `uc-planet::scatter(node, classes)`, compile whole-body kit pack (<1.5 MB), snap `bSpawnOceanSurface` to `Ground::water()`, freeze 32-byte instance contract for WP-W11 | Deterministic blocker cut (≥20 mm stem / rock), cell independence, kit-pack digest match, tile-density report for WP-W11 | Rust unit tests for blocker cut, water-surface height, cell independence, and whole-body pack round-trip |
 
