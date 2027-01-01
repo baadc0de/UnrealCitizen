@@ -366,11 +366,12 @@ impl<'a> Placement<'a> {
         reach: i64,
     ) -> impl Iterator<Item = Cell> + use<> {
         let edge = EDGES[level as usize];
-        let half = i64::from(
-            self.terrain
-                .spec(if self.forecast { Grid::Far } else { Grid::Ring })
-                .half(),
-        );
+        let grid = if self.forecast || self.terrain.is_viewer_patch() {
+            Grid::Far
+        } else {
+            Grid::Ring
+        };
+        let half = i64::from(self.terrain.spec(grid).half());
         let [x, y] = p.map(|a| {
             let lo = (i64::from(a) - reach).max(-half) as i32;
             let hi = (i64::from(a) + reach).min(half - 1) as i32;
@@ -702,6 +703,39 @@ fn edge_density(seed: u64, point: [i32; 2], half: i32) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewer_neighbours_cover_the_far_ring_before_forecast() {
+        assert_eq!(
+            crate::witness().unwrap(),
+            concat!(
+                "valley core=cee5d674e07192f4705d4e68d740ef3baa9afc440ffbc8b590c94bcf14fd4901 ",
+                "ring=d20a5d5636a602545e0a0b739f22f79d43f02ab666edfdbbd0019386f9968aa7 ",
+                "far=6c2846df6f82fb3385022359b70381f2a349fa8ed91b340ce9e06fe089ba719f ",
+                "instances=9e683b0970505c7c8f45616146cc95bae4d8afe8340a1cc6a5cc75663f40cd1d ",
+                "pack=20f1a03779eafe209c00107d9cca5f56662049e668d4dd25ed24b447eb4a8116",
+            ),
+        );
+        let (key, kit) = crate::kit::read(
+            include_bytes!("../tests/fixtures/key.json"),
+            include_bytes!("../tests/fixtures/kit_min/kit.json"),
+        )
+        .unwrap();
+        let prepared = Placement::new(Terrain::new(&key, &kit, crate::terrain::FULL), &kit);
+        let viewer = Placement::new(Terrain::viewer_patch(&key, &kit), &kit);
+        let level = 4;
+        let edge = EDGES[level as usize];
+        let seam = viewer.terrain.spec(Grid::Ring).half();
+        let at = [seam - 1_000, 0];
+        let across_seam = |placement: &Placement| {
+            placement
+                .neighbours(level, at, 4_000)
+                .any(|cell| cell.ix == seam / edge)
+        };
+        assert!(!across_seam(&prepared));
+        assert!(across_seam(&viewer), "scatter checks across the ring seam");
+        assert_eq!(viewer.neighbours(level, [1_500_000, 0], 4_000).count(), 4);
+    }
 
     #[test]
     fn log_clearance_uses_projected_width_and_length() {

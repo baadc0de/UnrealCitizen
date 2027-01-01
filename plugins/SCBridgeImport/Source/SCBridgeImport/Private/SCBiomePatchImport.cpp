@@ -904,6 +904,19 @@ bool FSCBiomePatchTeardownTest::RunTest(const FString&)
 #if WITH_DEV_AUTOMATION_TESTS
 namespace
 {
+class FBiomeTestPatch final : public ISCBiomePatch
+{
+public:
+    bool bDone = false;
+    bool bCancelled = false;
+    AActor* Actor = nullptr;
+    bool Tick() override { return bDone; }
+    void Cancel() override { bCancelled = true; }
+    AActor* GetActor() const override { return Actor; }
+    float GetProgress() const override { return 0.f; }
+    FString GetPhase() const override { return TEXT("fixture place"); }
+};
+
 class FBiomeTestArchive final : public FSCBridgeClient
 {
 public:
@@ -1055,6 +1068,112 @@ bool FSCOutdoorsBiomeChoiceTest::RunTest(const FString&)
     TestTrue(TEXT("retry starts a second export"), Until([&] { return Archive->Requests == 2 && Viewer->IsOutdoorsBiomeLoading(); }));
     Viewer->CancelOutdoorsBiome();
     TestTrue(TEXT("cancel returns to plain"), Until([&] { return Viewer->GetOutdoorsBiome() == TEXT("plain"); }));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCOutdoorsBiomeBusyTest, "SCBridge.Import.BiomePatch.Busy",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCOutdoorsBiomeBusyTest::RunTest(const FString&)
+{
+    const FString Root = FPaths::AutomationTransientDir() / FGuid::NewGuid().ToString();
+    ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Root, false, true); };
+    auto Cache = MakeShared<FSCProcessedCache>(Root, 64ll << 20);
+    const FString Key = FSCProcessedCache::Key(TEXT("fixture"), TEXT("previous place"));
+    const uint8 Payload[] = {7};
+    if (!TestTrue(TEXT("cache fixture"), Cache->WriteBlob(Key, Payload))) return false;
+    USCViewerSubsystem* Viewer = USCViewerSubsystem::CreateHeadless();
+    if (!TestNotNull(TEXT("viewer world"), Viewer)) return false;
+    ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
+    Viewer->ProcessedCache = Cache;
+    Viewer->ArchiveState = ESCArchiveState::Ready;
+    Viewer->EnvironmentFolder = FSCOutdoors::Id;
+    Viewer->Outdoors = MakeShared<FSCOutdoors>();
+    Viewer->OutdoorsBiome = TEXT("forest");
+    Viewer->OutdoorsArchiveGeneration = Viewer->ArchiveGeneration;
+    const auto Patch = MakeShared<FBiomeTestPatch>();
+    Viewer->Outdoors->BiomePatch = Patch;
+
+    TestTrue(TEXT("the viewer is busy"), Viewer->IsBusy());
+    TestTrue(TEXT("the picker waits on the current environment"), Viewer->IsEnvironmentWorking());
+    TestFalse(TEXT("a vehicle must wait"), Viewer->CanLoad(TEXT("fixture ship")));
+    TestTrue(TEXT("fly and orbit remain available"), Viewer->SetCameraMode(ESCCameraMode::Fly) && Viewer->SetCameraMode(ESCCameraMode::Orbit));
+    Viewer->ClearProcessedCache();
+    TArray<uint8> Bytes;
+    TestTrue(TEXT("the cache is left alone"), Cache->ReadBlob(Key, Bytes));
+    Viewer->CancelEnvironmentWork();
+    TestTrue(TEXT("the picker asks the patch to cancel"), Patch->bCancelled);
+    Viewer->SetEnvironment(TEXT("none"), false);
+    Viewer->StepOutdoorsBiome();
+    TestTrue(TEXT("the plain ground stays while the patch drains"), Viewer->IsOutdoors());
+    TestTrue(TEXT("the viewer still waits for the patch"), Viewer->IsBusy());
+    Patch->bDone = true;
+    Viewer->StepOutdoorsBiome();
+    Viewer->StepEnvironment();
+    TestFalse(TEXT("the studio opens when cancellation finishes"), Viewer->IsOutdoors());
+    TestEqual(TEXT("the studio request is taken"), Viewer->GetEnvironmentRequest(), FString(TEXT("none")));
+
+    Viewer->Outdoors = MakeShared<FSCOutdoors>();
+    Viewer->OutdoorsBiome = TEXT("forest");
+    Viewer->OutdoorsArchiveGeneration = Viewer->ArchiveGeneration;
+    const auto Second = MakeShared<FBiomeTestPatch>();
+    Viewer->Outdoors->BiomePatch = Second;
+    Viewer->SetOutdoorsBiome(TEXT("plain"));
+    TestTrue(TEXT("the direct Plain request cancels without waiting"), Second->bCancelled && Viewer->IsOutdoorsBiomeLoading());
+    Second->bDone = true;
+    Viewer->StepOutdoorsBiome();
+    TestEqual(TEXT("Plain is chosen once the patch finishes"), Viewer->GetOutdoorsBiome(), FString(TEXT("plain")));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCOutdoorsBiomeLeavingTest, "SCBridge.Import.BiomePatch.Leaving",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCOutdoorsBiomeLeavingTest::RunTest(const FString&)
+{
+    USCViewerSubsystem* Viewer = USCViewerSubsystem::CreateHeadless();
+    if (!TestNotNull(TEXT("viewer world"), Viewer)) return false;
+    ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
+    UWorld* World = Viewer->GetGameInstance()->GetWorld();
+    Viewer->PlayedWorld = World;
+    Viewer->Client = MakeShared<FBiomeTestArchive>();
+    Viewer->ArchiveState = ESCArchiveState::Ready;
+    enum class EVisit { Loading, Cancelling, Failed, Ready };
+    for (const EVisit Visit : {EVisit::Loading, EVisit::Cancelling, EVisit::Failed, EVisit::Ready})
+    {
+        Viewer->SetEnvironment(FSCOutdoors::Id, false);
+        Viewer->StepEnvironment();
+        if (!TestTrue(TEXT("Outdoors opened"), Viewer->IsOutdoors())) return false;
+        Viewer->OutdoorsBiome = TEXT("forest");
+        Viewer->OutdoorsArchiveGeneration = Viewer->ArchiveGeneration;
+        const auto Patch = MakeShared<FBiomeTestPatch>();
+        Viewer->Outdoors->BiomePatch = Patch;
+        Patch->bDone = Visit == EVisit::Failed || Visit == EVisit::Ready;
+        if (Visit == EVisit::Ready) Patch->Actor = World->SpawnActor<AActor>();
+        Viewer->StepOutdoorsBiome();
+        if (Visit == EVisit::Cancelling) Viewer->CancelOutdoorsBiome();
+        Viewer->SetEnvironment(TEXT("none"), false);
+        Patch->bDone = true;
+        Viewer->StepOutdoorsBiome();
+        Viewer->StepEnvironment();
+
+        const FString Expected = Visit == EVisit::Ready ? TEXT("forest") : TEXT("plain");
+        TestEqual(TEXT("only a standing forest stays chosen"), Viewer->GetOutdoorsBiome(), Expected);
+        Viewer->SetEnvironment(FSCOutdoors::Id, false);
+        Viewer->StepEnvironment();
+        if (Visit != EVisit::Ready)
+        {
+            Viewer->StepOutdoorsBiome();
+            TestEqual(TEXT("returning opens Plain"), Viewer->GetActiveOutdoorsBiome(), FString(TEXT("plain")));
+            TestTrue(TEXT("no abandoned build restarts"), Viewer->IsOutdoors() && !Viewer->Outdoors->BiomePatch.IsValid());
+        }
+    }
+    Viewer->OutdoorsBiomeNotice = TEXT("forest");
+    Viewer->Outdoors->BiomePatch = MakeShared<FBiomeTestPatch>();
+    Viewer->CancelOutdoorsBiome();
+    Viewer->OnWorldCleanup(World, true, true);
+    TestEqual(TEXT("teardown drops an unfinished choice"), Viewer->GetOutdoorsBiome(), FString(TEXT("plain")));
+    TestTrue(TEXT("teardown clears notice and cancellation"), Viewer->GetOutdoorsBiomeNotice().IsEmpty() && !Viewer->bCancellingOutdoorsBiome);
     return !HasAnyErrors();
 }
 
