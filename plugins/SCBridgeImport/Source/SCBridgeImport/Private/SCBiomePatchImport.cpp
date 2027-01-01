@@ -423,7 +423,7 @@ public:
             {
                 if (Data->Error.IsEmpty()) Data->Error = TEXT("invalid biome patch");
             }
-            else if (Cache && Cache->IsEnabled() && Result.Tar.Num() < MAX_int32)
+            else if (Cache && Cache->IsEnabled() && Result.Tar.Num() <= Cache->GetCapBytes() && Result.Tar.Num() < MAX_int32)
                 Data->UncachedTar = Result.Tar;
             return Data;
         }, UE::Tasks::ETaskPriority::BackgroundNormal);
@@ -444,7 +444,7 @@ public:
         if (Progress->IsCancelRequested())
         {
             if ((Prepare.IsValid() && !Prepare.IsCompleted()) || (PrepareTiles.IsValid() && !PrepareTiles.IsCompleted()) ||
-                (SaveTar.IsValid() && !SaveTar.IsCompleted()) || (Import && Import->HasPendingWorkers()))
+                (SaveCache.IsValid() && !SaveCache.IsCompleted()) || (Import && Import->HasPendingWorkers()))
                 return false;
             Release();
             Phase = TEXT("Cancelled");
@@ -500,10 +500,10 @@ private:
         if (Import && !Import->IsFinished()) Import->Cancel();
         if (Prepare.IsValid()) Prepare.Wait();
         if (PrepareTiles.IsValid()) PrepareTiles.Wait();
-        if (SaveTar.IsValid()) SaveTar.Wait();
+        if (SaveCache.IsValid()) SaveCache.Wait();
         Prepare = {};
         PrepareTiles = {};
-        SaveTar = {};
+        SaveCache = {};
         Import.Reset();
         if (Cache) Cache->FinishBatch(CacheBatch, false);
         Atlas.Reset();
@@ -576,17 +576,26 @@ private:
             {
                 if (!Data->UncachedTar.IsEmpty())
                 {
-                    SaveTar = UE::Tasks::Launch(UE_SOURCE_LOCATION, [this, Tar = MoveTemp(Data->UncachedTar)] {
-                        if (!Progress->IsCancelRequested())
+                    SaveCache = UE::Tasks::Launch(UE_SOURCE_LOCATION, [this, Tar = MoveTemp(Data->UncachedTar)] {
+                        return !Progress->IsCancelRequested() &&
                             Cache->WriteBlob(CacheKey, MakeArrayView(Tar.GetData(), int32(Tar.Num())), &CacheBatch);
                     }, UE::Tasks::ETaskPriority::BackgroundNormal);
                     return true;
                 }
-                if (SaveTar.IsValid() && !SaveTar.IsCompleted()) return true;
+                if (SaveCache.IsValid())
+                {
+                    if (!SaveCache.IsCompleted()) return true;
+                    if (!SaveCache.GetResult())
+                    {
+                        Error = TEXT("Could not save the processed place");
+                        return false;
+                    }
+                }
                 if (Cache)
                 {
-                    Cache->FinishBatch(CacheBatch, true);
-                    SaveTar = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Cache = Cache] { Cache->Flush(); });
+                    const bool bPublish = Data->bCacheHit || SaveCache.IsValid();
+                    Cache->FinishBatch(CacheBatch, bPublish);
+                    if (bPublish) SaveCache = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Cache = Cache] { return Cache->Flush(); });
                 }
                 for (const auto& Pair : Parts)
                     for (auto* Original : Pair.Value) Original->DestroyComponent();
@@ -738,7 +747,7 @@ private:
     TSharedRef<FSCExportProgress, ESPMode::ThreadSafe> Progress = MakeShared<FSCExportProgress, ESPMode::ThreadSafe>();
     UE::Tasks::TTask<TSharedPtr<FBuild>> Prepare;
     UE::Tasks::TTask<TArray<FPreparedTile>> PrepareTiles;
-    UE::Tasks::FTask SaveTar;
+    UE::Tasks::TTask<bool> SaveCache;
     TArray<FPreparedTile> PreparedTiles;
     TSharedPtr<FBuild> Data;
     TSharedPtr<ISCImportJob> Import;
@@ -952,7 +961,7 @@ bool FSCBiomePatchCancelTest::RunTest(const FString&)
             Patch.Import->Tick(false);
         }
         else if (Phase == TEXT("saving"))
-            Patch.SaveTar = UE::Tasks::Launch(UE_SOURCE_LOCATION, Pause);
+            Patch.SaveCache = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Pause] { Pause(); return true; });
         else
             Patch.Place = World.SpawnActor<ASCVehicle>();
 
