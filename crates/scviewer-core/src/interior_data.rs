@@ -226,8 +226,8 @@ struct EndLink {
 /// `FSCInteractionNetwork::DoorVerb`: 1 open, 2 close, 3 toggle.
 fn door_verb(slot: &str) -> Option<u8> {
     match slot {
-        "Open" | "OpenSelf" => Some(1),
-        "Close" | "CloseSelf" => Some(2),
+        "Open" | "OpenSelf" | "OpenTrigger" => Some(1),
+        "Close" | "CloseSelf" | "CloseTrigger" => Some(2),
         "Toggle" => Some(3),
         _ => None,
     }

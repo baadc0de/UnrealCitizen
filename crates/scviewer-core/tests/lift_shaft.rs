@@ -1,4 +1,4 @@
-//! WP-F8 §6.3(b): rides through the Starlancer MAX's hull gate and the Corsair's roof door from the LIVE archive.
+//! WP-F8 §6.3(b): shaft door bindings and rides written from the LIVE archive.
 
 #[path = "../../uc-rules/tests/support/sim.rs"]
 mod sim;
@@ -179,5 +179,36 @@ fn live_shaft_gateways_wait_before_departure() {
     ] {
         let pack = sim_pack::export_pack(&session, ship).unwrap_or_else(|e| panic!("{ship}: {e:#}"));
         witness(ship, pack, to, interaction, stop_one);
+    }
+}
+
+#[test]
+#[ignore = "writes vehicle packs from the LIVE P4k"]
+fn live_corsair_and_reclaimer_bind_shaft_doors_to_the_hull() {
+    let session = Session::open(None, None).unwrap();
+    for (ship, expected) in [("DRAK_Corsair", 2), ("AEGS_Reclaimer", 1)] {
+        let bundle = sim_pack::export_pack(&session, ship).unwrap_or_else(|e| panic!("{ship}: {e:#}"));
+        let (contact, interior) = bundle.sections.iter().fold((None, None), |(pack, interior), section| {
+            match &section.body {
+                Body::Vehicle(body) => (Some(body), interior),
+                Body::Interior(body) => (pack, Some(body)),
+                _ => (pack, interior),
+            }
+        });
+        let (contact, interior) = (contact.unwrap(), interior.unwrap());
+        let lifts = &interior.lifts;
+        assert_eq!(lifts.len(), 1, "{ship}");
+        let lift = &lifts[0];
+        assert_eq!(lift.gateways.len(), expected, "{ship}");
+        for gate in &lift.gateways {
+            let id = &contact.apertures[gate.aperture as usize].id;
+            assert!(id.starts_with("child/"), "{ship}: {id} should name a hull part");
+            assert!(lift.sources.iter().flat_map(|s| &s.verbs).any(|v| v.aperture == gate.aperture && v.verb == 1),
+                "{ship}: no call opens {id}");
+            assert!(contact.objects.iter().any(|o| o.aperture == Some(gate.aperture)
+                && o.open_triangles.as_ref().is_some_and(|open| *open != o.triangles)),
+                "{ship}: no moving collision for {id}");
+        }
+        println!("{ship}: {expected} shaft gateways with linked, moving hull collision");
     }
 }

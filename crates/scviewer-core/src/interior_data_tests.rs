@@ -130,14 +130,16 @@ fn an_inert_authored_gate_or_landing_door_is_not_a_lift_binding() {
 #[test]
 fn a_meshless_shaft_door_routes_lift_calls_and_arrivals_to_the_hull_door() {
     let mut f = fixture(&["G"], "H");
+    f.scene["interiors"][0]["entities"][0]["interaction_links"][1]["target_slot"] = "OpenTrigger".into();
+    f.scene["interiors"][0]["entities"][1]["interaction_links"][0]["target_slot"] = "CloseTrigger".into();
     let mut hatch = f.scene["interiors"][0]["placements"].as_array_mut().unwrap().remove(3);
     hatch["parent_entity_name"] = "ship".into();
     hatch["port_path"] = json!(["shaft_port"]);
     f.scene["children"].as_array_mut().unwrap().push(hatch);
     f.scene["interiors"][0]["entities"].as_array_mut().unwrap().push(json!({
         "entity_id": "H", "kind": "door", "item_port_links": [
-            { "source_slot": "OpenTrigger", "target_port": "SHAFT_PORT", "target_slot": "Open" },
-            { "source_slot": "CloseTrigger", "target_port": "SHAFT_PORT", "target_slot": "Close" }
+            { "source_slot": "OpenTrigger", "target_port": "SHAFT_PORT", "target_slot": "OpenTrigger" },
+            { "source_slot": "CloseTrigger", "target_port": "SHAFT_PORT", "target_slot": "CloseTrigger" }
         ]
     }));
     let (pack, model) = crate::sim_pack::model_from_files(&f.scene, |p| Ok(&f.files[p]), true).unwrap();
