@@ -222,7 +222,7 @@ impl Ground {
         })
     }
 
-    pub(super) fn dry_relief(
+    pub(super) fn dry_relief<const FIELDS: bool>(
         &self,
         at: &Spot,
         place: [i64; 3],
@@ -290,9 +290,12 @@ impl Ground {
                 let cap = WAVELENGTH_M * wind.cosine * ((550 << 18) - grade).max(0) / (5 * Q << 18);
                 let amplitude = (cap * dry >> 16) * (Q / 2 + long / 2) >> 16;
                 relief.height_mm += amplitude * wave >> 32;
-                let cover = (long * visible(run) >> 16)
-                    + ((tips * (Q - long) >> 16) * visible(2 * run) >> 16);
-                relief.dune = ((amplitude * cover >> 16) * 255 / 5_000).min(255) as u8;
+                if FIELDS {
+                    // Coarser geometry leaves out small crests. The ground
+                    // material still shows the sand between them.
+                    let cover = long + (tips * (Q - long) >> 16);
+                    relief.dune = ((amplitude * cover >> 16) * 255 / 5_000).min(255) as u8;
+                }
             }
         }
 
@@ -308,10 +311,16 @@ impl Ground {
                     // The regional fields dip and fold the same stack across the hillside.
                     let level = height + (far * 165_000 >> 22) + (mid * 28_000 >> 22);
                     let footprint = terrace_footprint(spacing_mm, slope);
-                    let [shift, bare, apron] = strata(self.seed, level, footprint);
+                    let [shift, mut bare, mut apron] = strata(self.seed, level, footprint);
                     relief.height_mm += shift * shelf >> 16;
-                    relief.riser = (bare * shelf >> 24).min(255) as u8;
-                    relief.bench = (apron * shelf >> 24).min(255) as u8;
+                    if FIELDS {
+                        if spacing_mm != self.finest_post_mm {
+                            let finest = terrace_footprint(self.finest_post_mm, slope);
+                            [_, bare, apron] = strata(self.seed, level, finest);
+                        }
+                        relief.riser = (bare * shelf >> 24).min(255) as u8;
+                        relief.bench = (apron * shelf >> 24).min(255) as u8;
+                    }
                 }
             }
             if shoulders > 0 {

@@ -1863,7 +1863,7 @@ impl Ground {
         fine = (fine * beds.share(4_000)) >> 16;
         if detail >= 16 {
             let spacing = self.finest_post_mm << REFERENCE_DETAIL.saturating_sub(detail);
-            let dry = self.dry_relief(at, body_place, &beds, base + d, slope, [far, mid], spacing);
+            let dry = self.dry_relief::<FIELDS>(at, body_place, &beds, base + d, slope, [far, mid], spacing);
             fine += dry.height_mm;
             if FIELDS {
                 fields.dune = dry.dune;
