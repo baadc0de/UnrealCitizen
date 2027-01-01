@@ -27,24 +27,54 @@ bool rockOn = Weights.z > .035 && Distance < 95000.0;
 [branch]
 if (!windOn && !rockOn) return 1.0;
 
+float normalSq = dot(Normal, Normal);
+float3 surface = normalSq > 1e-8 ? Normal * rsqrt(max(normalSq, 1e-8)) : Up;
+
 // Reduce before demoting so the body keeps centimetre precision. The explicit
 // derivatives describe the continuous position on both sides of each wrap.
 float3 coarseUV = WSFracDemote(WSMultiply(LWCPosition, 1.0 / 22300.0));
 float4 coarse = Relief.SampleGrad(ReliefSampler, coarseUV, DX / 22300.0, DY / 22300.0) * 2.0 - 1.0;
 float contrast = 0.0;
+
+struct Ripple {
+    float wave(float3 axis, float coordinate, float3 surface, float3 dx, float3 dy,
+               float phaseWarp, float3 gradientWarp, out float3 gradient) {
+        float3 tangent = axis - surface * dot(axis, surface);
+        float footprint = max(abs(dot(dx, tangent)), abs(dot(dy, tangent))) * (11.0 / 4100.0);
+        float filter = 1.0 - smoothstep(.16, .48, footprint);
+        float phase = 6.2831853 * (coordinate * 11.0 + phaseWarp);
+        float wind, windSlope;
+        sincos(phase, wind, windSlope);
+        gradient = windSlope * filter * (.19 * tangent + gradientWarp);
+        return wind * filter;
+    }
+};
 [branch]
 if (windOn) {
     float3 fineUV = WSFracDemote(WSMultiply(LWCPosition, 1.0 / 4100.0));
     fineUV = fineUV.yzx + .018 * coarse.gba;
     float4 fine = Relief.SampleGrad(ReliefSampler, fineUV, DX.yzx / 4100.0, DY.yzx / 4100.0) * 2.0 - 1.0;
-    float windPhase = 6.2831853 * (fineUV.z * 11.0 + 1.12 * coarse.a + .48 * coarse.b + .21 * fine.a);
-    float wind, windSlope;
-    sincos(windPhase, wind, windSlope);
-    float windFilter = 1.0 - smoothstep(.16, .48, max(abs(DX.x), abs(DY.x)) * (11.0 / 4100.0));
+    // Both phases are body-fixed. Fade away an axis before it gets too steep
+    // to describe distances on the ground.
+    float xMix = smoothstep(.40, .72, 1.0 - surface.x * surface.x);
+    float phaseWarp = 1.12 * coarse.a + .48 * coarse.b + .21 * fine.a;
+    float3 gradientWarp = .08 * coarse.rgb + .025 * fine.zxy;
+    gradientWarp -= surface * dot(gradientWarp, surface);
+    Ripple ripple;
+    float3 xGradient = 0, yGradient = 0;
+    float xWind = 0, yWind = 0;
+    [branch]
+    if (xMix > 0) {
+        xWind = ripple.wave(float3(1, 0, 0), fineUV.z, surface, DX, DY, phaseWarp, gradientWarp, xGradient);
+    }
+    [branch]
+    if (xMix < 1) {
+        yWind = ripple.wave(float3(0, 1, 0), fineUV.x, surface, DX, DY, phaseWarp, gradientWarp, yGradient);
+    }
     float windFade = nearFade * (1.0 - smoothstep(65000.0, 210000.0, Distance));
-    float windWeight = Weights.w * windFilter * windFade;
-    OutGradient = windSlope * windWeight * (float3(.19, 0, 0) + .08 * coarse.rgb + .025 * fine.rgb);
-    contrast = .036 * wind * windWeight;
+    float windWeight = Weights.w * windFade;
+    OutGradient = lerp(yGradient, xGradient, xMix) * windWeight;
+    contrast = .036 * lerp(yWind, xWind, xMix) * windWeight;
 }
 
 struct Cliff {
@@ -56,7 +86,7 @@ struct Cliff {
         [unroll]
         for (int axis = 0; axis < 3; ++axis) {
             [branch]
-            if (weights[axis] > .001) {
+            if (weights[axis] > 0) {
                 int u = (axis + 1) % 3, v = (axis + 2) % 3;
                 float2 uv = mul(rot, float2(phase[u], phase[v])) + float2(warp[u], warp[v]);
                 float4 data = tex.SampleGrad(samplerState, uv,
@@ -74,13 +104,12 @@ struct Cliff {
 Cliff cliff;
 [branch]
 if (rockOn) {
-    float3 faces = abs(Normal);
-    int smallest = faces.x <= min(faces.y, faces.z) ? 0 : (faces.y <= faces.z ? 1 : 2);
+    float3 faces = abs(surface);
     float maximum = max(faces.x, max(faces.y, faces.z));
-    float junction = 1.0 - smoothstep(.77, .97, faces[smallest] / maximum);
-    float3 projection = smoothstep(.74, .98, faces / maximum);
-    projection[smallest] = 0;
-    projection /= dot(projection, 1.0);
+    float3 projection = smoothstep(.74, .98, faces / max(maximum, .001));
+    // Remove the shared minimum to keep two reads and fade out at three-way corners.
+    projection -= min(projection.x, min(projection.y, projection.z));
+    projection /= max(1.0, dot(projection, 1.0));
     float3 warp = .21 * coarse.rgb + .12 * coarse.gba;
     float fineFade = 1.0 - smoothstep(5500.0, 14000.0, Distance);
     float2 stone0, stone1 = 0;
@@ -91,24 +120,24 @@ if (rockOn) {
         CLIFF_FINE
     }
     float rockFade = nearFade * (1.0 - smoothstep(21000.0, 95000.0, Distance));
-    float relief = (.76 * stone0.x + .27 * stone1.x * fineFade) * junction;
+    float relief = .76 * stone0.x + .27 * stone1.x * fineFade;
     float land = max(1.0 - Weights.w, .001);
     float rock = Weights.z / land;
     float tear = 4.0 * rock * (1.0 - rock) * rockFade;
     float shift = land * (saturate(rock + tear * (1.45 * (rock - .5) + .38 * relief)) - rock);
     OutWeights.xy -= shift * Weights.xy / max(Weights.x + Weights.y, .001);
     OutWeights.z += shift;
-    float slope = 1.0 - saturate(dot(Up, Normal));
+    float slope = 1.0 - saturate(dot(Up, surface));
     float strength = rockFade * (.30 + .70 * smoothstep(.035, .19, slope)) * OutWeights.z;
-    contrast += strength * (junction * (.39 * stone0.y + .14 * stone1.y * fineFade + .13 * stone0.x) + .14 * coarse.a);
+    contrast += strength * (.39 * stone0.y + .14 * stone1.y * fineFade + .13 * stone0.x + .14 * coarse.a);
 
     // At grazing sun, keep the added gradient shorter than the smooth
     // normal's sunward component so the detail cannot cross the terminator.
     [branch]
     if (Distance < 10000.0) {
         float normalFade = 1.0 - smoothstep(2500.0, 10000.0, Distance);
-        float3 offset = normal1 * (strength * junction * normalFade);
-        float limit = .44 * saturate(dot(normalize(Normal), Sun));
+        float3 offset = normal1 * (strength * normalFade);
+        float limit = .44 * saturate(dot(surface, Sun));
         OutGradient -= offset * min(1.0, limit * rsqrt(max(dot(offset, offset), 1e-8)));
     }
 }
