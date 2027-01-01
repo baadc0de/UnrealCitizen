@@ -10,7 +10,7 @@ def cliff_band(index):
     float3 phase{index} = WSFracDemote(WSMultiply(LWCPosition, 1.0 / {metres * 100 * denominator}.0));
     float2x2 rotate{index} = float2x2({a}, {-b}, {b}, {a});
     cliff.read(RockDetail, RockDetailSampler, phase{index}, DX, DY, rotate{index},
-               1.0 / {metres * 100 * denominator}.0, projection, warp * {1 if index == 0 else 2},
+               1.0 / {metres * 100 * denominator}.0, projection, warp{index},
                stone{index}, normal{index});
     """
 
@@ -23,7 +23,7 @@ OutWeights = Weights;
 if (Distance < 1600.0 || Distance >= 360000.0) return 1.0;
 
 float nearFade = smoothstep(1600.0, 7000.0, Distance);
-float rockFade = nearFade * (1.0 - smoothstep(85000.0, 240000.0, Distance));
+float rockFade = nearFade * (1.0 - smoothstep(115000.0, 320000.0, Distance));
 float coverFade = nearFade * (1.0 - smoothstep(110000.0, 360000.0, Distance));
 float slope = 1.0 - saturate(dot(Up, Normal));
 float frost = 1.0 - smoothstep(75.0 / 255.0, 120.0 / 255.0, Climate.y);
@@ -37,7 +37,7 @@ float3 fineUV = WSFracDemote(WSMultiply(LWCPosition, 1.0 / 4100.0));
 fineUV = fineUV.yzx + .018 * coarse.gba;
 float4 fine = Relief.SampleGrad(ReliefSampler, fineUV, DX.yzx / 4100.0, DY.yzx / 4100.0) * 2.0 - 1.0;
 
-float windPhase = 6.2831853 * (fineUV.z * 11.0 + 1.48 * coarse.a + .45 * coarse.b + .58 * fine.a);
+float windPhase = 6.2831853 * (fineUV.z * 11.0 + 1.12 * coarse.a + .48 * coarse.b + .21 * fine.a);
 float wind, windSlope;
 sincos(windPhase, wind, windSlope);
 float windFilter = 1.0 - smoothstep(.16, .48, max(abs(DX.x), abs(DY.x)) * (11.0 / 4100.0));
@@ -48,7 +48,7 @@ float loose = Weights.y * (1.0 - snow);
 float3 uphill = Up - Normal * dot(Up, Normal);
 float3 streak = fine.rgb - .88 * uphill * dot(fine.rgb, uphill) / (.04 + dot(uphill, uphill));
 float3 detail = coverFade * (vegetation * (2.1 * fine.rgb + .35 * coarse.rgb) + .32 * loose * streak);
-detail += windSlope * windWeight * (float3(.19, 0, 0) + .11 * coarse.rgb + .06 * fine.rgb);
+detail += windSlope * windWeight * (float3(.19, 0, 0) + .08 * coarse.rgb + .025 * fine.rgb);
 float contrast = .036 * wind * windWeight + coverFade * (vegetation * (.25 * fine.a + .07 * coarse.a) + loose * .10 * fine.a);
 
 struct Cliff {
@@ -73,31 +73,39 @@ struct Cliff {
     }
 };
 Cliff cliff;
-float exposed = Weights.z * smoothstep(.045, .19, slope);
+float exposed = .30 + .70 * smoothstep(.035, .19, slope);
 [branch]
-if (exposed > .013 && rockFade > .001) {
+if (Weights.z * exposed > .035 && rockFade > .001) {
     float3 faces = abs(Normal);
     int smallest = faces.x <= min(faces.y, faces.z) ? 0 : (faces.y <= faces.z ? 1 : 2);
     float maximum = max(faces.x, max(faces.y, faces.z));
     float junction = 1.0 - smoothstep(.77, .97, faces[smallest] / maximum);
-    float3 projection = smoothstep(.60, .98, faces / maximum);
+    float3 projection = smoothstep(.74, .98, faces / maximum);
     projection[smallest] = 0;
     projection /= dot(projection, 1.0);
-    float3 warp = .27 * coarse.rgb + .13 * coarse.a + .12 * fine.rgb;
-    float2 stone0, stone1;
-    float3 normal0, normal1;
-    CLIFF_READS
-
-    float relief = (.76 * stone0.x + .34 * stone1.x) * junction;
+    // Keep the warp slower than either cliff projection so it bends the joints
+    // without folding the rock image back on itself.
+    float3 drift = sin(6.2831853 * (coarseUV.yzx + .12 * sin(6.2831853 * coarseUV.zxy)));
+    float3 warp0 = .23 * drift + .043 * coarse.rgb;
+    float3 warp1 = .37 * drift + .055 * coarse.rgb + .021 * fine.rgb;
+    float fineFade = 1.0 - smoothstep(55000.0, 155000.0, Distance);
+    float2 stone0, stone1 = 0;
+    float3 normal0, normal1 = 0;
+    CLIFF_COARSE
+    [branch]
+    if (fineFade > .001) {
+        CLIFF_FINE
+    }
+    float relief = (.76 * stone0.x + .27 * stone1.x * fineFade) * junction;
     float land = max(1.0 - Weights.w, .001);
     float rock = Weights.z / land;
     float tear = 4.0 * rock * (1.0 - rock) * rockFade;
-    float shift = land * (saturate(rock + tear * (.60 * (rock - .5) + .46 * relief)) - rock);
+    float shift = land * (saturate(rock + tear * (1.45 * (rock - .5) + .38 * relief)) - rock);
     OutWeights.xy -= shift * Weights.xy / max(Weights.x + Weights.y, .001);
     OutWeights.z += shift;
-    float strength = rockFade * smoothstep(.045, .19, slope) * OutWeights.z;
-    detail -= strength * junction * (1.85 * normal0 + .72 * normal1);
-    contrast += strength * (junction * (.27 * stone0.y + .15 * stone1.y) + .10 * coarse.a);
+    float strength = rockFade * exposed * OutWeights.z;
+    detail -= strength * junction * (1.57 * normal0 + .37 * normal1 * fineFade);
+    contrast += strength * (junction * (.39 * stone0.y + .14 * stone1.y * fineFade + .13 * stone0.x) + .14 * coarse.a);
 
     // Only the generator's limestone has bedding. Weathered breaks mask the
     // step-shaped edges, leaving wider debris shelves between the ledges.
@@ -116,4 +124,4 @@ if (exposed > .013 && rockFade > .001) {
 OutGradient = detail;
 OutRoughness = contrast * .16;
 return 1.0 + contrast;
-""".replace("CLIFF_READS", "".join(cliff_band(i) for i in range(len(CLIFF_BANDS))))
+""".replace("CLIFF_COARSE", cliff_band(0)).replace("CLIFF_FINE", cliff_band(1))
