@@ -268,7 +268,7 @@ UVolumeTexture* PrepareMidRelief(FString& Error)
 
 UTexture2D* PrepareRockDetail(const FSCBuiltGroundArrays& Arrays, int32 Slice, FString& Error)
 {
-    const auto& Source = Arrays.Color->GetPartial<FTextureBuildData>().Source;
+    auto& Source = Arrays.Color->GetPartial<FTextureBuildData>().Source;
     const int32 Edge = Source.GetSizeX();
     const int64 Count = int64(Edge) * Edge;
     const int64 RequiredBytes = int64(Slice + 1) * Count * sizeof(FColor);
