@@ -177,7 +177,7 @@ The cache budget is **~550–650 MB** for the first 3 biomes and **~0.9–1.1 GB
 The first native forest export took 16.37 s on the shared machine. The kit uses authored LOD 2, filters non-cover quad impostors,
 and drops one texture mip. Full-resolution grass coverage masks add 1 MiB to the 96.6 MiB first export.
 The viewer instances the kit's contact shapes for rocks and trunks. Cover and plants shorter than the archive's standing capsule
-are passable. Leaving a biome destroys its terrain and scatter and schedules collection of their transient assets.
+are passable. Leaving a biome destroys its terrain and scatter and schedules a full purge of their transient assets.
 Full-detail plant variants took over 12 s each to build in the editor host. The changed sources compiled individually for the
 Win64 viewer game target. The rendering witness ran in the editor host with `-game`.
 
