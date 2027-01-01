@@ -375,6 +375,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn viewer_tile_repeats_height_paint_and_instances() {
+        let valley = Valley::parse(
+            include_bytes!("../tests/fixtures/key.json"),
+            include_bytes!("../tests/fixtures/kit_min/kit.json"),
+        ).unwrap();
+        let bake = || {
+            let patch = PatchTerrain::small(Landscape::Fluvial, valley.key.seed);
+            let terrain = Terrain::viewer_patch(&valley.key, &valley.kit, &patch);
+            let grid = Grid::Ring;
+            let spec = terrain.spec(grid);
+            let [ix, iy] = [4, 5];
+            let mut out = Vec::new();
+            for y in iy * spec.tile_quads..=(iy + 1) * spec.tile_quads {
+                for x in ix * spec.tile_quads..=(ix + 1) * spec.tile_quads {
+                    out.extend(terrain.height(grid, x, y).to_le_bytes());
+                    out.extend(terrain.weights(grid, x, y));
+                }
+            }
+            let mut placement = Placement::new(terrain, &valley.kit);
+            for instance in placement.tile(grid, ix, iy).unwrap() {
+                instance.append(&mut out);
+            }
+            out
+        };
+        let first = bake();
+        assert!(first.len() > 65 * 65 * 8, "the tile should contain instances");
+        assert_eq!(first, bake());
+        assert_eq!(
+            blake3::hash(&first).to_hex().as_str(),
+            "108e32528954056c052ead25631a254c48d3f0efc0af487ad6b459d495b54ac8",
+        );
+    }
+
+    #[test]
     fn same_level_crowns_drop_both_blocking_logs() {
         let key = include_bytes!("../tests/fixtures/key.json");
         let mut kit: serde_json::Value =

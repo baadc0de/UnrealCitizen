@@ -205,7 +205,10 @@ fn cubic([a, b, c, d]: [i64; 4], remainder: i32, step: i32) -> i64 {
 #[test]
 #[ignore]
 fn height_witness() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/hills");
+    let dir = std::env::var_os("UC_HILLS_WITNESS_DIR").map_or_else(
+        || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/hills"),
+        std::path::PathBuf::from,
+    );
     std::fs::create_dir_all(&dir).unwrap();
     for (name, landscape) in [
         ("before", None),

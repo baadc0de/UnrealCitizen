@@ -50,7 +50,7 @@ pub struct LocalSquare {
 }
 
 /// A square of `first_cells * 256` metres at 16 m and a centred refinement at 8 m. The outer sides
-/// are drainage boundaries. Crop inside them for a terrain patch.
+/// are drainage boundaries. Use at least three first cells and crop inside the boundaries for a terrain patch.
 pub fn local_square<E>(
     landscape: Landscape,
     seed: u64,
