@@ -478,6 +478,9 @@ public:
     /** Broadcast on the same changes (game thread). */
     FSCOnVehiclesChanged OnVehiclesChanged;
     FSCVehicleInstances* GetVehicleInstanceSet() const { return VehicleInstances.Get(); }
+    /** Offline /render takes over Outdoors->UpdateView per captured frame so rain & shelter never lag a frame. */
+    void SetOutdoorsCaptureDriven(bool bDriven) { bOutdoorsCaptureDriven = bDriven; }
+    void SyncOutdoorsForCapture(const FVector& Eye);
 
 private:
     bool Tick(float DeltaSeconds);
@@ -624,6 +627,7 @@ private:
     void UnloadShipLevel();
     TWeakObjectPtr<ASCVehicle> Environment;
     TSharedPtr<FSCOutdoors> Outdoors; // while the ship stands there; Environment is empty then
+    bool bOutdoorsCaptureDriven = false; // offline /render drives Outdoors->UpdateView per rendered frame
     /** What the orbit camera keeps in front of: the hangar, or the ground outdoors. */
     AActor* OrbitObstacle() const;
     void StepPlayerKit(bool bBlocking);

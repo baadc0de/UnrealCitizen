@@ -4,6 +4,7 @@ mod maps;
 mod parallel;
 mod rivers;
 mod root;
+mod surface;
 use crate::{
     BakeError, Body, Pieces, Progress,
     climate::RAIN_TILE,
@@ -147,6 +148,7 @@ pub(crate) struct Ground {
     piece_inv_metric: Box<[[i16; 4]; PIECE_METRIC_LEN]>,
     map: Vec<Texel>,
     rain: Vec<u8>,
+    land: Vec<u8>,
     choice: Vec<u32>,
     pieces: Arc<Pieces>,
     hops: [[FaceEdge; 4]; 6],
@@ -433,6 +435,7 @@ impl Ground {
             piece_inv_metric,
             map: Vec::new(),
             rain: Vec::new(),
+            land: Vec::new(),
             choice: Vec::new(),
             pieces,
             hops: hops(),
@@ -512,6 +515,7 @@ impl Ground {
         let maps::Maps {
             h,
             rain,
+            land,
             water,
             amp,
             cut,
@@ -519,6 +523,8 @@ impl Ground {
             ..
         } = baked;
         self.rain = rain;
+        self.land = land;
+        self.coast_distances(progress)?;
         let n = self.texels as i64;
         let stride = self.stride;
         let mut map = vec![Texel::default(); 6 * stride * stride];
@@ -1356,6 +1362,7 @@ impl Ground {
         let at = self.on_face(q, Self::home(q));
         let rows = self.rows(&at);
         let mut fields = crate::SurfaceFields::default();
+        self.sample_land(&at, &mut fields);
         let fine = self.height::<true>(&at, q, 16, &rows, &mut fields);
         let middle = self.height::<false>(&at, q, 13, &rows, &mut fields);
         let coarse = self.base(&rows, at.x, at.y, false);
@@ -1585,6 +1592,8 @@ impl Ground {
             d += limited(tiny);
         }
         if FIELDS {
+            fields.flow = (mix(|t| t.water) >> 8) as u8;
+            fields.meso = ((far + mid) >> 17) as i8;
             fields.over_river_mm = (over * 60_000 / (255 << 8)) as u32;
             fields.bed_distance_mm = beds.distance_mm;
             fields.wall_q16 = steep_here as u32;
@@ -1661,6 +1670,7 @@ pub(crate) struct CachedGround {
     pub(crate) map: Vec<Texel>,
     pub(crate) tilt: Vec<u8>,
     pub(crate) rain: Vec<u8>,
+    pub(crate) land: Vec<u8>,
     pub(crate) choice: Vec<u32>,
 }
 
@@ -1731,6 +1741,7 @@ impl Ground {
         ground.map = cached.map;
         ground.tilt = cached.tilt;
         ground.rain = cached.rain;
+        ground.land = cached.land;
         ground.choice = cached.choice;
         ground.init_piece_tables(threads, progress)?;
         Ok(ground)
@@ -1738,6 +1749,10 @@ impl Ground {
 
     pub(crate) fn pieces(&self) -> &Arc<Pieces> {
         &self.pieces
+    }
+
+    pub(crate) fn land_map(&self) -> &[u8] {
+        &self.land
     }
 
     pub(crate) fn cached_arrays(&self) -> (&[Texel], &[u8], &[u8], &[u32]) {

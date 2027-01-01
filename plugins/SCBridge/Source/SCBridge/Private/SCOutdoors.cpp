@@ -155,6 +155,7 @@ void FSCOutdoors::SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double>
     SkyState.Weather.Drying = bAlreadyWet ? KeptDrying : (bRaining ? 0.f : 1.f);
     SkyState.Weather.RainIntensity = bAlreadyWet ? KeptRain : (bRaining ? 1.f : 0.f);
     SkyState.Weather.WeatherTime = KeptTime;
+    SkyState.Weather.WindCmS = StormWindCmS;
     SkyState.Weather.bNeedsShelter = bRaining || bAlreadyWet || SkyState.Weather.RainIntensity > 0.001f;
     if (AActor* Actor = Ground.Get(); Actor && Actor->GetWorld() && LastWeatherTimeSec < 0.0)
         LastWeatherTimeSec = Actor->GetWorld()->GetTimeSeconds();
@@ -164,7 +165,7 @@ void FSCOutdoors::SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double>
             Exposure->bEnabled = WeatherExposureBias[uint8(Weather)] != 0;
 }
 
-void FSCOutdoors::UpdateView(const FVector& Position)
+void FSCOutdoors::UpdateView(const FVector& Position, bool bImmediateShelter)
 {
     if (AActor* Actor = Ground.Get(); Actor && Actor->GetWorld())
     {
@@ -176,12 +177,14 @@ void FSCOutdoors::UpdateView(const FVector& Position)
         SkyState.Weather.Wetness = AdvanceWetness(SkyState.Weather.Wetness, bRaining, Dt);
         SkyState.Weather.Drying = AdvanceDrying(SkyState.Weather.Drying, bRaining, Dt);
         SkyState.Weather.RainIntensity = AdvanceRainIntensity(SkyState.Weather.RainIntensity, bRaining, Dt);
-        if (SkyState.Weather.Wetness > 0.001f || bRaining || FSCSkyShelter::GetWetnessOverride().Get(0.f) > 0.001f)
+        SkyState.Weather.WindCmS = StormWindCmS;
+        if (SkyState.Weather.Wetness > 0.001f || bRaining || FSCSkyShelter::GetWetnessOverride().Get(0.f) > 0.001f ||
+            FSCSkyPrecip::GetRainOverride().Get(0.f) > 0.001f)
             SkyState.Weather.WeatherTime += float(Dt);
         SkyState.Weather.bNeedsShelter = bRaining || SkyState.Weather.Wetness > 0.001f || SkyState.Weather.RainIntensity > 0.001f;
         Sky.UpdateWeather(SkyState.Weather);
     }
-    Sky.UpdateView(Position);
+    Sky.UpdateView(Position, bImmediateShelter);
     const float Bias = WeatherExposureBias[uint8(SkyState.Clouds.Weather)];
     if (Bias == 0) return;
     if (AActor* Actor = Ground.Get())
