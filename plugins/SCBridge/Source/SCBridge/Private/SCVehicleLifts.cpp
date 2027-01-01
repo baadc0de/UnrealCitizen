@@ -876,9 +876,11 @@ const FSCLiftPoint* ASCVehicle::FindLiftPoint(FVector Eye, FVector Direction, fl
             const USceneComponent* Carriage = Lift.CarriageAnchor.Get();
             const USceneComponent* Container = Lift.Anchor.IsValid() ? Lift.Anchor->GetAttachParent() : nullptr;
             if (!Carriage || !Container || Lift.GatewayDoors.IsEmpty()) continue;
+            const FTransform& ContainerFrame = Container->GetComponentTransform();
+            const FVector CarriageLocal = Lift.LocalAt(Lift.S);
             const auto StopAt = [&](int32 I) {
                 return Carriage->GetComponentLocation() +
-                    Container->GetComponentTransform().TransformVector(Lift.Stops[I].Local - Lift.LocalAt(Lift.S));
+                    ContainerFrame.TransformVector(Lift.Stops[I].Local - CarriageLocal);
             };
             const FVector First = StopAt(0);
             const FVector Shaft = StopAt(Lift.Stops.Num() - 1) - First;
@@ -888,8 +890,7 @@ const FSCLiftPoint* ASCVehicle::FindLiftPoint(FVector Eye, FVector Direction, fl
             if (EyeAlong <= 0 || EyeAlong >= Length) continue;
             const FVector Landing = StopAt(Stop);
             const FVector End = Eye + Axis * FVector::DotProduct(Landing - Eye, Axis);
-            // A room need not cover the shaft. A gateway separates its nearer end from the stretch toward the far end.
-            // Only a player on that shaft side is hidden from the outside call by the shut gateway.
+            // A room need not cover the shaft. The side with fewer stops is outside, and the lower side wins a tie.
             for (const FSCLiftDoor& Gate : Lift.GatewayDoors)
             {
                 const USCRigComponent* Rig = Gate.Rig.Get();
@@ -901,10 +902,19 @@ const FSCLiftPoint* ASCVehicle::FindLiftPoint(FVector Eye, FVector Direction, fl
                     if (auto* Solid = Cast<UPrimitiveComponent>(Part); Solid && Solid->IsCollisionEnabled() &&
                         Solid->GetCollisionResponseToChannel(ECC_Visibility) == ECR_Block)
                     {
-                        const double GateAlong = FVector::DotProduct(Solid->Bounds.Origin - First, Axis);
-                        if (GateAlong <= Length / 2 ? EyeAlong <= GateAlong : EyeAlong >= GateAlong) continue;
                         FHitResult Hit;
-                        if (Solid->LineTraceComponent(Hit, Eye, End, Params)) return true;
+                        if (!Solid->LineTraceComponent(Hit, Eye, End, Params)) continue;
+                        const double GateAlong = FVector::DotProduct(Solid->Bounds.Origin - First, Axis);
+                        int32 Before = 0, After = 0;
+                        for (int32 I = 0; I < Lift.Stops.Num(); ++I)
+                        {
+                            const double Along = FVector::DotProduct(StopAt(I) - First, Axis);
+                            Before += Along < GateAlong;
+                            After += Along > GateAlong;
+                        }
+                        const bool bOutsideBefore = Before < After ||
+                            (Before == After && FVector::DotProduct(Axis, Container->GetUpVector()) >= 0);
+                        if (bOutsideBefore ? EyeAlong > GateAlong : EyeAlong < GateAlong) return true;
                     }
             }
         }

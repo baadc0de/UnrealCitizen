@@ -1932,18 +1932,42 @@ bool FSCLiftCallPointTest::RunTest(const FString&)
     auto OffersFrom = [&](const FVector& From) {
         TArray<FSCPointInteraction> Seen;
         V->FindLiftPoint(From, Ship + Exterior.Local - From, 300, nullptr, nullptr, &Seen);
-        return Seen.Num();
+        return Seen;
     };
     const FVector UnderHatch = Ship + FVector(0, -100, 170);
-    TestEqual(TEXT("the outside button offers the upper floor below a shut belly hatch"), OffersFrom(UnderHatch), 2);
+    TestEqual(TEXT("the outside button offers the upper floor below a shut belly hatch"), OffersFrom(UnderHatch).Num(), 2);
     FSCLiftStop& Lower = V->Lifts[0]->Stops[0];
     const FVector SavedLower = Lower.Local;
     Lower.Local.Z = 600;
-    TestEqual(TEXT("the ground call works below a belly hatch and an elevated stop"), OffersFrom(UnderHatch), 2);
+    TestEqual(TEXT("the ground call works below a belly hatch and an elevated stop"), OffersFrom(UnderHatch).Num(), 2);
     Lower.Local = SavedLower;
     Belly->SetRelativeLocation(FVector(0, 0, 1020));
     Exterior.Local.Z = 1160;
-    TestEqual(TEXT("standing outside over the shut roof hatch allows the calls"), OffersFrom(Ship + FVector(0, -100, 1170)), 2);
+    TestEqual(TEXT("standing outside over the shut roof hatch allows the calls"), OffersFrom(Ship + FVector(0, -100, 1170)).Num(), 2);
+
+    // The 600i's belly hatch is just past the shaft midpoint, with two stops above it.
+    Exterior.Local.Z = SavedExterior.Local.Z;
+    const FVector ShaftSide = Ship + FVector(0, -180, 800);
+    const auto OnlyUpperFromShaft = [&] {
+        const auto Rows = OffersFrom(ShaftSide);
+        return Rows.Num() == 1 && Rows[0].Name == TEXT("Upper");
+    };
+    TArray<FSCLiftStop>& Stops = V->Lifts[0]->Stops;
+    FSCLiftStop Middle;
+    Middle.Index = 1;
+    Middle.Local = FVector(0, 0, 646);
+    Middle.S = 6.46;
+    Stops.Insert(Middle, 1);
+    ExteriorEndpoint.Links.Last().TargetSlot = TEXT("From Elevator call 2");
+    Belly->SetRelativeLocation(FVector(0, 0, 527));
+    TestTrue(TEXT("the three-stop belly hatch hides the ground row from the shaft"), OnlyUpperFromShaft());
+    TestEqual(TEXT("both rows appear from below the three-stop belly hatch"), OffersFrom(UnderHatch).Num(), 2);
+    Stops.RemoveAt(1);
+    ExteriorEndpoint.Links.Last().TargetSlot = TEXT("From Elevator call 1");
+    Belly->SetRelativeLocation(FVector(0, 0, 700));
+    TestTrue(TEXT("the two-stop hatch at 70 percent hides the ground row from the shaft"), OnlyUpperFromShaft());
+    TestEqual(TEXT("both rows appear from below the two-stop belly hatch"), OffersFrom(UnderHatch).Num(), 2);
+
     Belly->SetRelativeLocation(FVector(0, 0, 500));
     Exterior = SavedExterior;
     ExteriorEndpoint.Links.Pop();
