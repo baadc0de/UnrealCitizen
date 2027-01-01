@@ -462,15 +462,27 @@ bool FSCWeatherSnowTest::RunTest(const FString&)
     Tick(Outdoors, 400.0);
     if (Exposure)
         TestFalse(TEXT("blizzard starts without jumping to full exposure"), Exposure->bEnabled);
-    Outdoors.SetWeather(*Blizzard, false, {}, true);
-    TestEqual(TEXT("instant blizzard fills cover"), Amount(TEXT("SnowAmount")), 1.f);
-    Outdoors.SetSun(55.f, 0.f);
-    Tick(Outdoors, 410.0);
-    Outdoors.SetWeather(ESCSkyWeather::Clear, false);
-    Tick(Outdoors, 410.25);
-    if (Exposure)
-        TestTrue(TEXT("leaving blizzard keeps exposure while snow remains"), Exposure->bEnabled &&
-            Exposure->Settings.AutoExposureBias > USCViewerSettings::Get()->ExposureBias);
+    // What the picture gets, in stops: the volume's share of its bias.
+    const auto Applied = [&] {
+        return Exposure && Exposure->bEnabled
+            ? Exposure->BlendWeight * (Exposure->Settings.AutoExposureBias - USCViewerSettings::Get()->ExposureBias) : 0.f;
+    };
+    double Now = 410.0;
+    for (const ESCSkyWeather Next : {ESCSkyWeather::Clear, ESCSkyWeather::Broken, ESCSkyWeather::Storm})
+    {
+        Outdoors.SetWeather(*Blizzard, false, {}, true);
+        TestEqual(TEXT("instant blizzard fills cover"), Amount(TEXT("SnowAmount")), 1.f);
+        Outdoors.SetSun(55.f, 0.f);
+        Tick(Outdoors, Now);
+        const float Before = Applied();
+        TestTrue(TEXT("full snow in daylight brightens"), Before > 1.5f);
+        Outdoors.SetWeather(Next, false);
+        Tick(Outdoors, Now += 0.05);
+        TestNearlyEqual(TEXT("leaving blizzard does not jump"), Applied(), Before, 0.21f); // two stops a second for each share
+        Tick(Outdoors, Now += 5.0);
+        if (Next == ESCSkyWeather::Clear) TestTrue(TEXT("lying snow keeps its exposure under a clear sky"), Applied() > 0.9f);
+        Now += 1.0;
+    }
     Outdoors.SetWeather(ESCSkyWeather::Clear, false, {}, true);
     TestEqual(TEXT("instant clear removes cover"), Amount(TEXT("SnowAmount")), 0.f);
 

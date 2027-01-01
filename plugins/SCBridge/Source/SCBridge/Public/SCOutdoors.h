@@ -68,7 +68,7 @@ public:
 private:
     friend class FSCBiomePatchTeardownTest;
     void AdvanceWeather(double DeltaSec, bool bInstant = false);
-    void ApplyExposure(const FVector* Eye = nullptr);
+    void ApplyExposure(const FVector& Eye);
     FSCSky Sky;
     FSCSkyState SkyState;
     TWeakObjectPtr<AActor> Ground;
@@ -76,6 +76,7 @@ private:
     bool bBiomeFinished = false;
     double FloorHeight = 0;
     double LastWeatherTimeSec = -1.0;
-    float ExposureBias = 0.f;
+    // Stops: the clouds' share holds where clouds are above the eye, the snow's share as long as snow falls or lies.
+    float CloudBias = 0.f, SnowBias = 0.f;
     bool bSnowExposureTransition = false;
 };

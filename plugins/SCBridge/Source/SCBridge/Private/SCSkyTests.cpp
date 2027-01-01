@@ -383,12 +383,14 @@ bool FSCOutdoorsTest::RunTest(const FString&)
         Place.SetWeather(ESCSkyWeather::Storm, false);
         Place.UpdateView(FVector::ZeroVector);
         TestTrue(TEXT("storm preserves darker tones"), Exposure->bEnabled && Exposure->Settings.AutoExposureBias < USCViewerSettings::Get()->ExposureBias);
-        const float GroundWeight = Exposure->BlendWeight;
+        const auto Darker = [&] { return Exposure->bEnabled ? USCViewerSettings::Get()->ExposureBias - Exposure->Settings.AutoExposureBias : 0.f; };
+        const float OnTheGround = Darker();
         Place.UpdateView(FVector(0, 0, 320000));
-        TestTrue(TEXT("the bias fades through the cover"), Exposure->BlendWeight > 0 && Exposure->BlendWeight < GroundWeight);
+        TestTrue(TEXT("the bias fades through the cover"), Darker() > 0 && Darker() < OnTheGround);
         Place.UpdateView(FVector(0, 0, 700000));
-        TestEqual(TEXT("above the layer the bias is gone"), Exposure->BlendWeight, 0.f);
+        TestEqual(TEXT("above the layer the bias is gone"), Darker(), 0.f);
         Place.SetWeather(ESCSkyWeather::Clear, false);
+        Place.UpdateView(FVector::ZeroVector);
         TestFalse(TEXT("clear uses the viewer's exposure"), Exposure->bEnabled);
     }
     TestEqual(TEXT("leaving takes all of it along"), Test.Count<AActor>(), Before);

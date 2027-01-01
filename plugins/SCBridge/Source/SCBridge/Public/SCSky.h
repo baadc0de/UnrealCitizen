@@ -102,6 +102,8 @@ public:
     FSCSkyPrecip& GetPrecip() { return Precip; }
     const FSCSkyPrecip& GetPrecip() const { return Precip; }
     float CoverAbove(const FVector& Position) const;
+    /** 1 under the height where clouds can be, whether there are any or not, to 0 above it. */
+    float BelowClouds(const FVector& Position) const;
     /** The direction to the sun that is drawn after Shown when Wanted is asked for: Shown until the two are a step apart. */
     static FVector Step(const FVector& Shown, const FVector& Wanted);
     /** Physical scene-linear sky ambient radiance (cd/m2) from sun, sky light and cloud weather; strictly 0 at night. */

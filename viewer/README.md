@@ -437,14 +437,14 @@ opens by itself at start when the command line asks for no scene. The command li
 `-SCEnvironment=<container path> -SCLoad=<entity> -SCSkin=<index|default|name part>`. The viewer always imports from
 the archive through the local cache; it does not cook or stream cooked levels.
 
-**Outdoors** has open ground, a movable sun and four cloud weathers, the storm with rain (`SCSky.h`, `SCOutdoors.h`). The menu lists it
+**Outdoors** has open ground, a movable sun and six weathers: clear, broken cloud, closed deck, storm with rain, snow and blizzard (`SCSky.h`, `SCOutdoors.h`). The menu lists it
 since 2027-01-01; with `FSCOutdoors::bReleased` off only `-SCOutdoors` does, and a Shipping build refuses it. `-SCEnvironment=outdoors`,
-`sc.Environment outdoors` and RPC `/environment @{ folder = 'outdoors' }` open it too. `-SCWeather=<clear|broken|deck|storm>` goes before
+`sc.Environment outdoors` and RPC `/environment @{ folder = 'outdoors' }` open it too. `-SCWeather=<clear|broken|deck|storm|snow|blizzard>` goes before
 the saved weather. `-SCOutdoors=forest` starts in the forest, which the menu does not offer yet.
 
 The Sun panel sets the sun's height (55° at noon, 0° at sunset), its heading clockwise from the ship's nose, the weather and
 the cloud quality (Default or Low). The sun moves in 0.1° steps so shadow maps can be reused between steps. RPC `/sky` takes
-`sun_height`, `sun_heading`, `weather` (`clear`, `broken`, `deck` or `storm`), and the boolean `low_cloud_quality`. It returns
+`sun_height`, `sun_heading`, `weather` (`clear`, `broken`, `deck`, `storm`, `snow` or `blizzard`), and the boolean `low_cloud_quality`. It returns
 the selected settings. Set `cloud_time` to nonnegative seconds to hold cloud drift at that point for a capture. `save = $false`
 skips the immediate settings write.
 

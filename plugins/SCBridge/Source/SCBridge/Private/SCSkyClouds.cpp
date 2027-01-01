@@ -483,6 +483,11 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
     ShownClouds = Next;
 }
 
+float FSCSky::BelowClouds(const FVector& Position) const
+{
+    return 1.0 - FMath::SmoothStep(double(LayerBaseKm), double(LayerBaseKm + LayerHeightKm), Position * 1e-5 | CloudUp);
+}
+
 float FSCSky::CoverAbove(const FVector& Position) const
 {
     const auto* Data = WeatherCoverage.Get();
