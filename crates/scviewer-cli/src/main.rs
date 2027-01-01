@@ -60,7 +60,7 @@ enum Command {
     P4kMember(member::Options),
     /// Print a native unsigned 16-bit elevation window as CSV around a body-frame position.
     PlanetGrid(member::Grid),
-    /// Export a climate kit of plant, rock and ground assets from a valley key.
+    /// Export plant, rock and ground assets for a climate point (--key) or a whole body (--body).
     Kit(kit::Options),
     /// A particle effect with its emitters as JSON: `<GUID>|<library>.<effect>` (GUID optional).
     Effect {

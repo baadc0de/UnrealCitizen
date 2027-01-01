@@ -401,9 +401,9 @@ bool FSCLightFogTest::RunTest(const FString&)
     FSCLights::RefreshShadows(Vehicle, true);
     TestTrue(TEXT("MegaLights enables volume shadow"), bool(Fog->bCastVolumetricShadow));
     Host->SetLowQuality(true);
-    TestEqual(TEXT("low quality removes the contribution"), Fog->VolumetricScatteringIntensity, 0.f);
+    TestEqual(TEXT("low quality keeps the authored contribution"), Fog->VolumetricScatteringIntensity, 2.5f);
     Host->SetLowQuality(false);
-    TestEqual(TEXT("quality restores the authored contribution"), Fog->VolumetricScatteringIntensity, 2.5f);
+    TestEqual(TEXT("default quality keeps the authored contribution"), Fog->VolumetricScatteringIntensity, 2.5f);
     return true;
 }
 

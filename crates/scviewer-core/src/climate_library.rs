@@ -1,10 +1,14 @@
-//! Read V5 planet library records and select a kit at a climate point.
+//! Read V5 planet library records for point and whole-body kits.
 use crate::archive::Archive;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use starbreaker_p4k::MappedP4k;
 use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "body_kit.rs"]
+mod body_kit;
+use body_kit::BodyKit;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Key {
@@ -24,7 +28,10 @@ pub struct Key {
 pub(crate) struct Kit {
     version: u8,
     archive: String,
-    key: Key,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<Key>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<BodyKit>,
     gravity_um_s2: i64,
     pub meshes: Vec<crate::kit_export::Mesh>,
     species: Vec<Species>,
@@ -44,12 +51,12 @@ pub(crate) struct Kit {
     pub litter_luts: BTreeSet<String>,
     pub missing: Vec<Missing>,
     #[serde(skip)]
-    pub mesh_sources: BTreeMap<String, MeshSource>,
+    pub mesh_sources: BTreeMap<MeshKey, &'static str>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct MeshSource {
-    pub kind: &'static str,
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct MeshKey {
+    pub path: String,
     pub material: Option<String>,
 }
 
@@ -64,6 +71,8 @@ pub(crate) struct Ground {
     pub smoothness: Option<String>,
     pub height: Option<String>,
     pub tile_mm: Option<i32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    texture_sets: Vec<String>,
     #[serde(skip)]
     pub texture: String,
     #[serde(skip)]
@@ -71,6 +80,83 @@ pub(crate) struct Ground {
 }
 
 impl Kit {
+    fn new(archive: &str, body: &Value) -> Result<Self> {
+        let gravity = body
+            .pointer("/tSphere/physProperties/fGravity")
+            .and_then(Value::as_f64)
+            .context("body has no fGravity")?;
+        Ok(Self {
+            version: 1,
+            archive: archive.to_owned(),
+            key: None,
+            body: None,
+            gravity_um_s2: -(gravity.abs() * PPM).round() as i64,
+            meshes: Vec::new(),
+            species: Vec::new(),
+            rocks: Vec::new(),
+            ground: Vec::new(),
+            ground_tint_srgb: None,
+            cover_tint_srgb: None,
+            litter_tint_srgb: None,
+            bedrock_slope_mdeg: body
+                .pointer("/tSphere/fBedrockSlopeCutoff")
+                .and_then(Value::as_f64)
+                .filter(|&v| (0.0..=1.0).contains(&v))
+                .map(|v| scaled((1.0 - v).acos().to_degrees(), MM)),
+            cover_luts: BTreeSet::new(),
+            litter_luts: BTreeSet::new(),
+            missing: Vec::new(),
+            mesh_sources: BTreeMap::new(),
+        })
+    }
+
+    fn index_meshes(&mut self) -> Result<()> {
+        let variants = self
+            .species
+            .iter()
+            .flat_map(|s| s.variants.iter().map(|v| (v, "plant")))
+            .chain(self.rocks.iter().map(|r| (&r.variants[0], "rock")));
+        for (variant, kind) in variants {
+            ensure!(
+                self.mesh_sources
+                    .insert(variant.source.clone(), kind)
+                    .is_none_or(|old| old == kind),
+                "mesh {} is both a plant and a rock",
+                variant.source.path
+            );
+        }
+        if self.version == 1 {
+            let mut paths = BTreeSet::new();
+            for source in self.mesh_sources.keys() {
+                ensure!(
+                    paths.insert(&source.path),
+                    "mesh {} has conflicting kit materials",
+                    source.path
+                );
+            }
+        }
+        let indices: BTreeMap<_, _> = self.mesh_sources.keys().zip(0..).collect();
+        for variant in self
+            .species
+            .iter_mut()
+            .flat_map(|s| &mut s.variants)
+            .chain(self.rocks.iter_mut().flat_map(|r| &mut r.variants))
+        {
+            variant.mesh = indices[&variant.source];
+        }
+        self.cover_luts = self
+            .species
+            .iter()
+            .filter_map(|s| s.cover_lut.clone())
+            .collect();
+        self.litter_luts = self
+            .species
+            .iter()
+            .filter_map(|s| s.litter_lut.clone())
+            .collect();
+        Ok(())
+    }
+
     /// Add a resolved sand layer for planet prep, outside the valley's climate selection.
     pub(crate) fn add_sand(&mut self, body: &Value) -> Result<()> {
         let sand = |surface: &str| {
@@ -109,6 +195,7 @@ impl Kit {
             smoothness: None,
             height: None,
             tile_mm,
+            texture_sets: Vec::new(),
         });
         Ok(())
     }
@@ -123,6 +210,8 @@ pub(crate) struct Missing {
 #[derive(Serialize)]
 struct Species {
     guid: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    shared_dry: bool,
     limits: SpeciesLimits,
     no_soils: u64,
     no_regions: u64,
@@ -148,7 +237,8 @@ struct Growth {
 struct Rock {
     guid: String,
     limits: RockLimits,
-    chance_ppm: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chance_ppm: Option<i32>,
     variants: [Variant; 1],
 }
 
@@ -156,11 +246,15 @@ struct Rock {
 struct Variant {
     mesh: usize,
     #[serde(skip)]
-    mesh_id: String,
+    source: MeshKey,
     size_mm: i32,
     weight: u32,
     stages: [u32; 2],
     cover: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    harvestable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spawn_on_water: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     biome_tag: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -173,8 +267,6 @@ struct Variant {
     turn_max_mdeg: [i32; 3],
     turn_step_mdeg: [i32; 3],
     slope_align_ppm: i32,
-    #[serde(skip)]
-    material: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -210,7 +302,7 @@ fn scaled(value: f64, scale: f64) -> i32 {
     (value * scale).round() as i32
 }
 
-fn asset_path(value: &str) -> String {
+pub(crate) fn asset_path(value: &str) -> String {
     let path = value
         .replace('\\', "/")
         .trim_start_matches('/')
@@ -413,7 +505,16 @@ impl Variant {
             .map(|[_, top]| scaled(size * top / 2., MM));
         Some(Self {
             mesh: 0,
-            mesh_id: asset_path(&geom),
+            source: MeshKey {
+                path: asset_path(&geom),
+                material: material.filter(|m| !m.is_empty()).map(|m| {
+                    let mut path = asset_path(&m);
+                    if !path.ends_with(".mtl") {
+                        path.push_str(".mtl");
+                    }
+                    path
+                }),
+            },
             size_mm: scaled(size, MM),
             weight: if plant {
                 r.get("VariantProportion")?
@@ -426,6 +527,8 @@ impl Variant {
                 [0, 0]
             },
             cover,
+            harvestable: false,
+            spawn_on_water: None,
             biome_tag,
             canopy_mm,
             litter,
@@ -437,13 +540,6 @@ impl Variant {
             turn_max_mdeg: min.map(|v| scaled(-v, MM)),
             turn_step_mdeg: turn(r.get("vRandomRotationQuantization")?).map(|v| scaled(v, MM)),
             slope_align_ppm: scaled(r.get("fSlopeAlignmentAmount")?, PPM),
-            material: material.filter(|m| !m.is_empty()).map(|m| {
-                let mut path = asset_path(&m);
-                if !path.ends_with(".mtl") {
-                    path.push_str(".mtl");
-                }
-                path
-            }),
         })
     }
 }
@@ -460,14 +556,15 @@ fn growth_mode(r: &mut Fields<'_>, field: &str) -> Option<&'static str> {
     }
 }
 
-fn species(guid: String, r: &mut Fields<'_>, key: &Key) -> Option<Species> {
+fn species(guid: String, r: &mut Fields<'_>, key: Option<&Key>) -> Option<Species> {
     let limits = SpeciesLimits::read(r)?;
     let no_soils: u64 = r.get("soilExclusionMask")?;
     let no_regions: u64 = r.get("seedExclusionMask")?;
-    if (no_soils >> key.soil) & 1 != 0
-        || (no_regions >> key.region) & 1 != 0
-        || limits.vitality(key) < 0.4
-    {
+    if key.is_some_and(|key| {
+        (no_soils >> key.soil) & 1 != 0
+            || (no_regions >> key.region) & 1 != 0
+            || limits.vitality(key) < 0.4
+    }) {
         return None;
     }
     let variants: Vec<_> = r
@@ -481,9 +578,16 @@ fn species(guid: String, r: &mut Fields<'_>, key: &Key) -> Option<Species> {
                 value,
                 missing: r.missing,
             };
-            (v.get::<String>("ePromotionType")? != "eHarvestable")
-                .then(|| Variant::read(&mut v, true))
-                .flatten()
+            let harvestable = v.get::<String>("ePromotionType")? == "eHarvestable";
+            if harvestable && key.is_some() {
+                return None;
+            }
+            let mut variant = Variant::read(&mut v, true)?;
+            if key.is_none() {
+                variant.harvestable = harvestable;
+                variant.spawn_on_water = v.get("bSpawnOceanSurface");
+            }
+            Some(variant)
         })
         .collect();
     if variants.is_empty() {
@@ -497,6 +601,7 @@ fn species(guid: String, r: &mut Fields<'_>, key: &Key) -> Option<Species> {
     };
     Some(Species {
         guid,
+        shared_dry: false,
         limits,
         no_soils,
         no_regions,
@@ -544,13 +649,11 @@ fn species(guid: String, r: &mut Fields<'_>, key: &Key) -> Option<Species> {
     })
 }
 
-fn rock(guid: String, r: &mut Fields<'_>, bins: &[f64]) -> Option<Rock> {
+fn rock(guid: String, r: &mut Fields<'_>, point_bins: Option<&[f64]>) -> Option<Rock> {
     let [min, max] = r.range("fAggregateSize", "fAggregateSizeMax")?;
-    if min > 0.5 || r.get::<String>("ePromotionType")? == "eHarvestable" {
+    if (point_bins.is_some() && min > 0.5) || r.get::<String>("ePromotionType")? == "eHarvestable" {
         return None;
     }
-    // The geology probabilities divide the normalized aggregate size into equal bins.
-    let bin = ((min * bins.len() as f64) as usize).min(bins.len() - 1);
     let variant = Variant::read(r, false)?;
     Some(Rock {
         guid,
@@ -559,13 +662,18 @@ fn rock(guid: String, r: &mut Fields<'_>, bins: &[f64]) -> Option<Rock> {
             rock_ppm: Limit::symmetric([min, max], PPM, 0.5),
             slope_mdeg: Limit::symmetric(r.get("vSlopeRangeDeg")?, MM, 0.),
         },
-        chance_ppm: if variant.cover {
-            PPM as i32
-        } else {
-            scaled(bins[bin], PPM)
-        },
+        chance_ppm: point_bins.map(|bins| rock_chance(min, variant.cover, bins)),
         variants: [variant],
     })
+}
+
+fn rock_chance(min: f64, cover: bool, bins: &[f64]) -> i32 {
+    if cover {
+        return PPM as i32;
+    }
+    // The geology probabilities divide the normalized aggregate size into equal bins.
+    let bin = ((min * bins.len() as f64) as usize).min(bins.len() - 1);
+    scaled(bins[bin], PPM)
 }
 
 #[derive(Default)]
@@ -575,21 +683,22 @@ impl Library {
     pub fn from_archive(p4k: &MappedP4k) -> Result<Self> {
         let mut library = Self::default();
         for entry in p4k.entries() {
-            let path = entry.name.replace('\\', "/");
-            let lower = path.to_ascii_lowercase();
-            if lower.starts_with("data/libs/planets/")
-                && lower.rsplit_once('.').is_some_and(|(_, ext)| {
-                    matches!(
-                        ext,
-                        "climasset"
-                            | "geoasset"
-                            | "geology"
-                            | "soil"
-                            | "geotextureset"
-                            | "soiltextureset"
-                    )
-                })
-            {
+            if entry.name.rsplit_once('.').is_some_and(|(_, ext)| {
+                ext.eq_ignore_ascii_case("climasset")
+                    || (entry
+                        .name
+                        .get(.."data/libs/planets/".len())
+                        .is_some_and(|prefix| {
+                            prefix
+                                .replace('\\', "/")
+                                .eq_ignore_ascii_case("data/libs/planets/")
+                        })
+                        && matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "geoasset" | "geology" | "soil" | "geotextureset" | "soiltextureset"
+                        ))
+            }) {
+                let path = entry.name.replace('\\', "/");
                 library.insert(&path, parse_json(&p4k.read(entry)?, &path)?)?;
             }
         }
@@ -654,10 +763,6 @@ impl Library {
         let climate = source
             .get::<BTreeSet<String>>("uniqueClimateAssetsGUIDs")
             .context("body has no climate assets")?;
-        let gravity = body
-            .pointer("/tSphere/physProperties/fGravity")
-            .and_then(Value::as_f64)
-            .context("body has no fGravity")?;
         let mut species_list = Vec::new();
         for guid in climate
             .into_iter()
@@ -669,7 +774,7 @@ impl Library {
                 &guid,
                 "uniqueClimateAssetsGUIDs",
                 &mut missing_fields,
-            ) && let Some(s) = species(guid, &mut r, &key)
+            ) && let Some(s) = species(guid, &mut r, Some(&key))
             {
                 species_list.push(s);
             }
@@ -698,7 +803,7 @@ impl Library {
                 {
                     if let Some(mut r) =
                         self.record("geoasset", &guid, "scatteredAssets", &mut missing_fields)
-                        && let Some(rock) = rock(guid, &mut r, &bins)
+                        && let Some(rock) = rock(guid, &mut r, Some(&bins))
                     {
                         rocks.push(rock);
                     }
@@ -730,66 +835,14 @@ impl Library {
         ground.sort_by(|a, b| a.texture_set.cmp(&b.texture_set));
         let mut seen_layers = BTreeSet::new();
         ground.retain(|layer| seen_layers.insert(layer.layer));
-        let mut mesh_sources = BTreeMap::new();
-        let variants = species_list
-            .iter()
-            .flat_map(|s| s.variants.iter().map(|v| (v, "plant")))
-            .chain(rocks.iter().map(|r| (&r.variants[0], "rock")));
-        for (variant, kind) in variants {
-            let source = MeshSource {
-                kind,
-                material: variant.material.clone(),
-            };
-            ensure!(
-                mesh_sources
-                    .insert(variant.mesh_id.clone(), source.clone())
-                    .is_none_or(|old| old == source),
-                "mesh {} has conflicting kit materials or kinds",
-                variant.mesh_id
-            );
-        }
-        let mesh_indices: BTreeMap<_, _> = mesh_sources
-            .keys()
-            .enumerate()
-            .map(|(i, id)| (id, i))
-            .collect();
-        for variant in species_list
-            .iter_mut()
-            .flat_map(|s| &mut s.variants)
-            .chain(rocks.iter_mut().flat_map(|r| &mut r.variants))
-        {
-            variant.mesh = mesh_indices[&variant.mesh_id];
-        }
-        let cover_luts = species_list
-            .iter()
-            .filter_map(|s| s.cover_lut.clone())
-            .collect();
-        let litter_luts = species_list
-            .iter()
-            .filter_map(|s| s.litter_lut.clone())
-            .collect();
-        Ok(Kit {
-            version: 1,
-            archive: archive.to_owned(),
-            gravity_um_s2: -(gravity.abs() * PPM).round() as i64,
-            key,
-            meshes: Vec::new(),
-            species: species_list,
-            rocks,
-            ground,
-            ground_tint_srgb: None,
-            cover_tint_srgb: None,
-            litter_tint_srgb: None,
-            bedrock_slope_mdeg: body
-                .pointer("/tSphere/fBedrockSlopeCutoff")
-                .and_then(Value::as_f64)
-                .filter(|&v| (0.0..=1.0).contains(&v))
-                .map(|v| scaled((1.0 - v).acos().to_degrees(), MM)),
-            cover_luts,
-            litter_luts,
-            missing: missing_fields,
-            mesh_sources,
-        })
+        let mut kit = Kit::new(archive, body)?;
+        kit.key = Some(key);
+        kit.species = species_list;
+        kit.rocks = rocks;
+        kit.ground = ground;
+        kit.missing = missing_fields;
+        kit.index_meshes()?;
+        Ok(kit)
     }
 
     fn ground(
@@ -865,6 +918,7 @@ impl Library {
                 smoothness: None,
                 height: None,
                 tile_mm: r.get("tileSize").map(|v| scaled(v, MM)),
+                texture_sets: Vec::new(),
             });
         }
     }
@@ -900,8 +954,11 @@ fn ground_tint(data: &Value, key: &Key) -> Option<[u8; 3]> {
     Some([r, g, b])
 }
 
-pub(crate) fn read_body(p4k: &MappedP4k, key: &Key) -> Result<(Value, Option<[u8; 3]>)> {
-    let body = &key.body;
+pub(crate) fn read_body(
+    p4k: &MappedP4k,
+    body: &str,
+    key: Option<&Key>,
+) -> Result<(Value, Option<[u8; 3]>)> {
     let bytes = Archive::read(p4k, body)?;
     let zip = starbreaker_p4k::P4kArchive::from_bytes(&bytes)?;
     let body_path = body.replace('\\', "/");
@@ -932,7 +989,7 @@ pub(crate) fn read_body(p4k: &MappedP4k, key: &Key) -> Result<(Value, Option<[u8
             let value = parse_json(&data[..=end], &wanted)?;
             ensure!(general.is_none(), "{wanted} has several JSON chunks");
             if let Some(data) = value.get("data") {
-                tint = ground_tint(data, key);
+                tint = key.and_then(|key| ground_tint(data, key));
                 general = data.get("General").cloned();
             }
         }

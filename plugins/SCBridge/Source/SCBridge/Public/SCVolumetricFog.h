@@ -75,7 +75,7 @@ public:
 private:
     void Refresh();
     void Release();
-    void RefreshHaze(IConsoleVariable* = nullptr);
+    void RefreshHaze(IConsoleVariable*);
     void RefreshStrength(IConsoleVariable*);
 
     TOptional<FSCVolumetricFogSky> Sky;
