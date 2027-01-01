@@ -35,7 +35,7 @@ fn kit_ground_tint_samples_the_body_lut_in_temperature_rows() -> Result<()> {
     Ok(())
 }
 
-fn synthetic_kit(with_peers: bool) -> Result<(Key, Kit)> {
+fn synthetic_library(with_peers: bool) -> Result<(Key, Value, Library)> {
     let key: Key = serde_json::from_value(json!({
         "seed": 2, "body": "sample.socpak", "geology": 0, "soil": 0, "region": 0,
         "height_mm": 5000, "temperature_mc": 10000, "rain_mm": 100,
@@ -114,8 +114,51 @@ fn synthetic_kit(with_peers: bool) -> Result<(Key, Kit)> {
         value["GUID"] = json!(guid);
         library.insert(&path, value)?;
     }
-    let kit = library.select(key.clone(), "synthetic", &body)?;
-    Ok((key, kit))
+    Ok((key, body, library))
+}
+
+fn synthetic_kit(with_peers: bool) -> Result<(Key, Kit)> {
+    let (key, body, library) = synthetic_library(with_peers)?;
+    Ok((key.clone(), library.select(key, "synthetic", &body)?))
+}
+
+#[test]
+fn kit_keeps_distinct_materials_on_the_same_mesh() -> Result<()> {
+    let (key, body, mut library) = synthetic_library(false)?;
+    let plant = &mut library
+        .0
+        .get_mut(&("climasset".into(), "a".into()))
+        .unwrap()
+        .1;
+    let mut variant = plant["subAssets"][0].clone();
+    variant["matPath"] = json!("objects/second");
+    plant["subAssets"].as_array_mut().unwrap().push(variant);
+    let mut kit = library.select(key, "synthetic", &body)?;
+    let variants = &kit.species[0].variants;
+    assert_eq!(kit.mesh_sources.len(), 3);
+    assert_ne!(variants[0].mesh, variants[1].mesh);
+    let scene = serde_json::to_vec(&json!({"interiors": [{"placements": [
+        {"cgf_path": "data/objects/a.cgf", "mesh_asset": "rock.glb"},
+        {"cgf_path": "data/objects/example.cgf", "mesh_asset": "tree.glb", "material_sidecar": "first.json"},
+        {"cgf_path": "data/objects/example.cgf", "mesh_asset": "tree.glb", "material_sidecar": "second.json",
+         "material_path": "Data/Objects/Second.mtl"}
+    ]}]}))?;
+    let glb = synthetic_glb(true, 3.)?;
+    crate::kit_export::complete_meshes(
+        &mut kit,
+        &BTreeMap::from([
+            ("packages/kit/scene.json".into(), scene.as_slice()),
+            ("rock.glb".into(), glb.as_slice()),
+            ("tree.glb".into(), glb.as_slice()),
+            ("first.json".into(), br#"{}"#.as_slice()),
+            ("second.json".into(), br#"{}"#.as_slice()),
+        ]),
+        &standing()?,
+    )?;
+    let result = serde_json::to_value(&kit)?;
+    assert_eq!(result["meshes"][1]["material_sidecar"], "first.json");
+    assert_eq!(result["meshes"][2]["material_sidecar"], "second.json");
+    Ok(())
 }
 
 #[test]
@@ -219,7 +262,7 @@ fn kit_from_library() -> Result<()> {
     assert_eq!(
         kit.mesh_sources
             .keys()
-            .map(String::as_str)
+            .map(|source| source.path.as_str())
             .collect::<Vec<_>>(),
         ["data/objects/a.cgf", "data/objects/example.cgf"]
     );
@@ -337,3 +380,6 @@ fn kit_archive_counts() -> Result<()> {
     }));
     Ok(())
 }
+
+#[path = "body_kit_tests.rs"]
+mod body;
