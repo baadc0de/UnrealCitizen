@@ -52,6 +52,7 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") float SunHeight = 35.f;
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") float SunHeading = 340.f;
     UPROPERTY(Config) FString OutdoorsWeather = TEXT("clear");
+    UPROPERTY(Config) TArray<FString> AcknowledgedOutdoorsBiomes;
     UPROPERTY(Config) bool bLowCloudQuality = false;
     /** Falling precipitation drop counts per sg.EffectsQuality level (Low..Cinematic, 0..4); Low is 0 (no drops). */
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings")

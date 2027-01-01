@@ -8,6 +8,15 @@ class ISCArchive;
 class ISCBiomePatch;
 class ISCProcessedCache;
 
+struct FSCOutdoorsBiome
+{
+    const TCHAR* Id;
+    FText Name;
+    int32 BuildSeconds;
+    int32 CacheMiB;
+    bool NeedsArchive() const { return BuildSeconds > 0; }
+};
+
 class SCBRIDGE_API FSCOutdoors
 {
 public:
@@ -16,6 +25,8 @@ public:
     /** The menu lists Outdoors. Off, only -SCOutdoors lists it, and a Shipping build refuses it: the way back for a fault in a release. */
     static constexpr bool bReleased = true;
     static bool IsListed();
+    static constexpr bool bBiomesReleased = false;
+    static bool AreBiomesEnabled() { return !UE_BUILD_SHIPPING || bBiomesReleased; }
     /** Whether the command line, the console and RPC may go there: in a Shipping build only while the menu lists it. */
     static bool IsOpen(bool bShipping = UE_BUILD_SHIPPING, bool bListed = IsListed()) { return !bShipping || bListed; }
     static bool Is(const FString& Environment);
@@ -42,6 +53,8 @@ public:
     static FVector ToSun(float Height, float Heading);
     static const TCHAR* WeatherId(ESCSkyWeather Weather);
     static TOptional<ESCSkyWeather> ParseWeather(const FString& Name);
+    static TConstArrayView<FSCOutdoorsBiome> Biomes();
+    static const FSCOutdoorsBiome* FindBiome(const FString& Name);
     static TOptional<FString> ParseBiome(const FString& Name);
     static FRotator SunAtHour(double Hour);
 
@@ -54,9 +67,11 @@ public:
     void StartBiome(const FString& Biome, const FString& ArchiveBuild, TSharedRef<ISCArchive, ESPMode::ThreadSafe> Archive,
         TSharedPtr<ISCProcessedCache, ESPMode::ThreadSafe> Cache);
     void TickBiome();
+    void CancelBiome();
     void ClearBiome();
     bool IsBiomeLoading() const { return BiomePatch.IsValid() && !bBiomeFinished; }
     bool IsBiomeReady() const;
+    bool IsBiomeFailed() const { return bBiomeFinished && !IsBiomeReady(); }
     float GetBiomeProgress() const;
     FString GetBiomePhase() const;
     void Leave();
@@ -67,6 +82,9 @@ public:
 
 private:
     friend class FSCBiomePatchTeardownTest;
+    friend class FSCOutdoorsBiomeChoiceTest;
+    friend class FSCOutdoorsBiomeBusyTest;
+    friend class FSCOutdoorsBiomeLeavingTest;
     void AdvanceWeather(double DeltaSec, bool bInstant = false);
     void ApplyExposure(const FVector& Eye);
     FSCSky Sky;

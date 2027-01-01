@@ -152,7 +152,7 @@ bool SCProcessedMeshCache::EncodeRuntime(FSCRuntimeMeshData& Render, FSCDerivedM
 #endif
 
 bool SCProcessedMeshCache::Store(FSCProcessedCache& Cache, const FString& Key, UStaticMesh& Mesh, const FSCDerivedMesh& Data,
-                                 const FSCMeshBuildStats& Stats)
+                                 const FSCMeshBuildStats& Stats, FSCProcessedWriteBatch* Batch)
 {
 #if WITH_EDITOR
     if (Stats.Triangles <= 0 || Key.IsEmpty()) return false;
@@ -164,7 +164,7 @@ bool SCProcessedMeshCache::Store(FSCProcessedCache& Cache, const FString& Key, U
     FRecord Record{Stats, Data.CollisionVersions, Data.CollisionBytes};
     return Record.Serialize(Ar) && FFileHelper::SaveArrayToFile(Bytes, *(Directory / DataName)) &&
         CookMesh(Mesh, Cache.PackageName(Directory, AssetName), *(Directory / TEXT("StaticMesh.uasset"))) &&
-        Cache.CommitWrite(Key, Directory);
+        Cache.CommitWrite(Key, Directory, Batch);
 #else
     return false;
 #endif
