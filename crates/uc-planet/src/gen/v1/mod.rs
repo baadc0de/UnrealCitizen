@@ -257,6 +257,7 @@ fn between(h: i64, d1: i64, m1: i64, m2: i64, t: i64) -> i64 {
 }
 
 /// This curve stays between the two texels adjacent to the post.
+#[inline]
 fn curve(h: [i64; 4], t: i64) -> i64 {
     let (d0, d1, d2) = (h[1] - h[0], h[2] - h[1], h[3] - h[2]);
     between(h[1], d1, slope(d0, d1), slope(d1, d2), t)
@@ -1581,7 +1582,10 @@ impl Ground {
     #[inline]
     fn rows(&self, at: &Spot) -> [[Texel; 4]; 4] {
         let first = self.index(at.f, at.ti - 1, at.tj - 1);
-        std::array::from_fn(|b| std::array::from_fn(|a| self.map[first + b * self.stride + a]))
+        std::array::from_fn(|b| {
+            let row = first + b * self.stride;
+            self.map[row..row + 4].try_into().unwrap()
+        })
     }
 
     /// The map between the texels: the maps' curve and cut.

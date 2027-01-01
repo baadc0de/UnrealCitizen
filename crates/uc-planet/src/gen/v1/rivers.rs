@@ -248,9 +248,18 @@ impl Ground {
     pub fn on_face(&self, q: [i64; 3], f: usize) -> Spot {
         let (ax, s) = (f / 2, if f & 1 == 1 { -1 } else { 1 });
         let den = (s * q[ax]).max(1);
+        // Both tangents use the same divisor. The correction preserves floor
+        // division on the negative half of the face.
+        let reciprocal = (u64::MAX / den as u64).wrapping_add(1);
         let n = self.texels;
         let coord = |v: i64| -> (i64, i64, i64) {
-            let u = (v << 30).div_euclid(den);
+            let numerator = v << 30;
+            let u = if den == 1 {
+                numerator
+            } else {
+                let truncated = fraction(numerator, den as u64, reciprocal);
+                truncated - i64::from(truncated * den > numerator)
+            };
             // The lines of the lattice are near to evenly spaced in the angle: a guess by a table of 4,096 steps, then a step or two.
             let mut k = self.guess[((u + (1 << 30)) >> 19).clamp(0, 4095) as usize] as usize;
             while k + 1 < n && self.lines[k + 1] <= u {

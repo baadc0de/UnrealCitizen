@@ -3,7 +3,7 @@ use crate::hash::mix;
 
 pub(crate) const ONE: i64 = 1 << 22;
 const MASK: i64 = (1 << 21) - 1;
-const GRAD: [[i64; 3]; 16] = [
+const GRAD: [[i8; 3]; 16] = [
     [1, 1, 0],
     [-1, 1, 0],
     [1, -1, 0],
@@ -69,7 +69,11 @@ impl Noise {
         let along_x = |yz, dy, dz| {
             let dot = |key, dx| {
                 let [gx, gy, gz] = GRAD[(mix(self.stream ^ key) >> 60) as usize];
-                gx * dx + gy * dy + gz * dz
+                i64::from(
+                    i32::from(gx) * dx as i32
+                        + i32::from(gy) * dy as i32
+                        + i32::from(gz) * dz as i32,
+                )
             };
             lerp(dot(x0 | yz, tx), dot(x1 | yz, tx - ONE), wx)
         };
