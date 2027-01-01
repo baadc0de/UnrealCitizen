@@ -143,7 +143,35 @@ UTexture2DArray* OrbitArray(const FString& Name, const TArray64<uint8>& Pixels, 
     return Save(*Texture, Error) ? Texture : nullptr;
 }
 
-constexpr int32 ReliefSide = 64;
+constexpr int32 ReliefSide = 128;
+
+struct FReliefNoise
+{
+    float Corners[16 * 16 * 16];
+
+    explicit FReliefNoise(FRandomStream& Random)
+    {
+        for (float& Value : Corners) Value = Random.FRand() * 2.f - 1.f;
+    }
+
+    float Sample(FVector3f P, int32 Period, int32 Offset) const
+    {
+        const int32 X = FMath::FloorToInt(P.X), Y = FMath::FloorToInt(P.Y), Z = FMath::FloorToInt(P.Z);
+        const FVector3f F = P - FVector3f(X, Y, Z);
+        const FVector3f T = F * F * (FVector3f(3.f) - 2.f * F);
+        const auto Corner = [this, Period, Offset](int32 I, int32 J, int32 K)
+        {
+            const int32 Mask = Period - 1;
+            const int32 Index = Offset + (I & Mask) + 16 * ((J & Mask) + 16 * (K & Mask));
+            return Corners[Index & 4095];
+        };
+        const float A = FMath::Lerp(Corner(X, Y, Z), Corner(X + 1, Y, Z), T.X);
+        const float B = FMath::Lerp(Corner(X, Y + 1, Z), Corner(X + 1, Y + 1, Z), T.X);
+        const float C = FMath::Lerp(Corner(X, Y, Z + 1), Corner(X + 1, Y, Z + 1), T.X);
+        const float D = FMath::Lerp(Corner(X, Y + 1, Z + 1), Corner(X + 1, Y + 1, Z + 1), T.X);
+        return FMath::Lerp(FMath::Lerp(A, B, T.Y), FMath::Lerp(C, D, T.Y), T.Z);
+    }
+};
 
 TArray<FColor> BakeMidRelief()
 {
@@ -162,37 +190,49 @@ TArray<FColor> BakeMidRelief()
     for (FVector3f& Site : Sites)
     {
         const float X = Random.FRand(), Y = Random.FRand(), Z = Random.FRand();
-        Site = FVector3f(X, Y, Z) * .68f + FVector3f(.16f);
+        Site = FVector3f(X, Y, Z) * .78f + FVector3f(.11f);
     }
+    const FReliefNoise Noise(Random);
 
     TArray<float> Height;
     Height.SetNumUninitialized(ReliefSide * ReliefSide * ReliefSide);
     double Sum = 0;
+    float MinHeight = 0.f, MaxHeight = 0.f;
     for (int32 Z = 0; Z < ReliefSide; ++Z)
         for (int32 Y = 0; Y < ReliefSide; ++Y)
             for (int32 X = 0; X < ReliefSide; ++X)
             {
                 const FVector3f P = (FVector3f(X, Y, Z) + FVector3f(.5f)) / float(Steps);
-                const int32 CX = X / Steps, CY = Y / Steps, CZ = Z / Steps;
+                const FVector3f Warp(Noise.Sample(P * .5f, 4, 17), Noise.Sample(P * .5f, 4, 1571),
+                                     Noise.Sample(P * .5f, 4, 3413));
+                const FVector3f Q = P + .48f * Warp;
+                const int32 CX = FMath::FloorToInt(Q.X), CY = FMath::FloorToInt(Q.Y), CZ = FMath::FloorToInt(Q.Z);
                 float First = 100.f, Second = 100.f;
                 for (int32 J = CZ - 1; J <= CZ + 1; ++J)
                     for (int32 I = CY - 1; I <= CY + 1; ++I)
                         for (int32 K = CX - 1; K <= CX + 1; ++K)
                         {
                             const FVector3f Site = Sites[CellIndex(K, I, J)] + FVector3f(K, I, J);
-                            const float D = (P - Site).SizeSquared();
+                            const float D = ((Q - Site) * FVector3f(1.0f, .8f, 1.15f)).SizeSquared();
                             Second = FMath::Min(Second, FMath::Max(First, D));
                             First = FMath::Min(First, D);
                         }
-                // The trough between adjacent stones, plus the weathered crown of each stone.
                 const float Crown = FMath::Sqrt(First);
                 const float Gap = FMath::Sqrt(Second) - Crown;
-                const float H = FMath::SmoothStep(.015f, .29f, Gap) * .68f - .32f * Crown;
+                const float Weathering = Noise.Sample(P, 8, 523);
+                const float Grain = Noise.Sample(P * 2.f, 16, 2971);
+                // Weathering closes some joints and roughens the exposed blocks.
+                const float Exposure = FMath::SmoothStep(-.44f, .47f, .85f * Warp.X + .52f * Weathering);
+                const float Joint = (1.f - FMath::SmoothStep(.012f, .16f, Gap)) * Exposure;
+                const float H = .32f * Weathering + .19f * Grain - .23f * Crown - .62f * Joint;
                 Height[VoxelIndex(X, Y, Z)] = H;
                 Sum += H;
+                MinHeight = FMath::Min(MinHeight, H);
+                MaxHeight = FMath::Max(MaxHeight, H);
             }
 
     const float Mean = float(Sum / Height.Num());
+    const float Contrast = FMath::Min(1.45f, .98f / FMath::Max(MaxHeight - Mean, Mean - MinHeight));
     const auto Encode = [](float V)
     {
         return uint8(FMath::RoundToInt(FMath::Clamp(.5f + .5f * V, 0.f, 1.f) * 255.f));
@@ -206,7 +246,8 @@ TArray<FColor> BakeMidRelief()
                 const float DX = Height[VoxelIndex(X + 1, Y, Z)] - Height[VoxelIndex(X - 1, Y, Z)];
                 const float DY = Height[VoxelIndex(X, Y + 1, Z)] - Height[VoxelIndex(X, Y - 1, Z)];
                 const float DZ = Height[VoxelIndex(X, Y, Z + 1)] - Height[VoxelIndex(X, Y, Z - 1)];
-                Pixels.Emplace(Encode(DX), Encode(DY), Encode(DZ), Encode(1.7f * (Height[VoxelIndex(X, Y, Z)] - Mean)));
+                Pixels.Emplace(Encode(2.f * DX), Encode(2.f * DY), Encode(2.f * DZ),
+                               Encode(Contrast * (Height[VoxelIndex(X, Y, Z)] - Mean)));
             }
     return Pixels;
 }
