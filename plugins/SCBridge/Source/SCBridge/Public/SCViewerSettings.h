@@ -48,7 +48,7 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") bool bFitHangarToShip = true;
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") FString Environment = DefaultEnvironment;
     static constexpr const TCHAR* DefaultEnvironment = TEXT("Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_lrgtop_001.socpak");
-    /** Outdoors: the sun's height above the horizon (0 to FSCOutdoors::NoonHeight) and its heading, clockwise from the ship's nose; degrees. */
+    /** Outdoors sun height (night to noon) and heading clockwise from the ship's nose, both in degrees. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") float SunHeight = 35.f;
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") float SunHeading = 340.f;
     UPROPERTY(Config) FString OutdoorsWeather = TEXT("clear");
