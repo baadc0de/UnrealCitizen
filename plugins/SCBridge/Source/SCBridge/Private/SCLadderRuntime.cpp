@@ -345,8 +345,8 @@ bool FSCLadderRuntime::TopApproachBlocked(const ASCFirstPersonCharacter& Charact
     const auto* Capsule = Character.GetCapsuleComponent();
     const FPlane Deck = DeckPlane(Ladder, From, Capsule->GetScaledCapsuleHalfHeight());
     if (Deck.Z <= UE_KINDA_SMALL_NUMBER) return true;
-    FVector Mouth(Contact.X, Contact.Y, From.Z);
-    Mouth.Z += (Deck.PlaneDot(From) - Deck.PlaneDot(Mouth)) / Deck.Z;
+    // The opening is above the contact along the shaft, even when the ship rolls.
+    const FVector Mouth = Contact + Deck.GetNormal() * (Deck.PlaneDot(From) - Deck.PlaneDot(Contact));
     // Keep walking clearance on the deck. Near the mouth, allow the capsule the cage admits.
     const FVector Across = Mouth - From;
     const double Distance = Across.Size();
@@ -704,25 +704,29 @@ bool FSCLadderRuntime::PathBlocked(const ASCFirstPersonCharacter& Character, con
     Character.AddGridIgnores(Params, To, Capsule->GetScaledCapsuleHalfHeight());
     float Radius = Capsule->GetScaledCapsuleRadius();
     float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
-    // The cage may cut into a shoulder of the capsule.
-    if (bOnLadder && Ladder.Data.bIgnoreStaticCollision)
+    // Inside the cage the narrower capsule follows the ladder's axis.
+    const bool bInCage = bOnLadder && Ladder.Data.bIgnoreStaticCollision;
+    const FQuat Rotation = bInCage ? Ladder.Anchor->GetComponentQuat() : FQuat::Identity;
+    if (bInCage)
         Radius = FMath::Min(Radius, Ladder.Data.HorizontalOffset * 50.f);
     if (Deck && Deck->Z > UE_KINDA_SMALL_NUMBER)
     {
-        const double Clearance = FMath::Min(Deck->PlaneDot(From), Deck->PlaneDot(To)) / Deck->Z;
-        const double Below = HalfHeight - Clearance + Radius * (1. / Deck->Z - 1.);
+        const double Alignment = bInCage ? 1. : Deck->Z;
+        const double Clearance = FMath::Min(Deck->PlaneDot(From), Deck->PlaneDot(To)) / Alignment;
+        const double Below = HalfHeight - Clearance + Radius * (1. / Alignment - 1.);
         const double Shorter = FMath::Clamp(Below * .5, 0., double(HalfHeight - Radius));
-        From.Z += Shorter;
-        To.Z += Shorter;
+        const FVector Raise = Rotation.GetAxisZ() * Shorter;
+        From += Raise;
+        To += Raise;
         HalfHeight -= float(Shorter);
     }
     const FCollisionShape Shape = FCollisionShape::MakeCapsule(Radius, HalfHeight - UE_KINDA_SMALL_NUMBER);
     UWorld& World = *Character.GetWorld();
     const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
     if (From.Equals(To))
-        return World.OverlapBlockingTestByChannel(To, FQuat::Identity, ECC_Pawn, Shape, Params, Responses);
+        return World.OverlapBlockingTestByChannel(To, Rotation, ECC_Pawn, Shape, Params, Responses);
     FHitResult Hit;
-    const bool bBlocked = World.SweepSingleByChannel(Hit, From, To, FQuat::Identity, ECC_Pawn, Shape, Params, Responses);
+    const bool bBlocked = World.SweepSingleByChannel(Hit, From, To, Rotation, ECC_Pawn, Shape, Params, Responses);
     UE_CLOGF(bBlocked && Phase == EPhase::Mount, LogSCLadder, Verbose, "LADDER_MOUNT_BLOCKED part=%ls normal=%ls penetrating=%d",
         *GetNameSafe(Hit.GetComponent()), *Hit.ImpactNormal.ToCompactString(), Hit.bStartPenetrating);
     return bBlocked;

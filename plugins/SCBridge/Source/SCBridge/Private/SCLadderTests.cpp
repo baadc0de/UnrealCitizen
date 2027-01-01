@@ -905,17 +905,23 @@ bool FSCLadderTopMountTiltedTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderTopMountCollarTest, "SCBridge.Ladder.Moves.TopMountCollar", Flags)
 bool FSCLadderTopMountCollarTest::RunTest(const FString&)
 {
-    FSCLadderTestFixture F;
-    FString Error;
-    if (!TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
-    F.BuildTopDeck(false);
-    // The collar's opening is 58 cm wide.
-    for (double Side : {-1., 1.})
-        F.Block(FVector(53, Side * 44, 829), FVector(22, 15, 29));
-    F.Place(-88, 802.5, MOVE_Walking);
-    TestTrue(TEXT("can mount through the collar"), F.Runtime.Interact(*F.Player));
-    F.Step(35);
-    TestTrue(TEXT("reaches the shaft"), F.Runtime.State().Contains(TEXT("state=climb")));
+    for (double Roll : {0., 10.})
+    {
+        FSCLadderTestFixture F;
+        FString Error;
+        if (!TestTrue(TEXT("synthetic body attaches: ") + Error, F.Setup(Error))) return false;
+        const FRotator Tilt(0, 0, Roll);
+        F.BuildTopDeck(false, Tilt);
+        const auto Frame = F.Ladder.Anchor->GetComponentTransform();
+        // The collar's opening is 58 cm wide.
+        for (double Side : {-1., 1.})
+            F.Block(Frame.TransformPosition(FVector(53, Side * 44, 829)), FVector(22, 15, 29))->SetWorldRotation(Tilt);
+        const FVector Deck = Frame.TransformPosition(FVector(-88, 0, 800));
+        F.Place(Deck.X, Deck.Z + 2.5, MOVE_Walking, Deck.Y);
+        TestTrue(FString::Printf(TEXT("can mount through the collar at roll %.0f"), Roll), F.Runtime.Interact(*F.Player));
+        F.Step(35);
+        TestTrue(TEXT("reaches the shaft"), F.Runtime.State().Contains(TEXT("state=climb")));
+    }
     return !HasAnyErrors();
 }
 
