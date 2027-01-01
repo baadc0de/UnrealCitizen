@@ -2,8 +2,8 @@
 use super::{Ground, Q, Spot, Texel, corner, rivers::Beds, surface::land_coord};
 use crate::noise::{Noise, smooth16};
 
-pub(super) const MAX_COAST_DETAIL_MM: i64 = 625_000;
-pub(super) const COAST_WINDOW_MM: i64 = 250_000;
+pub(super) const MAX_COAST_DETAIL_MM: i64 = 470_000;
+pub(super) const COAST_WINDOW_MM: i64 = 115_000;
 
 pub(super) fn noise_fields(seed: u64) -> [Noise; 5] {
     let salt = seed ^ 0x7f18_26e9_1b31_28cb;
@@ -62,32 +62,38 @@ impl Ground {
         let [a, b, c, d] = self.land_quad(at.f, i, j, rock);
         let mix = |k| (a[k] * (Q - u) + b[k] * u) * (Q - v) + (c[k] * (Q - u) + d[k] * u) * v;
         let distance = mix(1) >> 16;
-        if distance >= 157 * Q {
+        if distance >= 95 * Q {
             return 0;
         }
         let resistance = mix(0) >> 32;
         let range = slope_range(rows, at.x, at.y);
-        let exposed = smooth16(range, 26_000, 115_000) * smooth16(resistance, 26_000, 44_000) >> 16;
-        let window = range.clamp(85_000, COAST_WINDOW_MM);
-        let near = smooth16(157 * Q - distance, 0, 32 * Q);
+        let rock = smooth16(resistance, 26_000, 44_000);
+        let steep = if rock > 0 {
+            smooth16(self.terrain_slope(at, rows, 0, 0), 16_000, 60_000)
+        } else {
+            0
+        };
+        let exposed = ((smooth16(range, 30_000, 115_000) * rock >> 16) * steep) >> 16;
+        let window = range.clamp(28_000, COAST_WINDOW_MM);
+        let near = smooth16(95 * Q - distance, 0, 75 * Q);
         let fade = (coast * self.face_fit_weight(at) >> 16) * near >> 16;
         let band = |shift, width| shift * (Q - smooth16(height, width / 3, width)) >> 16;
         let p = Self::warp_axes(place);
         let broad = self.shore_noise[0].sample_at::<21>(p);
-        let mut shift = band(broad * (1400 + (208_600 * exposed >> 16)), window);
+        let mut shift = band(broad * (1400 + (158_600 * exposed >> 16)), window);
         if exposed > 0 {
             let mut joints = 0;
-            if detail >= 14 && height < 190_000 {
-                joints += band(self.shore_noise[1].sample_at::<19>(p) * 175_000, 190_000);
+            if detail >= 14 && height < 90_000 {
+                joints += band(self.shore_noise[1].sample_at::<19>(p) * 130_000, 90_000);
             }
-            if detail >= 16 && height < 120_000 {
-                joints += band(self.shore_noise[2].sample_at::<17>(p) * 125_000, 120_000);
+            if detail >= 16 && height < 55_000 {
+                joints += band(self.shore_noise[2].sample_at::<17>(p) * 95_000, 55_000);
             }
-            if detail >= 18 && height < 60_000 {
-                joints += band(self.shore_noise[3].sample_at::<15>(p) * 75_000, 60_000);
+            if detail >= 18 && height < 32_000 {
+                joints += band(self.shore_noise[3].sample_at::<15>(p) * 55_000, 32_000);
             }
-            if detail >= 19 && height < 35_000 {
-                joints += band(self.shore_noise[4].sample_at::<14>(p) * 40_000, 35_000);
+            if detail >= 19 && height < 20_000 {
+                joints += band(self.shore_noise[4].sample_at::<14>(p) * 30_000, 20_000);
             }
             shift += joints * exposed >> 16;
         }

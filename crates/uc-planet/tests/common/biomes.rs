@@ -117,6 +117,6 @@ fn biome_fields() {
     assert!(pct[Biome::Desert as usize].max(pct[Biome::Arctic as usize]) <= 100.0 / 3.0);
     assert_eq!(
         digest.as_str(),
-        "496f599d13cb1ceb1b2f0514b929b7f8d9fb9161c0d7cac662e9b5789db64346"
+        "d330ddbb75090794c08eed010142c39074536f1996890fba23afbea5fb6bb627"
     );
 }
