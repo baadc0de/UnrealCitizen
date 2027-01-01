@@ -37,6 +37,7 @@ public:
     virtual UE::Tasks::TTask<FSCTextResult> ClipCatalogue(const FString&) override { return None<FSCTextResult>(); }
     virtual UE::Tasks::TTask<FSCExportResult> ExportDecomposed(const FString&, const FSCExportOptions&, FProgress) override { return None<FSCExportResult>(); }
     virtual UE::Tasks::TTask<FSCExportResult> ExportEnvironment(const FString&, const FSCExportOptions&, FProgress) override { return None<FSCExportResult>(); }
+    virtual UE::Tasks::TTask<FSCExportResult> ExportKit(const FString&, FProgress) override { return None<FSCExportResult>(); }
     virtual UE::Tasks::TTask<FSCTextResult> SearchEnvironments(const FString&, int32) override { return None<FSCTextResult>(); }
     virtual UE::Tasks::TTask<FSCTextResult> ViewerCatalog() override { return None<FSCTextResult>(); }
     virtual UE::Tasks::TTask<FSCExportResult> ExportPlayer(const FString&, const FString&, const TArray<FString>&, bool, FProgress) override { return None<FSCExportResult>(); }

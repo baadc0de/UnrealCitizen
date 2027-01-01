@@ -28,6 +28,8 @@ public:
     /** Game environment (object container) package: sc_export_environment_mem; same rules as ExportDecomposed. */
     virtual UE::Tasks::TTask<FSCExportResult> ExportEnvironment(const FString& Socpak, const FSCExportOptions& Options,
                                                        TSharedRef<FSCExportProgress, ESPMode::ThreadSafe> Progress) override;
+    virtual UE::Tasks::TTask<FSCExportResult> ExportKit(const FString& Socpak,
+                                                       TSharedRef<FSCExportProgress, ESPMode::ThreadSafe> Progress) override;
     /** JSON array of object-container paths matching every term of Query (sc_search_environments). */
     virtual UE::Tasks::TTask<FSCTextResult> SearchEnvironments(const FString& Query, int32 Limit) override;
     /** The viewer's pick lists, chosen from game data (sc_viewer_catalog; FSCViewerCatalog::Parse reads the JSON). For

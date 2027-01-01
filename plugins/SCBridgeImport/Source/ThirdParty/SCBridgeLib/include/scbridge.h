@@ -357,6 +357,17 @@ enum sc_status sc_export_environment_mem(struct sc_handle *h,
                                          struct sc_blob *out_tar);
 
 /*
+ Export the whole body's kit for the archive object-container path `socpak`.
+ The returned decomposed tar includes `kit.json`. Free it with sc_free_blob.
+ Same callback, cancellation and failure rules as sc_export_environment_mem.
+ */
+enum sc_status sc_export_kit(struct sc_handle *h,
+                             const char *socpak,
+                             sc_progress_cb progress,
+                             void *user,
+                             struct sc_blob *out_tar);
+
+/*
  Borrowed error, valid until the next status-returning call on this handle or close.
  NULL handle reads thread-local open/argument errors, valid until the next call
  on this thread other than sc_last_error. Never free this pointer.

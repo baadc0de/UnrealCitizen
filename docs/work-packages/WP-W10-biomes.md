@@ -6,12 +6,14 @@ places without waiting for the planet. Nothing game-derived enters git; inventor
 
 ## 1. The inventory
 
+The table records the pre-exporter study. The whole-body export reads the library directly from the archive.
+
 `nyx1` (LIVE 5.0) spans 4 geologies (2 limestone, 2 granite — all 4 share one rock texture set and one 15-rock boulder set, 0 cliff
 assets), 5 soils (0 coastal sand, 1 arid sand → sand texture set; 2 semi-arid, 3 balanced, 4 saturated wetland → soil texture set), 4
 regions (exclusion bitmask only), temperature −10..40 °C, rain 0..2,500 mm/yr, elevation −10..7,000 m, and soil depth 0..2.0 m. It has
 32 ground-layer slots (19 close: 5 scree, 2 bedrock, 5 sand, 5 soil, 2 snow; 6 distant shading classes; 7 empty), 2 biplanar cliff
 layers, 8 unique medium macro normals, 29 plant species (27 identified across 218 meshes; 24 exported via `scviewer kit`; 2 GUIDs
-unreachable at zero slope/rock and unmatched by filename), and 15 rocks (11 exported). Each 2048² ground layer (4 DDS maps: BC1 colour,
+unresolved in the point-export study), and 15 rocks (11 exported). Each 2048² ground layer (4 DDS maps: BC1 colour,
 BC5 normal, BC4 smoothness, BC4 height) takes 13.3 MiB (3.3 MiB at 1024²).
 
 | Biome | Climate space (`geo`, `soil`, `H`, `T`, `R`, soil depth) | Ground layers | Species | Rocks | Distinct meshes | Tex MiB (@2K / @1K ground) | Exporter / library gaps |
@@ -30,11 +32,22 @@ BC5 normal, BC4 smoothness, BC4 height) takes 13.3 MiB (3.3 MiB at 1024²).
 + 15 boulders (108 MiB) = **~666 MiB @2K (~456 MiB @1K)** — fits inside `docs/06` §10's 0.7 GB (RTX 3080) / 1.0 GB (RTX 4090) budget.
 **Beyond the nine (10th biome):** freshwater aquatic/floating bed (`H = −10..0 m`, soils 3–4: 4 water-surface species plus hot 25–40 °C
 bayou trees; `nyx1` also reserves a coniferous shading slot with no conifers).
-**Exporter blockers** (`crates/scviewer-core/src/climate_library.rs`, `kit_export.rs`, `crates/scbridge-ffi/src/lib.rs`): (1) `mesh_sources`
-keys by mesh path alone (line 730) and aborts on conflicting materials for one mesh (living+dead willow, low+alpine grass) — key by
-`(mesh, material)`; (2) `rock()` drops `fAggregateSize > 0.5` (4 boulders, 9–16 m) and `vitality()` hardcodes `rock=0, slope=0`; (3) snow,
-biplanar cliff, 8 medium normals, 6 shading classes, soil beach/stagnant flags, and `bSpawnOceanSurface` are unread; (4) `kit` selects
-one climate point only and `scbridge-ffi` has no `sc_export_kit` for viewer runtime import.
+`scviewer kit --body <archive-body.socpak> <directory>` writes the whole-body kit. Its version 2 `kit.json` holds one entry per
+species GUID, one mesh entry per mesh/material pair, and each variant's climate record limits through its species. The geology and
+soil arrays preserve the indices used by placement rules. Rock chances are per geology. Ground, snow and shading use the body's
+ground slot numbers, while projection and medium normals keep their own slot numbers. `spawn_on_water` belongs to the individual
+plant variant. The valley and planet-ground preparation readers require version 1. The `--key` export uses the valley's point
+selection and refuses conflicting materials on one mesh.
+Whole-body kits keep harvestable variants and mark them `harvestable`. Biplanar maps come from the archive's bedrock texture folder.
+
+`sc_export_kit` and `ISCArchive::ExportKit` return the same files as a decomposed tar, including the root `kit.json`. The archive
+test compares the tar to the body and library records.
+
+The LIVE 5.0 `nyx1` witness indexed all 35 climate-asset records in the archive and matched all 29 native GUIDs. Both formerly
+unresolved records contain only harvestable variants. The dry-ground rule added one shared species, Opuntia. The kit holds
+237 plant and 15 rock mesh/material pairs, including four 9–16 m boulders, with 244 GLBs and 65 material sidecars. It contains
+25 ground slots including two snow and six shading slots, two biplanar layers and eight medium normals. The FFI export took
+5.945 s and its tar occupied 1,036,372,480 bytes on disk with 68.5 GiB free. The saved coastal point kit matched all 139 files by SHA-256.
 
 ## 2. From climate to ground, without borders
 
@@ -109,6 +122,10 @@ of the lattice cell and blended by hand; no split vertices, one more texture arr
 
 ## 5. Plants and rocks at planet scale
 
+The whole-body kit supplements native species with shared records whose rainfall range reaches the body's dry end, whose
+temperature, soil depth, soil and region masks allow dry sandy ground there, and which have land variants. Those species are
+marked `shared_dry` for placement. The land variants keep the limits from their own records.
+
 **Density per biome** (`docs/06` §10: 0.75–0.95 M trees to 4 km on 4090, 0.15 M to 1.6 km on 3080; grass to 80 m / 30 m): **Forests**
 800–1,400 non-cover plants/ha (15k–25k blocking trunks/km²) + 30k–60k grass/ha; **Swamps** 400–900 trees/ha + dense emergent/floating
 cover; **Grasslands / Prairie** 20–150 shrubs/trees/ha + continuous grass/forbs; **Deserts** 15–80 yucca/agave/scrub/ha + rocks; **Alpine
@@ -154,16 +171,14 @@ deduplicated in cache to **~550–650 MB** for the first 3 biomes and **~0.9–1
 | PR | Scope (first shows most for least) | Done criteria | Test (fails without change) |
 |---|---|---|---|
 | **1. `M_SC_Ground` array rework** | The trial of section 3 (how a triangle gets one set of layers); then replace `GROUND_TURN` with 3 packed `Texture2DArray`s + top-3 vertex layers, 2-tap stochastic hex tiling, macro normal fade, slope-gated biplanar rock | Compiles; fixes 13 m squares, 30 m grid repeat, and 50 reads/px (≤10 typical, ≤19 max) on `valley_meadow` and WP-W9 planet | Material stats check (samplers/reads) + editor tile-border seam test + 30 m / 300 m shots |
-| **2. Exporter fixes & `sc_export_kit` FFI** | Key `mesh_sources` by `(mesh, mat)`, keep 9–16 m boulders, add whole-body/multi-biome kit export (no `rock=0/slope=0` drop), read snow/biplanar/medium/shading layers, soil flags & `bSpawnOceanSurface`; add `sc_export_kit` to `scbridge-ffi`/`ISCArchive` | Exports all 29 `nyx1` species (settling the 2 unmatched GUIDs), 15 rocks, 21 ground + 8 medium layers cleanly | Rust unit tests in `scviewer-core` for `(mesh, mat)` conflict, large boulders, snow & water-surface flags; archive test on `nyx1` |
+| **2. Exporter fixes & `sc_export_kit` FFI** | Whole-body kit with mesh/material variants, all boulder sizes, soil and water flags, plus snow, biplanar, medium and shading layers. Add `sc_export_kit` and `ISCArchive::ExportKit`. | Every resolvable native species, record-selected shared dry-ground plants, and the authored rock and layer sets. Report unresolved GUIDs. | Synthetic record and FFI tests, the nightly `nyx1` archive test, and a single-place kit file comparison |
 | **3. Outdoors multi-biome places** | Biome + weather + hour in `FSCOutdoors` / `FSCSky` / Picker / `/outdoors` RPC; on-demand 2 km patch import & cache for Forest, Desert, Arctic; snow & dust weather presets | Plain ground works without install; Forest/Desert/Arctic import once (~20 s), cache, reload <1.5 s | Editor tests for preset parsing, no-archive fallback, cache hit, and `/outdoors` RPC round-trip |
 | **4. Continuous biome fields in `uc-planet`** | Add 4×4 `rock_kind`, `coast_dist`, `sediment` maps (+4.7 MB) + post-time `soil_depth`, `waterlogging`, `permanent_ice`, dry warming, and continuous top-3 layer paint (`PAINT_VERSION`/`FORMAT_VERSION` bump) | All 9 biomes appear continuously on a 1,000 km seed; `rock_kind` & `soil_kind` queryable per post; bake +<2 s | Rust determinism tests (10⁵ face-edge/corner points bit-equal, Windows/Linux digest match, 9-biome coverage, weights sum to 255) |
 | **5. Biome relief in `uc-planet`** | Limestone fine-terrace pieces, wind-aligned dunes, closed-basin lakes & marsh flats, small coastal islets, arctic sea-ice shelves + low-grip surface tag in `Post` | All 6 landforms present with post time ≤1 µs and intact face-edge continuity | Rust unit tests per landform (dune axis vs `winds()`, lake retention, terrace steps, ice tag, edge continuity) |
 | **6. Planet scatter & WP-W11 handoff** | Move scatter into `uc-planet::scatter(node, classes)`, compile whole-body kit pack (<1.5 MB), snap `bSpawnOceanSurface` to `Ground::water()`, freeze 32-byte instance contract for WP-W11 | Deterministic blocker cut (≥20 mm stem / rock), cell independence, kit-pack digest match, tile-density report for WP-W11 | Rust unit tests for blocker cut, water-surface height, cell independence, and whole-body pack round-trip |
 
 **Decided by the owner on 2026-12-31: yes to all three recommendations.** The questions were:
-1. **Desert cacti from outside `nyx1`?** The body's own list has yucca, agave and scrub, but no cacti, and broadleaf trees only; the archive holds cactus records that other bodies use.
-   The owner's description of the biomes names cactus-heavy deserts. **Recommendation:** yes, right after pull request 2: first see whether the two species that could not be identified are the cacti,
-   then take the species of the archive's shared plant records whose climate limits fit arid ground, by a rule and not by a list of names. Conifers wait for a cold place that looks wrong without them.
+1. **Desert cacti from outside `nyx1`?** Yes. Pull request 2 applies the shared dry-ground rule in section 5.
 2. **Distinct pale limestone texture set?** All 4 `nyx1` geologies share one rock texture set; the archive also holds an unused limestone
    rock set (+23 MiB @1K, +93 MiB @2K). **Recommendation:** tint `nyx1`'s rock set pale on limestone first (stays at 21 slices); add the
    second set only if alpine cliffs look too close to granite.

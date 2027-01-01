@@ -286,6 +286,33 @@ UE::Tasks::TTask<FSCExportResult> FSCBridgeClient::ExportEnvironment(const FStri
     }, UE::Tasks::ETaskPriority::BackgroundNormal);
 }
 
+UE::Tasks::TTask<FSCExportResult> FSCBridgeClient::ExportKit(const FString& Socpak,
+                                                           TSharedRef<FSCExportProgress, ESPMode::ThreadSafe> Progress)
+{
+    return UE::Tasks::Launch(UE_SOURCE_LOCATION, [Self = SharedThis(this), Socpak, Progress] {
+        FSCExportResult Result;
+        const double Start = FPlatformTime::Seconds();
+        FScopeLock Guard(&Self->HandleLock);
+        if (!Self->Handle)
+        {
+            Result.Error = NSLOCTEXT("SCBridge", "NoArchive", "No archive is open");
+            return Result;
+        }
+        sc_blob Blob{nullptr, 0};
+        const sc_status Status = sc_export_kit(Self->Handle, TCHAR_TO_UTF8(*Socpak), &FSCExportProgress::Callback,
+                                               &Progress.Get(), &Blob);
+        Result.Seconds = FPlatformTime::Seconds() - Start;
+        Result.Tar = TakeBlob(Status, Blob);
+        Result.bOK = Status == SC_STATUS_OK;
+        if (!Result.bOK)
+        {
+            Result.bCancelled = Status == SC_STATUS_CANCELLED;
+            Result.Error = Self->FailLocked(Status, Result.bPanicked);
+        }
+        return Result;
+    }, UE::Tasks::ETaskPriority::BackgroundNormal);
+}
+
 UE::Tasks::TTask<FSCTextResult> FSCBridgeClient::SearchEnvironments(const FString& Query, int32 Limit)
 {
     return UE::Tasks::Launch(UE_SOURCE_LOCATION, [Self = SharedThis(this), Query, Limit] {
