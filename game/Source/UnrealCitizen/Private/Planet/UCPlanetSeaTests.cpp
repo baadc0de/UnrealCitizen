@@ -6,8 +6,12 @@
 #include "SCSeaGpu.h"
 #include "SCSeaShore.h"
 #include "Materials/Material.h"
+#include "Components/StaticMeshComponent.h"
 #if WITH_EDITOR
 #include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionCustom.h"
+#include "UObject/UnrealType.h"
+#include "UObject/UObjectHash.h"
 #endif
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/AutomationTest.h"
@@ -88,7 +92,11 @@ bool FUCPlanetSeaShoreTest::RunTest(const FString&)
     };
     BuildChart(false);
     TestTrue(TEXT("an open beach admits incoming waves"), Chart.ExposureAt(FVector::ZeroVector) > 0.9f);
+    for (float DepthM : {0.f, -0.25f, -0.6f, -1.2f})
+        TestTrue(TEXT("run-up sand inherits open exposure from the waterline"),
+            Chart.ExposureAt(FVector(DepthM / 0.03f, 0, 0)) > 0.9f);
     BuildChart(true);
+    TestTrue(TEXT("a dry channel bank inherits sheltered exposure"), Chart.ExposureAt(FVector(-20, 0, 0)) < 0.1f);
     TestTrue(TEXT("an opposing bank shelters the channel"), Chart.ExposureAt(FVector::ZeroVector) < 0.1f);
     for (int32 Y = -Half; Y <= Half; ++Y)
         for (int32 X = -Half; X <= Half; ++X)
@@ -96,6 +104,17 @@ bool FUCPlanetSeaShoreTest::RunTest(const FString&)
                 FVector2f(2.f - 0.06f * FMath::Abs(X * FSCSeaShorePatch::StepM), 1.f);
     Chart.BuildExposure();
     TestTrue(TEXT("submerged shoulders also shelter the channel"), Chart.ExposureAt(FVector::ZeroVector) < 0.2f);
+    FSCSeaShorePatch Inlet;
+    TestTrue(TEXT("sample an inlet between the coarse probes"), Inlet.SampleDepth([](float X, float, float& Depth)
+    {
+        Depth = 0.6f - 0.15f * FMath::Abs(X - 12.f);
+        return true;
+    }));
+    TestFalse(TEXT("a narrow inlet gets a chart"), Inlet.DepthExposure.IsEmpty());
+    TestTrue(TEXT("an empty chart is retried after one post"), FSCSeaShorePatch().RefreshDistanceM() <= FSCSeaShorePatch::StepM);
+    TestTrue(TEXT("shelter already affects a light breeze"), ChartInfluence(40.0, 0.10f) > 0.95f);
+    TestNearlyEqual(TEXT("shelter stays continuous across four metres per second"),
+        ChartInfluence(40.0, 3.99f), ChartInfluence(40.0, 4.01f), 0.01f);
     return true;
 }
 
@@ -156,6 +175,26 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     TestEqual(TEXT("depth interpolates to zero at the shore"), (DepthM(Corners[0]) + DepthM(Corners[2])) * 0.5, 0.0);
     const FVector Position = Placement.RelativeTransform.TransformPosition(FVector(Positions[Mesh.Description.GetVertexInstanceVertex(Corners[0])]));
     TestNearlyEqual(TEXT("sea lies on its body sphere within shoreline bias"), Position.Size(), 100000100.0, 3.0);
+    UStaticMeshComponent* ShoreComponent = NewObject<UStaticMeshComponent>();
+    UCPlanetSea::ApplyGroundShore(*ShoreComponent, Placement);
+    const auto& ShoreData = ShoreComponent->GetCustomPrimitiveData().Data;
+    const int32 ShoreIndex = UCPlanetSea::GroundShoreCpd;
+    if (!TestTrue(TEXT("the shore tile supplies its split frame to the ground material"),
+        ShoreData.IsValidIndex(ShoreIndex + 12) && ShoreData[ShoreIndex] == 1.f)) return false;
+    const auto ReadVector = [&](int32 Offset) {
+        return FVector3f(ShoreData[ShoreIndex + Offset], ShoreData[ShoreIndex + Offset + 1], ShoreData[ShoreIndex + Offset + 2]);
+    };
+    const auto GroundTriangle = Mesh.Description.GetPolygonGroupTriangles(FPolygonGroupID(0))[0];
+    const FVertexInstanceID GroundCorner = Mesh.Description.GetTriangleVertexInstances(GroundTriangle)[0];
+    const FVector3f Local = Positions[Mesh.Description.GetVertexInstanceVertex(GroundCorner)];
+    const FVector3f AxisA = ReadVector(7), AxisB = ReadVector(10);
+    const FVector3f Split = ReadVector(4) + (Local.X * AxisA + Local.Y * AxisB +
+        Local.Z * FVector3f::CrossProduct(AxisA, AxisB)) / 25600.f;
+    const FVector3f Radial = (ReadVector(1) + Split).GetSafeNormal();
+    const FVector GroundAtSeaM = (FVector(ReadVector(1)) + FVector(Split)) * 256.0 +
+        FVector(Radial) * (UVs.Get(GroundCorner, 3).X - UCPlanetSea::SurfaceBiasCm * 0.01);
+    TestTrue(TEXT("the ground and sea share a sub-millimetre shore coordinate at a post"),
+        GroundAtSeaM.Equals(Position * 0.01, 0.0009));
     const TUniquePtr<FSCPlainMeshData> Plain = FSCMeshes::BuildPlain(Mesh, Error);
     if (!TestNotNull(TEXT("build a plain shore mesh"), Plain.Get())) return false;
     const auto& Sections = Plain->Render->LODResources[0].Sections;
@@ -213,6 +252,70 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     TestTrue(TEXT("build the dry tile next to the still-water line"),
         UCPlanetTileMesh::Describe(Tile, Posts, RadiusM, Apron, Placement, Error, 0));
     TestEqual(TEXT("the run-up has a sea surface on the dry tile"), Apron.MaterialNames.Num(), 3);
+
+    Tile.height_range_mm[0] = Tile.height_range_mm[1] = 3000;
+    for (UcPlanetPost& Post : Posts)
+    {
+        Post.height_mm = 3000;
+        Post.record[6] = 0;
+        Post.record[7] = 95;
+    }
+    FSCDerivedMesh Inland;
+    if (!TestTrue(TEXT("build dry inland sand on a wet body"),
+        UCPlanetTileMesh::Describe(Tile, Posts, RadiusM, Inland, Placement, Error, 1000))) return false;
+    const auto InlandUVs = FStaticMeshConstAttributes(Inland.Description).GetVertexInstanceUVs();
+    TestEqual(TEXT("inland sand keeps the three-channel mesh"), InlandUVs.GetNumChannels(), 3);
+    UStaticMeshComponent* InlandComponent = NewObject<UStaticMeshComponent>();
+    UCPlanetSea::ApplyGroundShore(*InlandComponent, Placement);
+    TestFalse(TEXT("inland sand sends no shore flag or frame"),
+        InlandComponent->GetCustomPrimitiveData().Data.IsValidIndex(ShoreIndex));
+#if WITH_EDITOR
+    UMaterialInterface* Fallback = LoadObject<UMaterialInterface>(nullptr,
+        TEXT("/SCBridge/Materials/MI_SC_PlanetGroundFallback.MI_SC_PlanetGroundFallback"));
+    if (!TestNotNull(TEXT("planet ground fallback is available"), Fallback)) return false;
+    TestTrue(TEXT("planet fallback casts from both sides"), Fallback->IsTwoSided());
+    TArray<UObject*> GroundExpressions;
+    GetObjectsWithOuter(Fallback->GetMaterial(), GroundExpressions);
+    bool bShoreNeedsTileData = false;
+    bool bShoreUsesSplitCoordinates = false;
+    for (const UObject* Object : GroundExpressions)
+    {
+        const UClass* Class = Object->GetClass();
+        const auto* Name = FindFProperty<FNameProperty>(Class, TEXT("ParameterName"));
+        if (Name && Name->GetPropertyValue_InContainer(Object) == TEXT("SeaShoreTile"))
+        {
+            const auto* PerPrimitive = FindFProperty<FBoolProperty>(Class, TEXT("bUseCustomPrimitiveData"));
+            const auto* Default = FindFProperty<FFloatProperty>(Class, TEXT("DefaultValue"));
+            bShoreNeedsTileData |= PerPrimitive && Default && PerPrimitive->GetPropertyValue_InContainer(Object) &&
+                Default->GetPropertyValue_InContainer(Object) == 0.f;
+        }
+        if (const auto* Custom = Cast<UMaterialExpressionCustom>(Object))
+            bShoreUsesSplitCoordinates |= Custom->Code.Contains(TEXT("SCShorePosition(origin, p)")) &&
+                Custom->Code.Contains(TEXT("length(Dx)")) && Custom->Code.Contains(TEXT("length(Dy)"));
+    }
+    TestTrue(TEXT("ground ignores the missing shore channel unless the tile supplies it"), bShoreNeedsTileData);
+    TestTrue(TEXT("ground shore uses split coordinates and tile gradients"), bShoreUsesSplitCoordinates);
+#endif
+
+    Tile.height_range_mm[0] = -1000;
+    Tile.height_range_mm[1] = 2000;
+    for (int32 Y = 0; Y < UC_PLANET_TILE_SIDE; ++Y)
+        for (int32 X = 0; X < UC_PLANET_TILE_SIDE; ++X)
+        {
+            UcPlanetPost& Post = Posts[Y * UC_PLANET_TILE_SIDE + X];
+            Post.height_mm = 1000 + (X - 32) * 35;
+            Post.position_mm[2] += (X - 32) * 35.f;
+        }
+    FSCDerivedMesh Opposite;
+    if (!TestTrue(TEXT("build water along a shore facing negative tile X"),
+        UCPlanetTileMesh::Describe(Tile, Posts, RadiusM, Opposite, Placement, Error, 1000))) return false;
+    const FStaticMeshConstAttributes OppositeAttributes(Opposite.Description);
+    const auto Tangents = OppositeAttributes.GetVertexInstanceTangents();
+    float MinTangentX = 1.f;
+    for (FTriangleID Id : Opposite.Description.GetPolygonGroupTriangles(FPolygonGroupID(1)))
+        for (FVertexInstanceID Corner : Opposite.Description.GetTriangleVertexInstances(Id))
+            MinTangentX = FMath::Min(MinTangentX, Tangents[Corner].X);
+    TestTrue(TEXT("the sea tangent stays stable even when downhill points the other way"), MinTangentX > 0.95f);
 
     Tile.height_range_mm[0] = Tile.height_range_mm[1] = -1000;
     for (UcPlanetPost& Post : Posts) Post.height_mm = -1000;

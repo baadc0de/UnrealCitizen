@@ -112,6 +112,7 @@ class FSCSeaFoamStepCS : public FGlobalShader
         SHADER_PARAMETER(FVector3f, ShoreAxisY)
         SHADER_PARAMETER(FVector2f, ShoreDecay)
         SHADER_PARAMETER(float, ShoreStepM)
+        SHADER_PARAMETER(float, ShoreInfluence)
         SHADER_PARAMETER(float, ShoreSeconds)
         SHADER_PARAMETER(float, ShoreHeightM)
         SHADER_PARAMETER(uint32, ShoreSide)
@@ -298,6 +299,7 @@ void AddFoamStep(FRDGBuilder& Graph, uint64 Seed, const FSCSeaFoamView& View, co
         Pass->ShoreAxisY = FVector3f(View.Shore->AxisY);
         Pass->ShoreDecay = FVector2f(FMath::Exp(-Seconds / 0.62f), FMath::Exp(-Seconds / 2.8f));
         Pass->ShoreStepM = FSCSeaShorePatch::StepM;
+        Pass->ShoreInfluence = View.ShoreInfluence;
         Pass->ShoreSide = FSCSeaShorePatch::Side;
         Pass->ShoreSeconds = float(WaveLoopTick(Step.Tick)) / 60.f;
         Pass->ShoreHeightM = State.SignificantHeightM;

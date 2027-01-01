@@ -2,6 +2,7 @@
 #include "Planet/SCPlanetLattice.h"
 #include "Planet/SCPlanetSelection.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/TextureRenderTarget2DArray.h"
 #include "SCSeaGpu.h"
 #include "SCSeaShore.h"
@@ -56,6 +57,22 @@ void UCPlanetSea::WpoFadeRanges(double RadiusM, uint8 LeafLevel, float (&OutStar
 float UCPlanetSea::LeafSpacingM(double RadiusM, uint8 LeafLevel)
 {
     return float(SCPlanetLattice::NominalEdgeM(RadiusM, LeafLevel) / (UC_PLANET_TILE_SIDE - 3));
+}
+
+void UCPlanetSea::ApplyGroundShore(UStaticMeshComponent& Component, const FUCPlanetTilePlacement& Placement)
+{
+    if (!Placement.bGroundHasShore) return;
+
+    constexpr double CellCm = double(SCSeaSpectrum::MeshCellM) * 100.0;
+    const FVector Centre = Placement.RelativeTransform.GetLocation() / CellCm;
+    const FVector Cell(FMath::FloorToDouble(Centre.X), FMath::FloorToDouble(Centre.Y), FMath::FloorToDouble(Centre.Z));
+    const FVector Offset = Centre - Cell;
+    const FVector X = Placement.RelativeTransform.GetUnitAxis(EAxis::X);
+    const FVector Y = Placement.RelativeTransform.GetUnitAxis(EAxis::Y);
+    // Keep the frame body-relative even when the actor or world origin moves.
+    const float Data[] = {1.f, float(Cell.X), float(Cell.Y), float(Cell.Z), float(Offset.X), float(Offset.Y), float(Offset.Z),
+                          float(X.X), float(X.Y), float(X.Z), float(Y.X), float(Y.Y), float(Y.Z)};
+    Component.SetCustomPrimitiveDataFloatArray(GroundShoreCpd, MakeArrayView(Data));
 }
 
 void UCPlanetSea::ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSeaFrame& Frame, const SCSeaSpectrum::FSeaState& State,
@@ -195,7 +212,7 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
         Attributes.GetPolygonGroupMaterialSlotNames()[EmptyGround] = TEXT("Slot_0");
         Out.MaterialNames.Add(TEXT("Ground"));
     }
-    Attributes.GetVertexInstanceUVs().SetNumChannels(4);
+    Attributes.GetVertexInstanceUVs().SetNumChannels(Shore.IsEmpty() ? 4 : 5);
     Mesh.ReserveNewVertices(Side * Side + 4 * Quads);
     Mesh.ReserveNewVertexInstances(Side * Side + 4 * Quads);
     Mesh.ReserveNewTriangles(2 * Quads * Quads + 8 * Quads);
@@ -231,8 +248,9 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
         }
         const FVector3f Normal(Placement.InverseTransformVectorNoScale(Up));
         const int32 PostIndex = (Y + 1) * UC_PLANET_TILE_SIDE + X + 1;
-        FVector3f Tangent = FVector3f::VectorPlaneProject(FVector3f::XAxisVector, Normal).GetSafeNormal();
-        if (!Shore.IsEmpty() && Shore[PostIndex].Y > 0.002f && FMath::Abs(Shore[PostIndex].X) < 16.f)
+        const FVector3f Tangent = FVector3f::VectorPlaneProject(FVector3f::XAxisVector, Normal).GetSafeNormal();
+        FVector2f ShoreGradient = FVector2f::ZeroVector;
+        if (!Shore.IsEmpty() && Shore[PostIndex].Y > 0.f)
         {
             const auto Place = [&](int32 I)
             {
@@ -242,7 +260,8 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
             const FVector3f TerrainNormal = FVector3f::CrossProduct(Place(PostIndex + 1) - Place(PostIndex - 1),
                 Place(PostIndex + UC_PLANET_TILE_SIDE) - Place(PostIndex - UC_PLANET_TILE_SIDE));
             const FVector3f Downhill = FVector3f::VectorPlaneProject(TerrainNormal, Normal).GetSafeNormal();
-            if (!Downhill.IsNearlyZero()) Tangent = Downhill;
+            const FVector3f Across = FVector3f::CrossProduct(Normal, Tangent);
+            ShoreGradient = FVector2f(Downhill | Tangent, Downhill | Across) * Shore[PostIndex].Y;
         }
         const FVertexID Id = Mesh.CreateVertex();
         Positions[Id] = FVector3f(Placement.InverseTransformPositionNoScale(World));
@@ -260,6 +279,7 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
             ? FVector2f(float(FMath::Clamp((double(SeaMm) - Post.height_mm) * 0.001, -1024.0, 1024.0)), 0.f)
             : Shore[PostIndex];
         UVs.Set(Corner, 3, DepthSlope);
+        if (!Shore.IsEmpty()) UVs.Set(Corner, 4, ShoreGradient);
         Colours[Corner] = FVector4f(FLinearColor(FColor(Post.record[0], Post.record[1], Post.record[2], Post.record[3])));
         return Corner;
     };

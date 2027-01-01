@@ -61,6 +61,29 @@ float SCSeaShore::ExposedSwell(float DepthM, float Exposure) { return SCShoreExp
 float SCSeaShore::Drive(float Exposure) { return SCShoreDrive(Exposure); }
 float SCSeaShore::PostSpacing(float LeafM, float FineFade, float MiddleFade) { return SCShorePosts(LeafM, FineFade, MiddleFade); }
 
+float SCSeaShore::ChartInfluence(double DistanceM, float WindMps)
+{
+    return (1.f - FMath::SmoothStep(210.0, 260.0, DistanceM)) * FMath::SmoothStep(0.f, 0.05f, WindMps);
+}
+
+bool FSCSeaShorePatch::SampleDepth(TFunctionRef<bool(float, float, float&)> Depth)
+{
+    constexpr int32 Half = Side / 2;
+    float MinDepth = MAX_flt;
+    float MaxDepth = -MAX_flt;
+    DepthExposure.Init(FVector2f(0.f, 1.f), Side * Side);
+    for (int32 Y = -Half; Y <= Half; ++Y)
+        for (int32 X = -Half; X <= Half; ++X)
+        {
+            float& D = DepthExposure[(Y + Half) * Side + X + Half].X;
+            if (!Depth(X * StepM, Y * StepM, D)) return false;
+            MinDepth = FMath::Min(MinDepth, D);
+            MaxDepth = FMath::Max(MaxDepth, D);
+        }
+    if (MinDepth > 16.f || MaxDepth < 0.f) DepthExposure.Reset();
+    return true;
+}
+
 void FSCSeaShorePatch::BuildExposure()
 {
     check(DepthExposure.Num() == Side * Side);
@@ -69,7 +92,7 @@ void FSCSeaShorePatch::BuildExposure()
         {
             const int32 I = Y * Side + X;
             const float Depth = DepthExposure[I].X;
-            if (Depth < -SC_SHORE_RUNUP_LIMIT || Depth > 16.f) continue;
+            if (Depth < 0.f || Depth > 16.f) continue;
 
             const FVector2f P{float(X), float(Y)};
             float OpposedBank = 0.f;
@@ -113,6 +136,31 @@ void FSCSeaShorePatch::BuildExposure()
                 Exposure += Clear * FMath::Lerp(0.45f, 1.f, FMath::SmoothStep(0.10f, 1.10f, FarDepth - Depth));
             }
             DepthExposure[I].Y = (1.f - OpposedBank) * FMath::SmoothStep(0.24f, 0.89f, Exposure / 3.f);
+        }
+
+    // Extend the wet chart up the slope. The pad covers the dry posts used to interpolate at the run-up limit.
+    constexpr float DryLimit = -SC_SHORE_RUNUP_LIMIT - StepM * 0.34f;
+    for (int32 Y = 1; Y < Side - 1; ++Y)
+        for (int32 X = 1; X < Side - 1; ++X)
+        {
+            const int32 I = Y * Side + X;
+            const float Depth = DepthExposure[I].X;
+            if (Depth >= 0.f || Depth < DryLimit) continue;
+            const FVector2f Gradient(DepthExposure[I + 1].X - DepthExposure[I - 1].X,
+                                     DepthExposure[I + Side].X - DepthExposure[I - Side].X);
+            const FVector2f Down = Gradient.GetSafeNormal();
+            if (Down.IsNearlyZero()) continue;
+
+            for (float Step = 0.5f; Step < Side; Step += 0.5f)
+            {
+                const int32 WetX = FMath::RoundToInt(float(X) + Step * Down.X);
+                const int32 WetY = FMath::RoundToInt(float(Y) + Step * Down.Y);
+                if (WetX < 0 || WetX >= Side || WetY < 0 || WetY >= Side) break;
+                const FVector2f& Wet = DepthExposure[WetY * Side + WetX];
+                if (Wet.X < 0.f) continue;
+                DepthExposure[I].Y = Wet.Y;
+                break;
+            }
         }
 }
 

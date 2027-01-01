@@ -1948,6 +1948,7 @@ def shore_patch_inputs(g):
                    sampler_type=ST.SAMPLERTYPE_MASKS, group="Sea")
     return dict(ShoreChart=(chart, ""), ShorePatchSide=g.scalar("ShorePatchSide", 0.0, "Sea"),
                 ShorePatchStep=g.scalar("ShorePatchStepM", 4.0, "Sea"),
+                ShoreInfluence=g.scalar("ShoreChartInfluence", 0.0, "Sea"),
                 ShorePatchCell=g.vector("ShorePatchCell", (0.0, 0.0, 0.0), "Sea"),
                 ShorePatchOffset=g.vector("ShorePatchOffset", (0.0, 0.0, 0.0), "Sea"),
                 ShorePatchX=g.vector("ShorePatchX", (1.0, 0.0, 0.0), "Sea"),
@@ -2125,19 +2126,28 @@ def ground_master():
     normal = ground_choice("GroundPaletteOnly", g.const3((0.0, 0.0, 1.0)), normal)
     albedo, rough, normal = g.weather(g.conserve(albedo, f0), rough, normal, exterior_gated=False)
     shore_layers = join((vertex, "RGB"), (vertex, "A"))
+    shore_cpd = SEA_CONSTANTS["ground_shore_cpd"]
+
+    def shore_vector(name, index):
+        x, y, z = (g.primitive_scalar(name + channel, index + i, 0.0, "Sea") for i, channel in enumerate("XYZ"))
+        return join(join(x, y), z)
+
     shore = g.custom("""
         OutRough = Rough;
         OutNormal = Normal;
-        if (ShoreOn <= 0.0)
+        [branch] if (ShoreOn <= 0.0 || Shore.x > 0.08 || Shore.x < -1.35 || Shore.y < 0.002 || Distance > 130000.0)
             return Dry;
-        float pixelM = max(length(ddx(P)), length(ddy(P)));
-        if (Shore.x > 0.08 || Shore.x < -1.35 || Shore.y < 0.002 || Distance > 130000.0)
-            return Dry;
-        float3 p = frac((P + normalize(P) * Shore.x) / 8192.0) * 8192.0;
-        float exposure = SCShoreExposure(ShoreChart, ShoreChartSampler, (P / 256.0 - ShorePatchCell - ShorePatchOffset) * 256.0,
-            ShorePatchX, ShorePatchY, ShorePatchSide, ShorePatchStep);
+        float pixelM = max(length(Dx), length(Dy));
+        int3 origin = int3(round(TileCell));
+        float3 p = TileOffset + (Local.x * TileX + Local.y * TileY + Local.z * cross(TileX, TileY)) / 25600.0;
+        float3 up = normalize(float3(origin) + p);
+        p += up * ((Shore.x - BiasM) / 256.0);
+        float3 fromPatch = 256.0 * (float3(origin - int3(round(ShorePatchCell))) + p - ShorePatchOffset);
+        float exposure = SCShoreExposure(ShoreChart, ShoreChartSampler, fromPatch, ShorePatchX, ShorePatchY,
+            ShorePatchSide, ShorePatchStep, ShoreInfluence);
         float drive = SCShoreDrive(exposure);
-        FSCWetBeach s = SCShoreWetBeach(Shore.x, Shore.y, p, Seconds, Wind * drive, Height * drive, pixelM, BiasM);
+        FSCWetBeach s = SCShoreWetBeach(Shore.x, Shore.y, SCShorePosition(origin, p),
+            Seconds, Wind * drive, Height * drive, pixelM, BiasM);
         float fade = 1.0 - smoothstep(450.0, 1300.0, Distance * 0.01);
         float wet = s.Wet * fade;
         float edge = wet * (1.0 - smoothstep(0.001, 0.008, s.FilmEdgeM));
@@ -2148,9 +2158,11 @@ def ground_master():
         float3 saturatedSand = Dry * lerp(1.0, SCShoreWetTint, wet);
         return lerp(lerp(saturatedSand, sediment, edge), 0.61, rim);
         """, f3, outputs=(("OutRough", f1), ("OutNormal", f3)), Dry=albedo, Rough=rough, Normal=normal, Distance=distance,
-        P=g.mul(world, g.const(0.01)), Layers=shore_layers, BiasM=g.const(SEA_CONSTANTS["surface_bias_m"]),
+        Local=local, Dx=dx, Dy=dy, Layers=shore_layers, BiasM=g.const(SEA_CONSTANTS["surface_bias_m"]),
+        TileCell=shore_vector("ShoreTileCell", shore_cpd + 1), TileOffset=shore_vector("ShoreTileOffset", shore_cpd + 4),
+        TileX=shore_vector("ShoreTileAxisX", shore_cpd + 7), TileY=shore_vector("ShoreTileAxisY", shore_cpd + 10),
         Shore=(g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=3), ""),
-        ShoreOn=g.scalar("SeaShoreEnabled", 0.0, "Sea"), Seconds=g.scalar("ShoreSeconds", 0.0, "Sea"),
+        ShoreOn=g.primitive_scalar("SeaShoreTile", shore_cpd, 0.0, "Sea"), Seconds=g.scalar("ShoreSeconds", 0.0, "Sea"),
         Wind=g.scalar("ShoreWindMps", 0.0, "Sea"), Height=g.scalar("ShoreWaveHeightM", 0.0, "Sea"),
         **shore_patch_inputs(g),
         **{name.title(): g.const3(PALETTE[name]) for name in ("soil", "scree", "rock", "sand")})
@@ -2196,6 +2208,8 @@ def sea_foam_texture():
 
 def planet_sea_master():
     g = Graph("M_SC_PlanetSea", unreal.BlendMode.BLEND_OPAQUE, two_sided=True, nanite=True)
+    # Planet water uses static tiles. Its shore gradient needs a fifth UV channel.
+    g.m.set_editor_property("used_with_skeletal_mesh", False)
     g.m.set_editor_property("max_world_position_offset_displacement", SEA_CONSTANTS["max_wpo_cm"])
     f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
     f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
@@ -2251,9 +2265,11 @@ def planet_sea_master():
     bubbles = field("WaveBubbles", sea_foam_texture())
     body = dict(XY=uv0, ZCell=uv1, CellXY=uv2, Depth=depth, Metres=metres, WaveReady=wave_ready,
                 WaveSeed=wave_seed, ShoreSlope=shore_slope, LeafPostM=leaf_post,
+                ShoreGradient=(g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=4), ""),
                 FadeStartM=fade_start, FadeEndM=fade_end, **shore_patch_inputs(g))
     wpo_inputs = dict(SeaWaveEnable=wave_enable,
-                      Downhill=(g.node(unreal.MaterialExpressionVertexTangentWS), ""),
+                      VertexTangent=(g.node(unreal.MaterialExpressionVertexTangentWS), ""),
+                      VertexNormal=(g.node(unreal.MaterialExpressionVertexNormalWS), ""),
                       MaxWpoCm=g.const(SEA_CONSTANTS["max_wpo_cm"]))
     wpo_now = g.custom(SEA_WPO, f3, **body, **wpo_inputs, WindDirection=wind_dir, WaveTex=displacement,
                        ShoreState=shore_state)
@@ -2484,12 +2500,13 @@ def ground_materials():
     path = ROOT + "/" + name
     fallback = unreal.load_asset(path) if eal.does_asset_exist(path) else tools.create_asset(
         name, ROOT, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
-    mel.set_material_instance_parent(fallback, master)
+    parent = unreal.load_asset(ROOT + "/MI_SC_Ground_TwoSided")
+    mel.set_material_instance_parent(fallback, parent)
     mel.set_material_instance_static_switch_parameter_value(fallback, "PlanetGround", True)
     mel.set_material_instance_static_switch_parameter_value(fallback, "GroundPaletteOnly", True)
     mel.update_material_instance(fallback)
     eal.save_loaded_asset(fallback)
-    unreal.log(f"SC_MATERIAL {fallback.get_path_name()} parent={master.get_name()}")
+    unreal.log(f"SC_MATERIAL {fallback.get_path_name()} parent={parent.get_name()}")
 
 
 if not unreal.SystemLibrary.get_console_variable_bool_value("r.Substrate"):

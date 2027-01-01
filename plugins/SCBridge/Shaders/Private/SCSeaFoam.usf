@@ -32,6 +32,7 @@ float3 ShoreAxisX;
 float3 ShoreAxisY;
 float2 ShoreDecay;
 float ShoreStepM;
+float ShoreInfluence;
 float ShoreSeconds;
 float ShoreHeightM;
 uint ShoreSide;
@@ -57,7 +58,7 @@ float2 BirthAtShore(float3 deltaM)
     [branch] if (depth < 0.0 || depth > 4.0) return 0.0;
     float slope = length(float2(lerp(d10.x - d00.x, d11.x - d01.x, f.y), h1.x - h0.x)) / ShoreStepM;
     float3 p = SCShorePosition(AnchorCell, AnchorOffset + deltaM / 256.0);
-    float exposure = lerp(1.0, chart.y, smoothstep(1.0, 12.0, edge));
+    float exposure = lerp(1.0, chart.y, smoothstep(1.0, 12.0, edge) * ShoreInfluence);
     float drive = SCShoreDrive(exposure);
     FSCShore shore = SCShoreSurface(depth, slope, p, ShoreSeconds, Wind * drive, ShoreHeightM * drive, SCSeaFoamSpacing[Level]);
     return float2(0.62, 0.33) * shore.Fresh * smoothstep(0.0, 5.0, edge);

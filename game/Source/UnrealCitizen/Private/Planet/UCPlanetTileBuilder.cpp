@@ -647,6 +647,7 @@ uint64 FUCPlanetTileBuilder::RegisterTileComponent(const FSCPlanetNode& Node, ui
     Comp->SetEvaluateWorldPositionOffset(WpoTier > 0);
     static_assert(UCPlanetSea::WaveTierCpd > FSCTerrainLayerAtlas::CpdCoarseEdgesIndex);
     Comp->SetCustomPrimitiveDataFloat(UCPlanetSea::WaveTierCpd, float(WpoTier));
+    UCPlanetSea::ApplyGroundShore(*Comp, Rec->Placement);
     if (bPureSea)
     {
         Comp->SetCastShadow(false);

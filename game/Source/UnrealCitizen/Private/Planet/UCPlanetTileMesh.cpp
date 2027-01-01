@@ -60,6 +60,7 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
     OutPlacement.MaxHeightM = double(UcTile.height_range_mm[1]) * 0.001;
     OutPlacement.StepM = float(double(StepMm) * 0.001);
     OutPlacement.Quads = Quads;
+    OutPlacement.bGroundHasShore = false;
 
     const bool bSea = SeaMm.IsSet() && int64(UcTile.height_range_mm[0]) < int64(*SeaMm) + SCSeaShore::RunupLimitM * 1000.0 &&
         BodyRadiusM + *SeaMm * 0.001 > 1.0;
@@ -109,6 +110,7 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
 
     Tile.Shore = MoveTemp(Shore);
     if (!SCTerrainTile::Describe(Tile, OutMesh, OutError)) return false;
+    OutPlacement.bGroundHasShore = !Tile.Shore.IsEmpty();
     if (OutPackedLayers)
     {
         FSCTerrainLayerAtlas::PackTileWeights(Quads, LayerPosts, *OutPackedLayers);

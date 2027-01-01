@@ -265,6 +265,7 @@ private:
     TSharedPtr<FSCSeaGpu> SeaGpu;
     TSharedPtr<const FSCSeaShorePatch> ShorePatch;
     TSharedPtr<const FSCSeaShorePatch> MaterialShorePatch;
+    float MaterialShoreInfluence = 0.f;
     TFuture<TSharedPtr<const FSCSeaShorePatch>> PendingShorePatch;
     TSharedPtr<FUCPlanetSeaView, ESPMode::ThreadSafe> SeaView;
     uint64 LastSeaRenderFrame = 0;

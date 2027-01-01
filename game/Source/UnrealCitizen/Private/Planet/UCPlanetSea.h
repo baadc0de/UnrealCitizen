@@ -2,6 +2,7 @@
 #include "Planet/UCPlanetTileMesh.h"
 
 class UMaterialInstanceDynamic;
+class UStaticMeshComponent;
 struct FSCSeaFrame;
 namespace SCSeaSpectrum { struct FSeaState; }
 
@@ -12,6 +13,7 @@ inline constexpr float ShallowDepthCapRatio = 0.55f;
 inline constexpr double SurfaceBiasCm = 0.25;
 inline constexpr int32 WpoBandCount = 3;
 inline constexpr int32 WaveTierCpd = 7;
+inline constexpr int32 GroundShoreCpd = 8;
 inline constexpr float DefaultFadeStartM[WpoBandCount] = {220.f, 120.f, 60.f};
 inline constexpr float DefaultFadeEndM[WpoBandCount] = {380.f, 210.f, 110.f};
 inline constexpr float SurfaceFadeEndM = 3400.f;
@@ -21,6 +23,7 @@ UMaterialInstanceDynamic* CreateMaterial(UObject& Owner);
 int32 WaveTierForLevel(uint8 Level, uint8 LeafLevel);
 void WpoFadeRanges(double RadiusM, uint8 LeafLevel, float (&OutStartM)[WpoBandCount], float (&OutEndM)[WpoBandCount]);
 float LeafSpacingM(double RadiusM, uint8 LeafLevel);
+void ApplyGroundShore(UStaticMeshComponent& Component, const FUCPlanetTilePlacement& Placement);
 void ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSeaFrame& Frame, const SCSeaSpectrum::FSeaState& State,
                    uint64 Seed, const FVector& Wind, const FVector& PrevWind,
                    const float (&FadeStartM)[WpoBandCount], const float (&FadeEndM)[WpoBandCount]);

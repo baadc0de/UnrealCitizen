@@ -182,7 +182,7 @@ Run the `view` example with `--paint` for the hills, orbit and four comparison p
 
 ### 5.6 Sea
 
-One level per body. Airless bodies are dry, and `/planet/load` accepts `draw_sea: false` for a dry body with air. A tile whose lowest post is under the sea gets a surface section and an overlapping skirt that keeps the surface phase. A tile wholly under the sea by more than a metre draws the sea alone. The opaque material reads signed depth and slope from the tile's vertices and uses their ground weights in the shallows. [WP-W12](WP-W12-living-sea.md) describes the waves, foam and shore. The wet body's orbit maps include water colour by depth and radial normals. Dry bodies use the terrain palette at every distance. Budget 0.4 and 0.6 ms (§10).
+One level per body. Airless bodies are dry, and `/planet/load` accepts `draw_sea: false` for a dry body with air. A tile whose lowest post is less than 1.25 m above sea level gets a surface section for waves and run-up, with an overlapping skirt that keeps the surface phase. A tile wholly under the sea by more than a metre draws the sea alone. The opaque material reads signed depth and slope from the tile's vertices and uses their ground weights in the shallows. [WP-W12](WP-W12-living-sea.md) describes the waves, foam and shore. The wet body's orbit maps include water colour by depth and radial normals. Dry bodies use the terrain palette at every distance. Budget 0.4 and 0.6 ms (§10).
 
 ### 5.7 Sky and sun (docs/07 sections 5, 8, 10)
 
