@@ -2302,12 +2302,13 @@ def fog_volume_master():
         [branch] if (SnowVeil > 0.5)
         {
             // Wind carries two broad banks above a shallow layer of spindrift.
-            float2 q = (WorldRel + OriginLo.xyz).xy - Wind.xy * (WeatherTime * 0.85);
+            // Whole cycles per coarse origin cell keep the banks continuous when it changes.
+            float2 q = ((WorldRel + OriginLo.xyz).xy - Wind.xy * (WeatherTime * 0.85)) / 65536.0;
             float height = saturate((P.z + 50.0) * 0.01) * 56.0;
             float range = smoothstep(2400.0, 4800.0, DepthCm) * (1.0 - smoothstep(12500.0, 16000.0, DepthCm));
-            float bank = 0.5 + 0.5 * sin(dot(q, float2(0.00094, 0.00024)) + height * 0.21
-                                          + 0.65 * sin(dot(q, float2(-0.0003, 0.0014))));
-            float wisps = 0.5 + 0.5 * sin(dot(q, float2(0.0017, -0.0038)) + height * 0.49 - WeatherTime * 0.39);
+            float bank = 0.5 + 0.5 * sin(6.283185307 * frac(dot(q, float2(10, 3))) + height * 0.21
+                                          + 0.65 * sin(6.283185307 * frac(dot(q, float2(-3, 15)))));
+            float wisps = 0.5 + 0.5 * sin(6.283185307 * frac(dot(q, float2(18, -40))) + height * 0.49 - WeatherTime * 0.39);
             float gust = 0.80 + 0.20 * cos(WeatherTime * 0.84);
             float banks = range * exp2(-height / 16.0) * (0.008 + 0.029 * bank * wisps);
             float drift = smoothstep(160.0, 1100.0, DepthCm) * (1.0 - smoothstep(6500.0, 11000.0, DepthCm))
@@ -2443,13 +2444,11 @@ WEATHER_SCALARS = (
 )
 WEATHER_VECTORS = ("ShelterOriginHi", "ShelterOriginLo", "ShelterRight", "ShelterForward", "ShelterUp", "WeatherWind", "WeatherCamVel", "WeatherSkyAmbient")
 WEATHER_SURFACE_HLSL = """OutSnowBlend = 0.0;
-[branch] if ((Wetness <= 0.001 && SnowAmount <= 0.001) || (Exterior <= 0.001 && Ship <= 0.001) || (Ship > 0.5 && ShelterActive <= 0.5))
-{
-    OutRoughness = Roughness;
-    OutWorldNormal = WorldNormal;
-    OutWetBlend = 0.0;
+OutRoughness = Roughness;
+OutWorldNormal = WorldNormal;
+OutWetBlend = 0.0;
+[branch] if ((Wetness <= 0.001 && SnowAmount <= 0.001) || Exterior <= 0.001 || (Ship > 0.5 && ShelterActive <= 0.5))
     return Albedo;
-}
 struct SCWetUtil
 {
     float hash2(int2 p)
@@ -2578,7 +2577,10 @@ struct SCWetUtil
     {
         float2 t = uv * 512.0 - 0.5;
         float2 center = floor(t + 0.5);
-        float2 gradient = -float2(dot(face, right), dot(face, forward)) / max(0.30, dot(face, up));
+        float slope = dot(face, up);
+        float centerOpen = slope < 0.5 ? sampleOpen(tex, samp, uv, h, topOff, bias) : 1.0;
+        if (slope < 0.5 && centerOpen <= 0.001) return 0.0;
+        float2 gradient = slope > 0.001 ? -float2(dot(face, right), dot(face, forward)) / max(0.30, slope) : 0.0;
         float texelCm = rcp(512.0 * invWidth);
         float open = 0.0, sum = 0.0;
         [unroll] for (int y = -1; y <= 1; ++y)
@@ -2588,7 +2590,9 @@ struct SCWetUtil
                 float2 at = center + float2(x, y);
                 float2 delta = at - t;
                 float2 w = saturate(1.0 - abs(delta) / 1.5);
-                float slopeH = h + dot(delta * texelCm, gradient);
+                // Neighboring taps soften the edge without extending the face under a roof.
+                float2 faceDelta = delta * min(1.0, 0.5 / max(length(delta), 0.5));
+                float slopeH = h + dot(faceDelta * texelCm, gradient);
                 open += w.x * w.y * sampleOpen(tex, samp, (at + 0.5) / 512.0, slopeH, topOff, bias);
                 sum += w.x * w.y;
             }
@@ -2641,7 +2645,10 @@ float ly = length(dpy);
 float footMax = max(lx, ly);
 float footMean = sqrt(max(lx * ly, 1.0));
 
-float3 nW = normalize(WorldNormal);
+float side = Parameters.TwoSidedSign;
+float3 faceN = normalize(Parameters.TangentToWorld[2]) * side;
+if (dot(faceN, ShelterUp.xyz) < -0.15) return Albedo;
+float3 nW = normalize(WorldNormal) * side;
 float upDot = dot(nW, ShelterUp.xyz);
 float steepMask = smoothstep(-0.15, 0.12, upDot) * (1.0 - smoothstep(0.48, 0.82, upDot));
 float levelMask = smoothstep(0.84, 0.94, upDot);
@@ -2677,11 +2684,10 @@ if (Wetness > 0.001 && ShelterActive > 0.5)
         float effBias = ShelterBias + slopeTan * 12.5;
         if (Ship > 0.5)
         {
-            float3 face = normalize(Parameters.TangentToWorld[2]);
-            float3 shifted = RelPos + face * 2.0;
+            float3 shifted = RelPos + faceN * 2.0;
             float2 faceUV = float2(dot(shifted, ShelterRight.xyz), dot(shifted, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
             float faceH = dot(shifted, ShelterUp.xyz);
-            float softOpen = U.hullOpen(ShelterTex, ShelterTexSampler, faceUV, faceH, face,
+            float softOpen = U.hullOpen(ShelterTex, ShelterTexSampler, faceUV, faceH, faceN,
                                         ShelterRight.xyz, ShelterForward.xyz, ShelterUp.xyz,
                                         ShelterInvWidth, ShelterTopOffset, effBias);
             fineOpen = upDot < -0.15 ? 0.0 : smoothstep(0.12, 0.94, softOpen);
@@ -2726,7 +2732,7 @@ if (Wetness > 0.001 && ShelterActive > 0.5)
         // Steep side just under an overhanging edge receives water running down from above; wide undersides stay dry.
         float3 horizN = nW - ShelterUp.xyz * upDot;
         float hLen = length(horizN);
-        if (steepMask > 0.001 && hLen > 0.05 && fineOpen < 0.95 && bInShelterMap)
+        if (steepMask > 0.001 && hLen > 0.05 && fineOpen < 0.95 && bInShelterMap && (Ship < 0.5 || fineOpen > 0.001))
         {
             float3 outDir = horizN / hLen;
             float2 outUV = float2(dot(outDir, ShelterRight.xyz), dot(outDir, ShelterForward.xyz)) * ShelterInvWidth;
@@ -2739,22 +2745,11 @@ if (Wetness > 0.001 && ShelterActive > 0.5)
     }
 }
 
-// Inside the shelter map, the map alone decides for ship parts; outside the map, Exterior decides.
-float surfaceGate = (Ship > 0.5) ? (bInShelterMap ? 1.0 : Exterior) : Exterior;
-if (surfaceGate <= 0.001)
-{
-    OutRoughness = Roughness;
-    OutWorldNormal = WorldNormal;
-    OutWetBlend = 0.0;
-    return Albedo;
-}
-
 float3 snowCol = Albedo;
 float3 snowN = nW;
 float snowR = Roughness;
 [branch] if (SnowAmount > 0.001 && ShelterActive > 0.5)
 {
-    float3 faceN = normalize(Parameters.TangentToWorld[2]);
     float slope = dot(faceN, ShelterUp.xyz);
     float slopeCover = smoothstep(0.08, 0.71, slope);
     if (slopeCover > 0.001)
@@ -2787,7 +2782,12 @@ float snowR = Roughness;
                 // A tent filter across the roof boundary. Shift it upwind so the windward rim extends farther.
                 float2 spacing = float2(66.0, 58.0);
                 float2 shift = float2(-21.0, 0.0) + float2(powder, fine) * 28.0;
-                float2 grid = (float2(dot(pXY, along), dot(pXY, across)) + shift) / spacing;
+                float3 windAlong = along.x * ShelterRight.xyz + along.y * ShelterForward.xyz;
+                float3 windAcross = across.x * ShelterRight.xyz + across.y * ShelterForward.xyz;
+                // Quantize in world space so the rotated tent retains its phase across origin cells.
+                float3 tile = tilePos / 65536.0;
+                float2 grid = float2(dot(tile, round(windAlong * (65536.0 / spacing.x))),
+                                     dot(tile, round(windAcross * (65536.0 / spacing.y)))) + shift / spacing;
                 float2 closest = floor(grid + 0.5);
                 float sum = 0.0;
                 open = 0.0;
@@ -2866,7 +2866,8 @@ float maxW = saturate(Wetness * max(surfOpen, hullOpen));
 if (maxW <= 0.001)
 {
     OutRoughness = lerp(Roughness, snowR, OutSnowBlend);
-    OutWorldNormal = normalize(lerp(nW, snowN, OutSnowBlend));
+    // The caller transforms this back to tangent space before the material flips the backface.
+    OutWorldNormal = normalize(lerp(nW, snowN, OutSnowBlend)) * side;
     OutWetBlend = OutSnowBlend > 0.001 ? 1.0 : 0.0;
     return lerp(Albedo, snowCol, OutSnowBlend);
 }
@@ -2946,7 +2947,7 @@ if (steepMask > 0.01)
 }
 
 OutRoughness = lerp(wetR, snowR, OutSnowBlend);
-OutWorldNormal = normalize(lerp(wetN, snowN, OutSnowBlend));
+OutWorldNormal = normalize(lerp(wetN, snowN, OutSnowBlend)) * side;
 OutWetBlend = 1.0;
 return lerp(wetCol, snowCol, OutSnowBlend);"""
 SHELTER_DEBUG_HLSL = """float3 col = SceneColor.rgb;

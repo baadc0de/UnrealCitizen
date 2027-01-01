@@ -484,7 +484,7 @@ public:
         double StartedS;
         double ElapsedS;
     };
-    void SetOutdoorsCaptureDriven(bool bDriven) { bOutdoorsCaptureDriven = bDriven; CaptureClock.Reset(); }
+    void SetOutdoorsCaptureDriven(bool bDriven);
     void SetCaptureClock(double StartedS, double ElapsedS) { CaptureClock = FCaptureClock{StartedS, ElapsedS}; }
     const TOptional<FCaptureClock>& GetCaptureClock() const { return CaptureClock; }
     void SyncOutdoorsForCapture(const FVector& Eye);

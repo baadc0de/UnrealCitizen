@@ -6,6 +6,7 @@
 #include "SCSkyPrecip.h"
 #include "SCSkyShelter.h"
 #include "SCViewerSettings.h"
+#include "Components/PostProcessComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
@@ -450,10 +451,48 @@ bool FSCWeatherSnowTest::RunTest(const FString&)
     TestFalse(TEXT("Low has no snow particles or shelter capture"),
               Precip.IsActive() || Outdoors.GetSky().GetShelter().IsActive());
     TestEqual(TEXT("Low leaves ground snow off"), Amount(TEXT("SnowAmount")), 0.f);
+    auto* Exposure = Outdoors.GetGround()->FindComponentByClass<UPostProcessComponent>();
+    if (TestNotNull(TEXT("Outdoors has a weather exposure volume"), Exposure))
+        TestFalse(TEXT("Low leaves weather exposure off"), Exposure->bEnabled);
+    Outdoors.SetWeather(ESCSkyWeather::Clear, false);
+    Tick(Outdoors, 400.0);
+    TestEqual(TEXT("switching Low blizzard to Default clear exposes no hidden snow"), Amount(TEXT("SnowAmount")), 0.f);
+
+    Outdoors.SetWeather(*Blizzard, false);
+    Tick(Outdoors, 400.0);
+    if (Exposure)
+        TestFalse(TEXT("blizzard starts without jumping to full exposure"), Exposure->bEnabled);
     Outdoors.SetWeather(*Blizzard, false, {}, true);
     TestEqual(TEXT("instant blizzard fills cover"), Amount(TEXT("SnowAmount")), 1.f);
+    Outdoors.SetSun(55.f, 0.f);
+    Tick(Outdoors, 410.0);
+    Outdoors.SetWeather(ESCSkyWeather::Clear, false);
+    Tick(Outdoors, 410.25);
+    if (Exposure)
+        TestTrue(TEXT("leaving blizzard keeps exposure while snow remains"), Exposure->bEnabled &&
+            Exposure->Settings.AutoExposureBias > USCViewerSettings::Get()->ExposureBias);
     Outdoors.SetWeather(ESCSkyWeather::Clear, false, {}, true);
     TestEqual(TEXT("instant clear removes cover"), Amount(TEXT("SnowAmount")), 0.f);
+
+    Outdoors.SetWeather(*Snow, false);
+    Outdoors.SetCaptureDriven(true);
+    World.TimeSeconds += 8.53;
+    Outdoors.UpdateView(FVector(100, 200, 180), true, 0.0);
+    TestEqual(TEXT("render warm-up advances neither snow nor the weather clock"), Amount(TEXT("SnowAmount")), 0.f);
+    const float WarmWeatherTime = Amount(TEXT("WeatherTime"));
+    World.TimeSeconds += 8.53;
+    Outdoors.UpdateView(FVector(100, 200, 180), true, 0.0);
+    TestEqual(TEXT("a second warm-up sample keeps the weather clock frozen"), Amount(TEXT("WeatherTime")), WarmWeatherTime);
+    Outdoors.UpdateView(FVector(100, 200, 180), true, 1.0);
+    TestNearlyEqual(TEXT("one second of capture time adds one second of snow"), Amount(TEXT("SnowAmount")), 0.025f, 1e-4f);
+    const float CapturedWeatherTime = Amount(TEXT("WeatherTime"));
+    TestNearlyEqual(TEXT("weather shader animation uses the same capture second"), CapturedWeatherTime, WarmWeatherTime + 1.f, 1e-4f);
+    World.TimeSeconds += 3.;
+    Outdoors.UpdateView(FVector(100, 200, 180), true, 1.0);
+    TestNearlyEqual(TEXT("a held frame adds no snow"), Amount(TEXT("SnowAmount")), 0.025f, 1e-4f);
+    Outdoors.SetCaptureDriven(false);
+    Tick(Outdoors, World.TimeSeconds + 1.0);
+    TestNearlyEqual(TEXT("resuming live weather adds only the new world second"), Amount(TEXT("SnowAmount")), 0.05f, 1e-4f);
     return true;
 }
 

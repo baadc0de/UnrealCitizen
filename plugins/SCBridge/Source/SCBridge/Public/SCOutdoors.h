@@ -43,7 +43,8 @@ public:
     void Enter(UWorld& World, double FloorZ);
     void SetSun(float Height, float Heading);
     void SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double> CloudTime = {}, bool bInstant = false);
-    void UpdateView(const FVector& Position, bool bImmediateShelter = false);
+    void SetCaptureDriven(bool bDriven);
+    void UpdateView(const FVector& Position, bool bImmediateShelter = false, TOptional<double> CaptureElapsedS = {});
     void Leave();
     AActor* GetGround() const { return Ground.Get(); }
     const FSCSky& GetSky() const { return Sky; }
@@ -52,8 +53,10 @@ public:
 
 private:
     void AdvanceWeather(double DeltaSec, bool bInstant = false);
+    void ApplyExposure(const FVector* Eye = nullptr);
     FSCSky Sky;
     FSCSkyState SkyState;
     TWeakObjectPtr<AActor> Ground;
     double LastWeatherTimeSec = -1.0;
+    float ExposureBias = 0.f;
 };

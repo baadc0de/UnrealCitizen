@@ -1965,9 +1965,16 @@ void USCViewerSubsystem::PollClientPanic()
     UE_LOGF(LogSCViewer, Error, "VIEWER_ARCHIVE_LOST %ls", *Error.ToString());
 }
 
+void USCViewerSubsystem::SetOutdoorsCaptureDriven(bool bDriven)
+{
+    bOutdoorsCaptureDriven = bDriven;
+    CaptureClock.Reset();
+    if (Outdoors) Outdoors->SetCaptureDriven(bDriven);
+}
+
 void USCViewerSubsystem::SyncOutdoorsForCapture(const FVector& Eye)
 {
-    if (Outdoors) Outdoors->UpdateView(Eye, /*bImmediateShelter=*/true);
+    if (Outdoors) Outdoors->UpdateView(Eye, /*bImmediateShelter=*/true, CaptureClock ? CaptureClock->ElapsedS : 0.0);
 }
 
 bool USCViewerSubsystem::Tick(float)
