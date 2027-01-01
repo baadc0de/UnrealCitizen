@@ -37,7 +37,7 @@ From the project [P docs/04:96-98, 352-359]: servers without Unreal or archive; 
 |---|---|---|---|---|
 | 0 | Manifest | seed, generator version, bodies (R, spin, sea level, k, climate, relief range), kit and map digests, probe hash, error table, site reach (horizontal H, vertical), key root | operator | digested |
 | 1 | Body maps | per face 2^(k−10) + 1 texels a side, on lattice lines 1,024 cells apart (430 to 920 m [C]), edge rows shared, read with a ring of the neighbours: height, drainage, relief and piece choices. At 4×4 texels: rain, rock kind, sediment and coast distance | everybody, at episode start | bit-equal, checked |
-| 2 | Relief, below a texel | eroded pieces of our own making, 36 sheets, 100 MB [M]; the beds of the maps' rivers; four octaves of noise. Behind `post()` (WP-W7 sections 4 and 4a) | on demand | bit-equal |
+| 2 | Relief, below a texel | eroded pieces of our own making, 36 sheets, 100 MB [M]; the beds of the maps' rivers; one octave of noise. Behind `post()` (WP-W7 sections 4 and 4a) | on demand | bit-equal |
 | 3 | Site stamps | level, hole, exclusion | key holders | bit-equal |
 | 4 | Edits | stamps, removed blockers | arbiter orders, all apply | state |
 | 5 | Fields, placement | slope, soil, light, surface; one candidate per cell | on demand | blockers bit-equal |
@@ -46,7 +46,7 @@ From the project [P docs/04:96-98, 352-359]: servers without Unreal or archive; 
 
 The four coarse grids use one byte each per four by four texels, 6.3 MB at k = 21. Rain uses steps of 1/16 mm per day. Paint derives temperature, soil depth, waterlogging and permanent snow or ice at each post. Upwind samples use the body-frame wind bands in docs/07 §5 and read the ocean surface at sea level.
 
-**One post.** 16 texels of layer 1 through a curve that stays between its two nearest texels, the pieces over them, the rivers within reach, four octaves of 3D integer noise at the post's place on the reference sphere; then stamps, then edits. A coarse post leaves out what is finer than its spacing; the manifest gives the greatest difference per level.
+**One post.** 16 texels of layer 1 through a curve that stays between its two nearest texels, the pieces over them, the rivers within reach, one octave of 3D integer noise at the post's place on the reference sphere; then stamps, then edits. A coarse post leaves out what is finer than its spacing; the manifest gives the greatest difference per level.
 
 **Low shores and dry relief.** Generator 3 reads low coastal heights through a cubic spline. The shore, streams and surface fields share
 a body-frame lookup that bends more near sea level. Near the ground, dune crests shorten and lower at sediment margins. Limestone

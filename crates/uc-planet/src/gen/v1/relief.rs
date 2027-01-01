@@ -208,18 +208,22 @@ impl Ground {
         place: [i64; 3],
         beds: &Beds,
         height: i64,
-        grade: i64,
+        slope: i64,
         regional: [i64; 2],
     ) -> DryRelief {
         if self.land.is_empty() || height < 9_000 {
             return DryRelief::default();
         }
         let [far, mid] = regional;
+        // Keep the map slope's fractional bits through the relief ramps.
+        // Whole thousandths of grade can leave steps along a dune margin.
+        let grade = slope * 1000;
         let extends = strength((mid + far / 2) >> 6, -15_000, 28_000);
-        let dune_gate = ((Q - strength(grade, 75, 215)) * strength(height, 18_000, 45_000) >> 16)
+        let dune_gate = ((Q - strength(grade, 75 << 18, 215 << 18))
+            * strength(height, 18_000, 45_000) >> 16)
             * extends
             >> 16;
-        let rock_gate = strength(grade, 225, 600) * strength(height, 9_000, 55_000) >> 16;
+        let rock_gate = strength(grade, 225 << 18, 600 << 18) * strength(height, 9_000, 55_000) >> 16;
         if dune_gate == 0 && rock_gate == 0 {
             return DryRelief::default();
         }
@@ -254,7 +258,8 @@ impl Ground {
                 let long = (belt * (Q - fork)) >> 16;
                 let wave = (nested * tips >> 16) * (Q - long) + crest * long;
                 // Shorter waves and isolated tips rise less than the longer crests.
-                let cap = WAVELENGTH_M * wind.cosine * (550 - grade).max(0) / (5 * Q);
+                let cap =
+                    WAVELENGTH_M * wind.cosine * ((550 << 18) - grade).max(0) / (5 * Q << 18);
                 let amplitude = (cap * dry >> 16) * (Q / 2 + long / 2) >> 16;
                 relief.height_mm += amplitude * wave >> 32;
                 let cover = long + (tips * (Q - long) >> 16);
@@ -262,7 +267,7 @@ impl Ground {
             }
         }
 
-        let shelf = (limestone * stone >> 16) * strength(grade, 410, 735) >> 16;
+        let shelf = (limestone * stone >> 16) * strength(grade, 410 << 18, 735 << 18) >> 16;
         let shoulders = (granite * stone >> 16) * strength(far >> 6, -23_000, 26_000) >> 16;
         if shelf > 0 || shoulders > 0 {
             let weathering = self.wobble.sample_at::<18>(place) >> 6;
