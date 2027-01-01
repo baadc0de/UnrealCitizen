@@ -1,0 +1,175 @@
+#pragma once
+#include "SCSeaShoreScalar.ush"
+
+// Coordinates repeat on the same body-fixed lattice on both sides of the waterline.
+float3 SCShorePosition(int3 origin, float3 p)
+{
+    return 256.0 * (float3(origin & 31) + p);
+}
+
+float SCShoreExposure(Texture2D chart, SamplerState chartSampler, float3 deltaM, float3 axisX, float3 axisY,
+                      float side, float stepM, float influence)
+{
+    [branch] if (side <= 0.0 || influence <= 0.0) return 1.0;
+    float2 g = float2(dot(deltaM, axisX), dot(deltaM, axisY)) / stepM + 0.5 * (side - 1.0);
+    float edge = min(min(g.x, g.y), side - 1.0 - max(g.x, g.y));
+    [branch] if (edge <= 1.0) return 1.0;
+    float exposure = chart.SampleLevel(chartSampler, (g + 0.5) / side, 0).r;
+    return lerp(1.0, exposure, smoothstep(1.0, 12.0, edge) * influence);
+}
+
+float2 SCShoreDirection(float2 gradient)
+{
+    return gradient * rsqrt(max(dot(gradient, gradient), 0.002 * 0.002));
+}
+
+struct FSCShore
+{
+    float Foam;
+    float Fresh;
+    float Lip;
+    float Shade;
+    float Surf;
+    float Grade;
+    float ArcM;
+};
+
+struct FSCWetBeach
+{
+    float Wet;
+    float Rim;
+    float FilmEdgeM;
+};
+
+FSCShore SCShoreSurface(float depth, float slope, float3 p, float seconds, float wind, float height, float pixelM,
+                        float postM = 0.0)
+{
+    FSCShore shore = (FSCShore)0;
+    [branch] if (depth < -SC_SHORE_RUNUP_LIMIT || depth > 4.0 || slope < 0.002 || wind <= 1.5) return shore;
+
+    float strength = SCShoreSet(p, seconds);
+    float wave = SCShoreWave(p, seconds, strength);
+    float surfM = SCShoreSurfWidth(height, slope);
+    float depthM = surfM * max(slope, 0.018);
+    float waveCount = lerp(2.1, 3.9, smoothstep(12.0, 58.0, surfM));
+    float position = depth / max(0.12, depthM);
+    FSCShoreProfile profile = SCShoreProfile(depth, slope, height, wave, postM);
+    float age = profile.Age;
+    float pixelPhase = min(0.24, pixelM * waveCount / max(surfM, 1.0));
+    float time = seconds * (6.2831853 / 1024.0);
+    float eventPhase = 6.2831853 * frac(fmod(profile.Event, 160.0) * (67.0 / 160.0));
+    float segment = smoothstep(0.32, 0.73, strength + 0.24 * sin(dot(p, float3(329, -361, 154))
+        * (6.2831853 / 8192.0) + 52.0 * time + eventPhase));
+    float width = lerp(0.07, 0.23, segment);
+    float front = smoothstep(0.0, 0.035 + 0.18 * pixelPhase, age)
+        * (1.0 - smoothstep(width * 0.53, width + 0.27 * pixelPhase, age));
+    float wake = 0.50 * exp(-3.9 * age) * smoothstep(0.04, 0.13, age) * (1.0 - smoothstep(0.64, 0.86, age));
+    float windGate = smoothstep(1.5, 6.0, wind);
+    float active = windGate * lerp(0.16, 1.0, smoothstep(0.18, 0.70, strength));
+    float beach = 1.0 - smoothstep(0.11, 0.24, slope);
+    float shallow = 1.0 - smoothstep(0.80, 1.1, position);
+    float rockLine = 1.0 - smoothstep(0.04, 0.48 + 0.22 * height, abs(depth - 0.23 * front));
+    shore.Surf = beach * shallow * smoothstep(2.0, 5.0, wind);
+    float breaking = lerp(active * rockLine, windGate * segment * shallow, beach);
+    shore.Fresh = 0.91 * breaking * front;
+    shore.Foam = shore.Fresh + breaking * wake;
+    shore.Lip = smoothstep(0.0, 0.027, age) * (1.0 - smoothstep(0.055, 0.12, age)) * smoothstep(0.24, 0.8, breaking);
+    shore.Shade = 0.19 * breaking * smoothstep(0.08, 0.35, profile.Height)
+        * smoothstep(0.83, 0.96, age) * (1.0 - smoothstep(0.97, 1.0, age));
+    float profileGrade = profile.Grade;
+    [branch] if (1.7 * pixelM < postM)
+    {
+        // Keep the part of the face that the pixel resolves between mesh posts.
+        FSCShoreProfile detail = SCShoreProfile(depth, slope, height, wave, 1.7 * pixelM);
+        profileGrade = lerp(profileGrade, detail.Grade, 0.62);
+    }
+    shore.Grade = profileGrade * smoothstep(2.0, 9.0, wind);
+    // Integrate the length along the profile from the crest, then merge back into the plane in the trough.
+    float phase = age > 0.5 ? age - 1.0 : age;
+    float face = phase < 0.0 ? profile.Front : profile.Back;
+    float u = min(1.0, abs(phase) / face);
+    float acrossM = u * face / max(0.01, profile.CyclesPerM);
+    float scale = 6.84 * profile.Height * profile.CyclesPerM / face;
+    float halfGrade = scale * (0.5 * u) * (1.0 - 0.5 * u);
+    float endGrade = scale * u * (1.0 - u);
+    float metric = (1.0 + 4.0 * sqrt(1.0 + halfGrade * halfGrade) + sqrt(1.0 + endGrade * endGrade)) / 6.0;
+    shore.ArcM = sign(phase) * acrossM * (metric - 1.0) * (1.0 - smoothstep(0.29, 0.49, abs(phase)));
+    [branch] if (depth < 0.10 && beach > 0.0)
+    {
+        float rise = SCShoreSwash(wind, height, slope, strength, wave);
+        float edgeM = clamp(pixelM * slope, 0.006, 0.07);
+        float rim = smoothstep(0.0, edgeM, depth + rise) * (1.0 - smoothstep(0.025, 0.11 + 0.08 * rise, depth + rise));
+        float running = smoothstep(0.03, 0.16, frac(wave)) * (1.0 - smoothstep(0.40, 0.86, frac(wave)));
+        shore.Foam = lerp(shore.Foam, active * (rim * running + 0.045 * (1.0 - rim)),
+            beach * (1.0 - smoothstep(-0.02, 0.10, depth)));
+        shore.Lip = max(shore.Lip, rim * running);
+    }
+    return shore;
+}
+
+FSCWetBeach SCShoreWetBeach(float depth, float slope, float3 p, float seconds, float wind, float height, float pixelM, float biasM)
+{
+    FSCWetBeach beach = (FSCWetBeach)0;
+    [branch] if (slope < 0.002) return beach;
+    [branch] if (slope >= 0.24)
+    {
+        beach.FilmEdgeM = abs(depth - biasM);
+        beach.Wet = 1.0 - smoothstep(0.0, 0.055, beach.FilmEdgeM);
+        return beach;
+    }
+    float strength = SCShoreSet(p, seconds);
+    float wave = SCShoreWave(p, seconds, strength);
+    float swash = SCShoreSwash(wind, height, slope, strength, wave);
+    float filmDepth = depth + SCShoreFilmLift(depth, swash) - biasM;
+    beach.FilmEdgeM = abs(filmDepth);
+    beach.Wet = smoothstep(-0.006, 0.0, filmDepth);
+    float secondsAfterPeak = frac(wave - 0.22) * 6.4;
+    float edge = clamp(pixelM * slope, 0.008, 0.036);
+    [loop] for (int back = 0; back < 10; ++back)
+    {
+        float elapsed = secondsAfterPeak + 6.4 * back;
+        float past = SCShoreSet(p, seconds - elapsed);
+        float wetLine = SCShoreWetLine(SCShoreRunup(wind, height, slope, past), elapsed);
+        float damp = (1.0 - smoothstep(wetLine * 0.74, max(0.001, wetLine), -depth)) * saturate(1.0 - elapsed / 60.0);
+        beach.Wet = max(beach.Wet, damp);
+        [branch] if (back < 2 && elapsed > 0.6 && wetLine > 0.07)
+        {
+            float arc = 1.0 - smoothstep(0.007, edge + 0.014, abs(depth + wetLine));
+            beach.Rim = max(beach.Rim, arc * (1.0 - smoothstep(1.2, 10.0, elapsed)) * smoothstep(0.45, 0.83, past));
+        }
+    }
+    // Break the leftover rims at much larger scales than individual bubbles.
+    float gap = sin(dot(p, float3(939, -470, 602)) * (6.2831853 / 8192.0) + seconds * (6.2831853 / 1024.0));
+    beach.Rim *= 0.30 * smoothstep(4.0, 10.0, wind) * smoothstep(-0.55, 0.56, gap);
+    return beach;
+}
+
+float3 SCShoreSediment(float4 layers, float3 soil, float3 scree, float3 rock, float3 sand)
+{
+    float3 colour = (soil * layers.r + scree * layers.g + rock * layers.b + sand * layers.a)
+        / (255.0 * max(0.001, dot(layers, 1.0)));
+    return lerp(colour / 12.92, pow((colour + 0.055) / 1.055, 2.4), step(0.04045, colour));
+}
+
+static const float SCShoreWetRoughness = 0.29;
+static const float SCShoreWetTint = 0.60;
+
+float SCShoreRank(Texture2D film, SamplerState filmSampler, float3 p, float3 up)
+{
+    float3 warp = sin(p.zxy * (6.2831853 * 137.0 / 8192.0));
+    float3 q = p / 3.2 + 0.24 * warp;
+    float3 w = abs(up);
+    w = max(0.0, w - 0.84 * max(w.x, max(w.y, w.z)));
+    float rank = 0.0;
+    [branch] if (w.x > 0.0) rank += w.x * film.SampleLevel(filmSampler, q.yz + 0.13, 0.75).b;
+    [branch] if (w.y > 0.0) rank += w.y * film.SampleLevel(filmSampler, q.zx + 0.37, 0.75).b;
+    [branch] if (w.z > 0.0) rank += w.z * film.SampleLevel(filmSampler, q.xy + 0.67, 0.75).b;
+    return rank / max(1e-4, w.x + w.y + w.z);
+}
+
+float SCShoreLace(float amount, float rank, float resolved)
+{
+    float width = max(1e-4, min(0.12, min(amount, 1.0 - amount)));
+    float mask = smoothstep(1.0 - amount - width, 1.0 - amount + width, rank);
+    return lerp(amount, mask, 0.9 * resolved) * lerp(0.20, 0.98, smoothstep(0.08, 0.68, amount));
+}

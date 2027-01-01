@@ -16,6 +16,7 @@
 #include "SCRuntimeStaticMesh.h"
 #include "StaticMeshEngineData.h"
 #include "StaticMeshNaniteData.h"
+#include "NaniteDefinitions.h"
 #include "StaticMeshResources.h"
 #include "Tasks/Task.h"
 
@@ -333,6 +334,13 @@ TUniquePtr<FSCRuntimeMeshData> SCRuntimeMesh::Build(FSCRuntimeMeshSource&& Sourc
     };
     if (Ended()) return nullptr;
     checkf(GBuilder, TEXT("SCRuntimeMesh::Prepare comes before the first Build"));
+    if (Source.Vertices.UVs.Num() > NANITE_MAX_UVS)
+    {
+        Error = FString::Printf(TEXT("Nanite refused %ls with %d UV sets (limit %d)"),
+            *Source.Name, Source.Vertices.UVs.Num(), NANITE_MAX_UVS);
+        UE_LOGF(LogSCMeshBuilder, Warning, "%ls", *Error);
+        return nullptr;
+    }
     Error = Validate(Source);
     if (!Error.IsEmpty()) return nullptr;
 

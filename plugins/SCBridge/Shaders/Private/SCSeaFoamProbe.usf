@@ -10,10 +10,21 @@ float4 Origins;
 float DriftM;
 float MeanCover;
 float SwellSigma;
+uint ShoreProbe;
 
 [numthreads(8, 8, 1)]
 void FoamProbeCS(uint3 id : SV_DispatchThreadID)
 {
+    if (ShoreProbe != 0)
+    {
+        float2 pM = (float2(id.xy) + 0.5 - 256.0) * 0.25;
+        float2 grid = SCSeaFoamGrid(pM - float2(DriftM, 0), 0);
+        float coast = Map.SampleLevel(FieldSampler, float3(frac(grid / SCSeaFoamSide), 0), 0).b;
+        float3 p = float3(pM, 0.0) / 256.0;
+        float glint = SCSeaGlintPattern(Film, FieldSampler, int3(0, 0, 3906), p, float3(0, 0, 1), 1.8);
+        Result[id.xy] = float4(coast, glint, 0, 0);
+        return;
+    }
     float2 localM = (float2(id.xy) + 0.5 - 256.0) * 1.6;
     float2 driftingM = localM - float2(DriftM, 0);
     float2 farM = driftingM + 2048.0;
