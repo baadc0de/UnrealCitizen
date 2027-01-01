@@ -1,6 +1,6 @@
 //! Matched relief cuts and measurements for the seed-1, 1,000 km body.
 //! Modes: sites <cuts>, pictures|bathymetry <cuts> <suffix> [folder], landing <posts> <record|compare>,
-//! lake-sites <cuts>, marsh-sites <cuts>, islet-sites <cuts>, coast <cuts> <record|check>, cost.
+//! lake-sites <cuts>, marsh-sites <cuts>, islet-sites <cuts>, ice-sites <cuts>, coast <cuts> <record|check>, cost.
 
 #[path = "relief/measure.rs"]
 mod measure;
@@ -46,6 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             ("lake-sites", [cuts]) => lake_sites(&planet, Path::new(cuts))?,
             ("marsh-sites", [cuts]) => marsh_sites(&planet, &painter, Path::new(cuts))?,
             ("islet-sites", [cuts]) => measure::islet_sites(&planet, Path::new(cuts))?,
+            ("ice-sites", [cuts]) => measure::ice_sites(&planet, Path::new(cuts))?,
             ("pictures" | "bathymetry", [cuts, suffix] | [cuts, suffix, _]) => {
                 let folder = rest.get(2).map_or(Path::new("out/relief"), Path::new);
                 fs::create_dir_all(folder)?;

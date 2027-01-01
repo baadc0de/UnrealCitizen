@@ -13,6 +13,7 @@ const SKIRT_MARGIN_MM: f64 = 20.0;
 /// Surface inputs sampled at fixed generator details on every tile level.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SurfaceFields {
+    pub surface: crate::Surface,
     /// Standing water covering the tile post, if any.
     pub water: Option<crate::WaterLevel>,
     /// Nearby lake level, also present on its dry shore.
@@ -273,7 +274,8 @@ impl Planet {
         fields.marsh_level_mm = fields
             .marsh_level_mm
             .map(|h| self.scale_height(i64::from(h)));
-        let h = self.scale_height(h);
+        let (h, surface) = self.frozen_surface::<true>(place, h);
+        fields.surface = surface;
         fields.water = self.standing_water(h, fields.lake_level_mm, fields.marsh_level_mm);
         (h, fields)
     }

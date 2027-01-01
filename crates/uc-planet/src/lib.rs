@@ -7,6 +7,7 @@ pub mod cut;
 mod erode;
 mod r#gen;
 mod hash;
+mod ice;
 pub mod lattice;
 mod noise;
 mod pieces;
@@ -14,6 +15,7 @@ mod planet;
 pub mod progress;
 pub mod sky;
 
+pub use ice::Surface;
 pub use lattice::{Node, PatchFrame, PostAddr, owner, step};
 pub use pieces::Pieces;
 pub use planet::paint;

@@ -116,7 +116,7 @@ of the lattice cell and blended by hand; no split vertices, one more texture arr
 | **Granite shoulders** | Alpine and glacial ridges | Round domes rise on steep granite shoulders and weather into the surrounding rock. | Exposed rock on shoulders |
 | **Flat wet ground + water** (swamps, marshes) | `maps::mouths()` widens flat deltas up to 9 km. Crust and erosion depressions can keep level lakes where inflow supports them, and dry pans where it does not. | Saturated flats follow the water stage, with shallow branching channels, pools and hummocks | Floating aquatic plants (`bSpawnOceanSurface`) on water + emergent reeds and swamp trees |
 | **Island peaks & coastal islets** | Hotspot and subduction islands, and coastal relief before wave cutting | Retain granite and volcanic outcrops in exposed groups off high shores, with shallow shelves around them | Coastal boulders and beach seaweed (`H = −0.2..0.5 m`) |
-| **Ice & arctic snow** | `erode::Glacial` U-troughs only; no flat ice sheets | High-latitude sea-ice / glacier-drift shelves in `water()`/`post()`; add surface tag (`snow`/`ice`) in `Post` for Step 9 low wheel grip (`docs/06` §15 #9) | Wind-scoured exposed rock outcrops (`bExcludeFromSnow` clears plants) |
+| **Ice & arctic snow** | `erode::Glacial` U-troughs, cold ocean patches and lasting snow | Floating sheets with pressure ridges, leads and floes. The post tags sea ice and lasting snow for Step 9 low wheel grip (`docs/06` §15 #9). | Wind-scoured exposed rock outcrops (`bExcludeFromSnow` clears plants) |
 
 The dune cross-section follows dry sand moving up the windward slope and settling on a steep lee face. Limestone benches use differential erosion of beds of unequal thickness.
 [NPS aeolian landforms](https://www.nps.gov/subjects/geology/aeolian-landforms.htm) and [USGS Guadalupe Mountains geology](https://npshistory.com/publications/geology/pp/215/sec6.htm).
@@ -124,6 +124,7 @@ Resistant headlands shelter sandy beaches where sediment can accumulate. [USGS, 
 Rocky outcrops can survive the retreat of the shore as detached stacks. [NPS, Rocky Coast Landforms](https://home.nps.gov/articles/rocky-coast-landforms.htm).
 Enclosed basins can leave sediment and salt flats when inflow is too low to sustain a lake. [USGS, Playas](https://pubs.usgs.gov/of/2004/1007/playas.html).
 Marsh creeks dissect low sediment platforms, with pools and firmer hummocks between them. [NOAA, Guide to the Salt Marshes and Tidal Creeks](https://repository.library.noaa.gov/view/noaa/42007/noaa_42007_DS1.pdf#page=17).
+Leads separate ice floes and pressure ridges form where floes converge. [NSIDC, Science of Sea Ice](https://nsidc.org/learn/parts-cryosphere/sea-ice/science-sea-ice).
 
 ## 5. Plants and rocks at planet scale
 
@@ -204,7 +205,7 @@ peak process video memory. WP-W6 specifies a 16.7 ms p95 load-test target on the
 | **3. Outdoors multi-biome places** | Biome + weather + hour in `FSCOutdoors` / `FSCSky` / Picker / `/outdoors` RPC; on-demand 2 km patch import & cache for Forest, Desert, Arctic; snow & dust weather presets | Plain ground works without install; Forest/Desert/Arctic import once (~20 s), cache, reload <1.5 s | Editor tests for preset parsing, no-archive fallback, cache hit, and `/outdoors` RPC round-trip |
 | **4. Continuous biome fields in `uc-planet`** | Store rock, sediment and coast distance at 4×4 texels. Derive soil, waterlogging and ice and paint the existing atlas layers. | All nine biomes on the 1,000 km body with seed 1. Rock and soil kind queryable at any post. Cache 2 and paint 3. | `pin::biomes` checks area, 100,000 paired face posts, three weights summing to 255 and the Windows/Linux digest. `biome_maps` writes the atlas and two cut-outs. |
 | **5a. Dry biome relief in `uc-planet`** | Smooth and curve the shore, shape dunes, limestone beds and granite shoulders, and paint their exposed surfaces | Generator 3 and paint 4. Preserve downhill streams, landing sites and face-edge equality. | Coast orientation, landing coverage, release height cost, height and paint pins |
-| **5b. Wet biome relief** | Multiscale shores, closed lakes and marsh flats. Coastal stacks and sea ice follow in a separate part. | Generator 4, paint 5 and retained water levels | Shore variation, lake retention, marsh flats and edge continuity |
+| **5b. Wet biome relief** | Multiscale shores with stacks, closed lakes, marsh flats and sea ice. | Generator 4, paint 5, retained water levels and ice/snow tags | Shore variation, lake retention, marsh flats, ice leads and edge continuity |
 | **6. Planet scatter & WP-W11 handoff** | Move scatter into `uc-planet::scatter(node, classes)`, compile whole-body kit pack (<1.5 MB), snap `bSpawnOceanSurface` to `Ground::water()`, freeze 32-byte instance contract for WP-W11 | Deterministic blocker cut (≥20 mm stem / rock), cell independence, kit-pack digest match, tile-density report for WP-W11 | Rust unit tests for blocker cut, water-surface height, cell independence, and whole-body pack round-trip |
 
 **Decided by the owner on 2026-12-31: yes to all three recommendations.** The questions were:

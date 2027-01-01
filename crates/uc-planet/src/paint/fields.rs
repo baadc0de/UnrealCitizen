@@ -164,7 +164,9 @@ impl Local {
             + i64::from(fields.meso) / 3)
             .clamp(0, 255);
         let winter = temp - sun * 5;
-        let permanent_ice = if altitude < 0 {
+        let permanent_ice = if fields.surface == crate::Surface::Ice {
+            255
+        } else if altitude < 0 {
             255 - ramp(winter, -1_250, -800)
         } else {
             let frost = 255 - ramp(winter, -850, -180);

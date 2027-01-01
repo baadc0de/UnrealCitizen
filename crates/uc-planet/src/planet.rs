@@ -2,10 +2,10 @@
 use std::sync::Arc;
 
 use crate::{
-    BakeError, Node, PatchFrame, Pieces, PostAddr, Progress, climate,
+    BakeError, Node, PatchFrame, Pieces, PostAddr, Progress, Surface, climate,
     r#gen::v1::{CachedGround, Ground},
     hash::mix,
-    lattice,
+    ice, lattice,
     progress::NoProgress,
 };
 
@@ -46,6 +46,7 @@ pub struct Body {
 pub struct Post {
     /// Height above the reference sphere, in millimetres.
     pub height_mm: i32,
+    pub surface: Surface,
 }
 
 /// A water surface above the reference sphere, in millimetres.
@@ -246,7 +247,7 @@ impl Planet {
         let (height, lake, marsh) = self.ground.water_post(place, REFERENCE_DETAIL);
         let [lake, marsh] =
             [lake, marsh].map(|level| level.map(|h| self.scale_height(i64::from(h))));
-        let height = self.scale_height(height);
+        let height = self.frozen_surface::<false>(place, height).0;
         (height, self.standing_water(height, lake, marsh))
     }
 
@@ -270,15 +271,28 @@ impl Planet {
         let (body, face, level, i, j) = a.parts();
         assert!(body == self.body.id && face < 6 && level <= self.k && detail <= self.k);
         assert!(i <= 1 << level && j <= 1 << level);
-        Post {
-            height_mm: self.height(a.place(self.body.radius_m), detail),
-        }
+        let (height_mm, surface) = self.post_at::<true>(a.place(self.body.radius_m), detail);
+        Post { height_mm, surface }
     }
 
     fn height(&self, place: [i64; 3], detail: u8) -> i32 {
+        self.post_at::<false>(place, detail).0
+    }
+
+    fn post_at<const SNOW: bool>(&self, place: [i64; 3], detail: u8) -> (i32, Surface) {
         // Piece and map levels are relative to the texel grid.
         let h = self.ground.post(place, detail + REFERENCE_DETAIL - self.k);
-        self.scale_height(h)
+        self.frozen_surface::<SNOW>(place, h)
+    }
+
+    fn frozen_surface<const SNOW: bool>(&self, place: [i64; 3], h: i64) -> (i32, Surface) {
+        ice::freeze::<SNOW>(
+            self.seed,
+            place,
+            self.body.radius_m,
+            self.scale_height(h),
+            self.body.sea_mm,
+        )
     }
 
     fn scale_height(&self, h: i64) -> i32 {
@@ -356,7 +370,13 @@ impl Planet {
             .get(usize::from(self.k - detail))
             .copied()
             .unwrap_or(MAP_ONLY_LEFT_OUT_MM);
-        ((unscaled * i64::from(self.body.relief_q16) + 65_535) >> 16) as i32
+        let ordinary = ((unscaled * i64::from(self.body.relief_q16) + 65_535) >> 16) as i32;
+        ordinary
+            + if detail == self.k || self.body.relief_q16 == 0 {
+                0
+            } else {
+                ice::MAX_ICE_MM
+            }
     }
 
     /// Enclose the heights at all details throughout the cell.
@@ -364,7 +384,7 @@ impl Planet {
         let (body, face, level, i, j) = node.parts();
         assert!(body == self.body.id && face < 6 && level <= self.k);
         assert!(i < 1 << level && j < 1 << level);
-        let (lo, hi) = self.ground.bound(node, self.body.radius_m);
+        let (lo, hi, polar) = self.ground.bound(node, self.body.radius_m);
         let scale = |h: i64| {
             if self.body.relief_q16 == FULL_RELIEF_Q16 && self.body.sea_mm == 0 {
                 h.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
@@ -372,7 +392,11 @@ impl Planet {
                 self.scale_height(h)
             }
         };
-        (scale(lo), scale(hi))
+        let (lo, mut hi) = (scale(lo), scale(hi));
+        if polar && lo < self.body.sea_mm {
+            hi = hi.max(self.body.sea_mm.saturating_add(ice::MAX_ICE_MM));
+        }
+        (lo, hi)
     }
 
     /// The small corpus body with its two embedded pieces, for integration tests.
@@ -433,7 +457,9 @@ impl Planet {
         let mut post = |face, i, j| {
             let a = PostAddr::new(self.body.id, face, self.k, i, j);
             for detail in [self.k, self.k - 6] {
-                hash.update(&self.post(a, detail).height_mm.to_le_bytes());
+                let post = self.post(a, detail);
+                hash.update(&post.height_mm.to_le_bytes());
+                hash.update(&[post.surface as u8]);
             }
         };
         for face in 0..6 {

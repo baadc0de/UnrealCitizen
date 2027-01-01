@@ -27,7 +27,7 @@ impl Ground {
         (normal * edge >> 30).max(1)
     }
 
-    pub(crate) fn bound(&self, node: Node, radius_m: u32) -> (i64, i64) {
+    pub(crate) fn bound(&self, node: Node, radius_m: u32) -> (i64, i64, bool) {
         let (body, face, level, i, j) = node.parts();
         let middle = PostAddr::new(body, face, level + 1, i * 2 + 1, j * 2 + 1).place(radius_m);
         let (centre, _, _) = self.map_place(middle);
@@ -166,7 +166,11 @@ impl Ground {
         } else {
             0
         };
-        (low, high + stack)
+        (
+            low,
+            high + stack,
+            crate::ice::polar(middle[2].abs() + radius, radius_m),
+        )
     }
 }
 
@@ -235,7 +239,7 @@ mod tests {
         ground.choice = vec![0; 6 * (n / PIECE_SPACING).pow(2)];
         ground.reach = vec![[0, 2500]; STARTS * STARTS];
         ground.sheet_reach = vec![[0, 0]];
-        let (_, hi) = ground.bound(Node::new(0, 0, 14, 8192, 8192), 10_000);
+        let (_, hi, _) = ground.bound(Node::new(0, 0, 14, 8192, 8192), 10_000);
         let raw = 500_000 * 20_944 / Q;
         assert!(hi >= raw * CREST_HALF_MM / (CREST_HALF_MM + raw), "{hi}");
     }

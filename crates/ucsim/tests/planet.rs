@@ -260,6 +260,7 @@ fn the_corpus_body_through_the_abi_equals_the_crate() {
             "post {index}"
         );
         assert_eq!(posts[index].record, records[index].bytes(), "post {index}");
+        assert_eq!(posts[index].reserved[0], mesh.surface[index].surface as u8);
         assert_eq!(
             posts[index].rock_tint,
             rock_tint(mesh.surface[index].landscape),

@@ -92,6 +92,15 @@ pub fn record(fields: &super::SurfaceFields, input: PaintInput) -> SurfaceRecord
 }
 
 fn paint_layers(fields: &super::SurfaceFields, local: &Local) -> SurfaceRecord {
+    if fields.surface == crate::Surface::Ice {
+        return SurfaceRecord {
+            layers: [255, 0, 0, 0],
+            cover: 0,
+            litter: 0,
+            moisture: 255,
+            warmth: FROST_RAMP[255],
+        };
+    }
     let (hollow, crest, slope) = (local.hollow, local.crest, local.slope);
     let wall = i64::from(fields.wall_q16.min(65_536)) * 255 / 65_536;
     let moisture = local.moisture();

@@ -1,6 +1,6 @@
 //! Matched coast, landing and release-cost witnesses for the relief example.
 
-use super::{BODY, direction, mix, position, random_post};
+use super::{BODY, address, direction, mix, position, random_post};
 use std::{
     error::Error,
     fs::{self, File},
@@ -10,7 +10,7 @@ use std::{
     time::Instant,
 };
 use uc_planet::{
-    Planet, PostAddr,
+    Planet, PostAddr, Surface,
     paint::{Biome, Painter},
 };
 
@@ -89,6 +89,45 @@ pub(super) fn islet_sites(planet: &Planet, cuts: &Path) -> Result<(), Box<dyn Er
     writeln!(File::create(cuts)?, "islets {lat} {lon} {WIDTH}")?;
     println!("islets {n} detached low peaks near {lat:.4} {lon:.4}");
     Ok(())
+}
+
+pub(super) fn ice_sites(planet: &Planet, cuts: &Path) -> Result<(), Box<dyn Error>> {
+    let k = planet.k();
+    for coast in (0..20_000).map(|i| random_post(1800 + i, k)) {
+        let [lat, lon] = position(coast);
+        if !(52.0..70.0).contains(&lat.abs()) {
+            continue;
+        }
+        let (a, b) = (lat.to_radians(), lon.to_radians());
+        let cover = |step: f64| {
+            let step = step / f64::from(BODY.radius_m);
+            let mut ice = 0;
+            for y in -2..=2 {
+                for x in -2..=2 {
+                    let at = address(
+                        direction(a + f64::from(y) * step, b + f64::from(x) * step / a.cos()),
+                        k,
+                    );
+                    let post = planet.post(at, k);
+                    if post.surface == Surface::Ice {
+                        ice += 1;
+                    } else if post.height_mm >= BODY.sea_mm {
+                        return 0;
+                    }
+                }
+            }
+            ice
+        };
+        let close = cover(350.0);
+        if (8..=17).contains(&close) && (8..=17).contains(&cover(3600.0)) {
+            let mut out = File::create(cuts)?;
+            writeln!(out, "ice-wide {lat} {lon} 20000")?;
+            writeln!(out, "ice-close {lat} {lon} 2000")?;
+            println!("ice edge {close}/25 samples frozen at {lat:.4} {lon:.4}");
+            return Ok(());
+        }
+    }
+    Err("no mixed sea ice and open leads in the sampled ocean".into())
 }
 
 pub(super) fn coast(planet: &Planet, cuts: &Path, mode: &str) -> Result<(), Box<dyn Error>> {

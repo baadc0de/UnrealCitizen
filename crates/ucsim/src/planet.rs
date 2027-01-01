@@ -814,7 +814,7 @@ pub unsafe extern "C" fn uc_planet_tile(
                 height_mm: mesh.heights_mm[index],
                 record: records[index].bytes(),
                 rock_tint: uc_planet::paint::rock_tint(mesh.surface[index].landscape),
-                reserved: [0; 7],
+                reserved: [mesh.surface[index].surface as u8, 0, 0, 0, 0, 0, 0],
             };
         }
         Ok(())
