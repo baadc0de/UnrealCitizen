@@ -442,11 +442,12 @@ since 2027-01-01; with `FSCOutdoors::bReleased` off only `-SCOutdoors` does, and
 `sc.Environment outdoors` and RPC `/environment @{ folder = 'outdoors' }` open it too. `-SCWeather=<clear|broken|deck|storm|snow|blizzard>` goes before
 the saved weather. `-SCOutdoors=forest` starts in the forest, which the menu does not offer yet.
 
-The Sun panel sets the sun's height (55° at noon, 0° at sunset), its heading clockwise from the ship's nose, the weather and
-the cloud quality (Default or Low). The sun moves in 0.1° steps so shadow maps can be reused between steps. RPC `/sky` takes
+The Sun panel sets the sun's height (55° at noon, 0° at sunset, −18° at night), its heading clockwise from the ship's nose, the weather and
+the cloud quality (Default or Low). The sun uses a 0.1° grid to reuse the shadow cache. Fast clocks use finer steps when shadow tips move quickly.
+RPC `/sky` takes
 `sun_height`, `sun_heading`, `weather` (`clear`, `broken`, `deck`, `storm`, `snow` or `blizzard`), and the boolean `low_cloud_quality`. It returns
 the selected settings. Set `cloud_time` to nonnegative seconds to hold cloud drift at that point for a capture. `save = $false`
-skips the immediate settings write.
+keeps those changes in the session. A save writes only the sky fields supplied by that request.
 
 Sun and cloud god rays (`SCSkyRays.cpp`) scale with weather and sun height: per-pixel cloud shafts, thin volumetric fog on the ground
 round ships and open holds, and a subtle bloom at the sun's edge. They fade out at sunset and are off in clear noon light. At Low cloud
@@ -1260,6 +1261,7 @@ Start with `-SCDefaults` and no ship to use the procedural hangar for this quick
 `report.json` records timing and camera-step checks, any exact RGB frame repeats, and adjacent-image differences
 for diagnosis.
 `Invoke-SCRender` accepts the request in [the H2 brief](../docs/work-packages/WP-H2-offline-render.md).
+An Outdoors step can set `sun_height` in degrees at its scheduled time for this session.
 For the live repeat check, start the viewer with `-SCDefaults -SCShowcase -SCLoad=DRAK_Cutlass_Black`.
 Capture twice in that session with Windows display mode held constant. The scoring command can run after
 the viewer exits.

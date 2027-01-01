@@ -614,16 +614,27 @@ TSharedRef<SWidget> SSCViewerPicker::MakeBiomeChoice()
         ];
 }
 
+FVector2f SSCViewerPicker::SunHeightRange()
+{
+    return FVector2f(FSCOutdoors::NoonHeight, FSCOutdoors::NightHeight);
+}
+
 TSharedRef<SWidget> SSCViewerPicker::MakeSunPanel()
 {
     // One line: a name, a slider and its value. A drag moves the sun, its end saves.
-    auto Line = [this](const FText& Name, const FText& Tip, float From, float To, float USCViewerSettings::*Value, TFunction<FText(float)> Say) {
-        auto Set = [this, Value](float New, bool bSave) {
-            const USCViewerSettings* S = USCViewerSettings::Get();
-            if (USCViewerSubsystem* Viewer = Subsystem.Get())
-                Viewer->SetSun(Value == &USCViewerSettings::SunHeight ? New : S->SunHeight, Value == &USCViewerSettings::SunHeading ? New : S->SunHeading, bSave);
+    auto Line = [this](const FText& Name, const FText& Tip, float From, float To, bool bHeight, TFunction<FText(float)> Say) {
+        auto Set = [Weak = Subsystem, bHeight](float New, bool bSave) {
+            if (USCViewerSubsystem* Viewer = Weak.Get())
+            {
+                if (bHeight) Viewer->SetSun(New, {}, bSave);
+                else Viewer->SetSun({}, New, bSave);
+            }
         };
-        auto Get = [Value] { return USCViewerSettings::Get()->*Value; };
+        auto Get = [Weak = Subsystem, bHeight] {
+            if (const USCViewerSubsystem* Viewer = Weak.Get())
+                return bHeight ? Viewer->GetSunHeight() : Viewer->GetSunHeading();
+            return bHeight ? USCViewerSettings::Get()->SunHeight : USCViewerSettings::Get()->SunHeading;
+        };
         auto Save = [Set, Get] { Set(Get(), true); };
         return SNew(SHorizontalBox)
             + SHorizontalBox::Slot().FillWidth(0.35f).VAlign(VAlign_Center)[Txt(Name, Body(), Ink())]
@@ -639,32 +650,31 @@ TSharedRef<SWidget> SSCViewerPicker::MakeSunPanel()
     };
     auto Degrees = [](float D) { return FText::FromString(FString::Printf(TEXT("%d°"), FMath::RoundToInt(D))); };
     const bool bBiomes = FSCOutdoors::AreBiomesEnabled();
+    const FVector2f HeightRange = SunHeightRange();
     return Panel(bBiomes ? LOCTEXT("OutdoorsControls", "Outdoors") : LOCTEXT("Sun", "Sun"), FText(),
         SNew(SVerticalBox)
         + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, bBiomes ? 8 : 0)
         [MakeBiomeChoice()]
         + SVerticalBox::Slot().AutoHeight()
-        [Line(LOCTEXT("SunHeight", "Time"), LOCTEXT("SunHeightTip", "From noon to sunset; the number is the sun's height above the horizon"),
-              FSCOutdoors::NoonHeight, 0.f, &USCViewerSettings::SunHeight, Degrees)]
+        [Line(LOCTEXT("SunHeight", "Sun height"), LOCTEXT("SunHeightTip", "From noon to night. Negative degrees put the sun below the horizon."),
+              HeightRange.X, HeightRange.Y, true, Degrees)]
         + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
         [Line(LOCTEXT("SunHeading", "Heading"), LOCTEXT("SunHeadingTip", "Where the sun stands, clockwise from the ship's nose"),
-              0.f, 359.9f, &USCViewerSettings::SunHeading, Degrees)]
+              0.f, 359.9f, false, Degrees)]
         + SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
         [MakeWeatherRow([Weak = Subsystem](ESCSkyWeather Weather) {
-            if (auto* Viewer = Weak.Get()) Viewer->SetWeather(Weather, USCViewerSettings::Get()->bLowCloudQuality, true);
+            if (auto* Viewer = Weak.Get()) Viewer->SetWeather(Weather, {}, true);
         })]
         + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
         [
             SNew(SButton).ButtonStyle(&FlatButton())
             .ToolTipText(LOCTEXT("CloudQualityTip", "Low reduces cloud detail and uses a coarser fog grid for authored haze."))
             .OnClicked_Lambda([Weak = Subsystem] {
-                const auto* S = USCViewerSettings::Get();
-                if (auto* Viewer = Weak.Get())
-                    Viewer->SetWeather(FSCOutdoors::ParseWeather(S->OutdoorsWeather).Get(ESCSkyWeather::Clear), !S->bLowCloudQuality, true);
+                if (auto* Viewer = Weak.Get()) Viewer->SetWeather({}, !Viewer->IsLowCloudQuality(), true);
                 return FReply::Handled();
             })
-            [Txt(TAttribute<FText>::CreateLambda([] {
-                return USCViewerSettings::Get()->bLowCloudQuality
+            [Txt(TAttribute<FText>::CreateLambda([Weak = Subsystem] {
+                return Weak.IsValid() && Weak->IsLowCloudQuality()
                     ? LOCTEXT("LowClouds", "Cloud quality: Low") : LOCTEXT("DefaultClouds", "Cloud quality: Default");
             }), Label(), Ink())]
         ]);

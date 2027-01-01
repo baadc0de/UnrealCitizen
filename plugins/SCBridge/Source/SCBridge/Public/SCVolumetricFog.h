@@ -73,7 +73,8 @@ public:
     void Deinitialize() override;
 
 private:
-    void Refresh();
+    void Refresh(bool bSkyChanged = false);
+    void RestoreMapFog();
     void Release();
     void RefreshHaze(IConsoleVariable*);
     void RefreshStrength(IConsoleVariable*);
@@ -81,6 +82,7 @@ private:
     TOptional<FSCVolumetricFogSky> Sky;
     TSet<TWeakObjectPtr<USCFogVolumeComponent>> Volumes;
     TWeakObjectPtr<AExponentialHeightFog> Actor;
+    TSet<TWeakObjectPtr<UExponentialHeightFogComponent>> HiddenMapFog;
     TSharedPtr<class FSCVolumetricFogCVars> CVars;
     FDelegateHandle HazeToggle;
     FDelegateHandle StrengthChanged;

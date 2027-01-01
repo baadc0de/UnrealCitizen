@@ -219,10 +219,29 @@ void FSCSky::Install(UWorld& World, const FVector* BodyCamera)
     UE_LOGF(LogSCSky, Display, "SKY installed world=%ls made=%d", *World.GetName(), Made.Num());
 }
 
-FVector FSCSky::Step(const FVector& Shown, const FVector& Wanted)
+FVector FSCSky::Step(const FVector& Previous, const FVector& Wanted, const FVector& Up, double Frames)
 {
-    const double Apart = FMath::RadiansToDegrees(FMath::Atan2(FVector::CrossProduct(Shown, Wanted).Length(), FVector::DotProduct(Shown, Wanted)));
-    return Apart < StepDegrees - 1e-6 ? Shown : Wanted;
+    double Grid = StepDegrees;
+    const double SunUp = Wanted | Up;
+    if (SunUp > 0.0 && !Up.IsZero())
+    {
+        // Project a unit-height caster onto the ground. Near the horizon the tip moves as 1/sin²(elevation).
+        constexpr double TipBudget = 0.01; // one centimetre per metre of caster height
+        const double ElevationScale = FMath::Square(FMath::Max(SunUp, 0.001));
+        const double CoarseTipStep = FMath::DegreesToRadians(StepDegrees) / ElevationScale;
+        const FVector Tip = Wanted / FMath::Max(SunUp, 0.001);
+        const FVector PreviousTip = Previous / FMath::Max(Previous | Up, 0.001);
+        const double TipPerFrame = FVector::VectorPlaneProject(Tip - PreviousTip, Up).Length() / Frames;
+        // Keep the coarse grid if it would still hold the shadow for roughly half a second at 60 fps.
+        if (TipPerFrame > CoarseTipStep / 30.0 && CoarseTipStep > TipBudget)
+        {
+            const double Target = FMath::RadiansToDegrees(TipBudget * ElevationScale);
+            while (Grid > Target) Grid *= 0.5;
+        }
+    }
+
+    const FRotator Rotation = Wanted.Rotation();
+    return FRotator(FMath::GridSnap(Rotation.Pitch, Grid), FMath::GridSnap(Rotation.Yaw, Grid), 0.0).Vector();
 }
 
 FLinearColor FSCSky::ComputeSkyAmbient(const FSCSkyState& State, float SunIntensityLux, float SkyLightIntensity,
@@ -255,7 +274,7 @@ void FSCSky::Apply(const FSCSkyState& State)
     if (ADirectionalLight* A = Sun.Get())
     {
         Show(A, A->GetLightComponent(), State.bOn);
-        TurnSun(State.ToSun);
+        TurnSun(State.ToSun, State.Up);
     }
     if (ASkyLight* A = SkyLight.Get()) Show(A, A->GetLightComponent(), State.bOn);
     if (ASkyAtmosphere* A = Air.Get())
@@ -338,7 +357,8 @@ void FSCSky::ApplyBody(const FVector& CameraCm, const FVector& WantedSun, float 
 {
     if (!bBodySky) return;
     if (ASkyLight* A = SkyLight.Get(); A && A->GetActorLocation() != CameraCm) A->SetActorLocation(CameraCm);
-    TurnSun(WantedSun);
+    const FVector Up = Air.IsValid() ? (CameraCm - Air->GetActorLocation()).GetSafeNormal() : FVector::UpVector;
+    TurnSun(WantedSun, Up);
     if (ADirectionalLight* A = Sun.Get(); A && A->GetLightComponent()->Intensity != Lux)
         A->GetLightComponent()->SetIntensity(Lux);
     if (const ASkyAtmosphere* A = Air.Get(); A && BodyAerialDepth)
@@ -364,14 +384,19 @@ void FSCSky::ApplyBodyWeather(const FVector& CameraCm, const FVector& Up, const 
     }
 }
 
-void FSCSky::TurnSun(const FVector& WantedSun)
+void FSCSky::TurnSun(const FVector& WantedSun, const FVector& Up)
 {
     if (ADirectionalLight* A = Sun.Get())
     {
         const FVector Wanted = WantedSun.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
-        const FVector Next = ToSun.IsSet() ? Step(*ToSun, Wanted) : Wanted;
+        if (Wanted == PreviousSunRequest) return;
+        const uint64 Frames = GFrameCounter - PreviousSunFrame;
+        const FVector LocalUp = ToSun.IsSet() && Frames <= 2 ? Up.GetSafeNormal() : FVector::ZeroVector;
+        const FVector Next = Step(PreviousSunRequest, Wanted, LocalUp, double(FMath::Max<uint64>(1, Frames)));
         if (!ToSun.IsSet() || Next != *ToSun) A->SetActorRotation((-Next).Rotation());
         ToSun = Next;
+        PreviousSunRequest = Wanted;
+        PreviousSunFrame = GFrameCounter;
     }
 }
 
@@ -398,6 +423,7 @@ void FSCSky::Remove()
     Made.Reset();
     PutBack.Reset();
     ToSun.Reset();
+    PreviousSunRequest = FVector::ZeroVector;
     Installed.Reset();
     bBodySky = false;
     Sun.Reset();

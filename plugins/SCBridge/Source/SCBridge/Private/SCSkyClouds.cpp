@@ -353,6 +353,8 @@ private:
             {TEXT("r.VolumetricCloud.DistanceToSampleMaxCount"), 5.f},
             {TEXT("r.VolumetricCloud.SampleMinCount"), 12.f},
             {ShadowSnapSetting, ShadowSnapKm},
+            // A fractional horizon boost makes the ray marcher change its integer sample count as the sun turns.
+            {TEXT("r.VolumetricCloud.ShadowMap.RaySampleHorizonMultiplier"), 1.f},
             {TEXT("r.VolumetricRenderTarget.MinimumDistanceKmToEnableReprojection"), 4.f}};
         for (const auto& Setting : Settings)
             if (auto* C = IConsoleManager::Get().FindConsoleVariable(Setting.Name)) Apply(*C, Setting.Value);

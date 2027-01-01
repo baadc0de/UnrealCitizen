@@ -5,6 +5,8 @@
 #include "SCOutdoors.h"
 #include "SCVehicle.h"
 #include "SCViewerSettings.h"
+#include "SCViewerSubsystem.h"
+#include "SCVolumetricFog.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/PostProcessComponent.h"
@@ -14,6 +16,7 @@
 #include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
 #include "Engine/ExponentialHeightFog.h"
+#include "Engine/GameInstance.h"
 #include "Engine/SkyLight.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
@@ -170,8 +173,8 @@ bool FSCSkyBodyTest::RunTest(const FString&)
     TestEqual(TEXT("airless body has no Rayleigh scattering"), Sky.GetAir()->GetComponent()->RayleighScatteringScale, 0.f);
     TestEqual(TEXT("sky capture follows the camera"), Sky.GetSkyLight()->GetActorLocation(), NextCamera);
     TestEqual(TEXT("body sky gains no clouds"), Level.Clouds(), 0);
-    Sky.ApplyBody(NextCamera, ToSun.RotateAngleAxis(0.05, FVector::YAxisVector), FSCSky::SunLux);
-    TestTrue(TEXT("sun keeps its direction inside one step"), Sky.GetSun()->GetActorForwardVector().Equals(-ToSun, 1e-6));
+    Sky.ApplyBody(NextCamera, ToSun.RotateAngleAxis(0.04, FVector::YAxisVector), FSCSky::SunLux);
+    TestTrue(TEXT("sun keeps its direction within a grid cell"), Sky.GetSun()->GetActorForwardVector().Equals(-ToSun, 1e-6));
     FSCSkyWeatherState Rain;
     Rain.bNeedsShelter = true;
     Rain.RainIntensity = 0.7f;
@@ -232,6 +235,9 @@ bool FSCSkyCloudTest::RunTest(const FString&)
     const FLinearColor OldScatteredScale = Light->CloudScatteredLuminanceScale;
     const auto* ShadowDistance = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VolumetricCloud.ShadowMap.LightDistanceOverride"));
     if (!TestNotNull(TEXT("the renderer's shadow ray origin setting"), ShadowDistance)) return false;
+    auto* HorizonSamples = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VolumetricCloud.ShadowMap.RaySampleHorizonMultiplier"));
+    if (!TestNotNull(TEXT("the renderer's shadow sample multiplier"), HorizonSamples)) return false;
+    const float PreviousMultiplier = HorizonSamples->GetFloat();
     const float OriginalDistance = ShadowDistance->GetFloat();
     auto Count = [&] { return Level.Clouds(); };
     TestEqual(TEXT("clear installs no renderable cloud"), Count(), 0);
@@ -240,6 +246,7 @@ bool FSCSkyCloudTest::RunTest(const FString&)
     Sky.Apply(State);
     TestEqual(TEXT("cloudy weather installs one layer"), Count(), 1);
     TestTrue(TEXT("clouds shadow the sun"), Light->bCastCloudShadows);
+    TestEqual(TEXT("cloud shadows use the same sample count at every elevation"), HorizonSamples->GetFloat(), 1.f);
     auto* Cloud = Sky.GetCloud();
     if (!TestTrue(TEXT("the configured layer is registered"), Cloud && Cloud->IsRegistered())) return false;
     auto* Material = Cloud ? Cast<UMaterialInstanceDynamic>(Cloud->GetMaterial()) : nullptr;
@@ -308,6 +315,7 @@ bool FSCSkyCloudTest::RunTest(const FString&)
     TestEqual(TEXT("clear restores the sun's cloud shadow setting"), bool(Light->bCastCloudShadows), bOldCloudShadows);
     TestEqual(TEXT("clear restores the sun's cloud scattering scale"), Light->CloudScatteredLuminanceScale, OldScatteredScale);
     TestEqual(TEXT("clear restores the renderer's shadow ray origin setting"), ShadowDistance->GetFloat(), OriginalDistance);
+    TestEqual(TEXT("clear restores the renderer's shadow sample multiplier"), HorizonSamples->GetFloat(), PreviousMultiplier);
     State.Clouds.Weather = ESCSkyWeather::Deck;
     Sky.Apply(State);
     Sky.Remove();
@@ -342,18 +350,51 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkyStepTest, "SCBridge.Sky.Step", EAutomatio
 bool FSCSkyStepTest::RunTest(const FString&)
 {
     const FVector From = FSCOutdoors::ToSun(30, 0);
-    TestTrue(TEXT("less than a step: the sun stays"), FSCSky::Step(From, FSCOutdoors::ToSun(30.09f, 0)) == From);
-    TestTrue(TEXT("a step: it goes there"), FSCSky::Step(From, FSCOutdoors::ToSun(30.11f, 0)) == FSCOutdoors::ToSun(30.11f, 0));
-    // Drawn a hundred times over one degree: ten places, not a hundred.
+    const FVector Want = FSCOutdoors::ToSun(30.09f, 0);
+    const FVector Grid = FSCOutdoors::ToSun(30.1f, 0);
+    TestTrue(TEXT("the same request snaps to the same grid from either side"),
+        FSCSky::Step(From, Want).Equals(Grid, 1e-7) &&
+        FSCSky::Step(FSCOutdoors::ToSun(30.2f, 0), Want).Equals(Grid, 1e-7));
     FVector Shown = From;
+    FVector Previous = From;
     int32 Moves = 0;
     for (int32 I = 1; I <= 100; ++I)
     {
-        const FVector Next = FSCSky::Step(Shown, FSCOutdoors::ToSun(30 + I * 0.01f, 0));
+        const FVector Wanted = FSCOutdoors::ToSun(30 + I * 0.01f, 0);
+        const FVector Next = FSCSky::Step(Previous, Wanted, FVector::UpVector);
         Moves += Next != Shown;
         Shown = Next;
+        Previous = Wanted;
     }
-    TestTrue(TEXT("one degree is ten steps"), Moves >= 9 && Moves <= 10);
+    TestEqual(TEXT("one degree is ten steps at normal speed"), Moves, 10);
+    const FVector Low = FSCOutdoors::ToSun(3.018f, 0);
+    const FVector LowNext = FSCOutdoors::ToSun(3.038f, 0);
+    const FVector Fine = FSCSky::Step(Low, LowNext, FVector::UpVector);
+    TestTrue(TEXT("a fast, low sun lands within 1 cm of a one-metre shadow tip"),
+             FMath::Abs(Fine.X / Fine.Z - LowNext.X / LowNext.Z) < 0.01);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkySessionSettingsTest, "SCBridge.Sky.SessionSettings",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSkySessionSettingsTest::RunTest(const FString&)
+{
+    auto* Viewer = NewObject<USCViewerSubsystem>(NewObject<UGameInstance>());
+    auto* Settings = USCViewerSettings::Get();
+    const float Height = Settings->SunHeight;
+    const float Heading = Settings->SunHeading;
+    const FString Weather = Settings->OutdoorsWeather;
+    const bool bLow = Settings->bLowCloudQuality;
+    const float TemporaryHeight = Height < 0 ? 25.f : FSCOutdoors::NightHeight;
+    const auto TemporaryWeather = Weather == TEXT("storm") ? ESCSkyWeather::Clear : ESCSkyWeather::Storm;
+    Viewer->SetSun(TemporaryHeight, FRotator::ClampAxis(Heading + 90.f), false);
+    Viewer->SetWeather(TemporaryWeather, !bLow, false);
+    TestEqual(TEXT("a later save still sees the saved height"), Settings->SunHeight, Height);
+    TestEqual(TEXT("a later save still sees the saved heading"), Settings->SunHeading, Heading);
+    TestEqual(TEXT("a later save still sees the saved weather"), Settings->OutdoorsWeather, Weather);
+    TestEqual(TEXT("a later save still sees the saved quality"), Settings->bLowCloudQuality, bLow);
+    TestEqual(TEXT("the temporary height is active"), Viewer->GetSunHeight(), TemporaryHeight);
+    TestTrue(TEXT("the temporary weather is active"), Viewer->GetWeather() == TemporaryWeather);
     return true;
 }
 
@@ -403,6 +444,56 @@ bool FSCOutdoorsTest::RunTest(const FString&)
     TestEqual(TEXT("saved and not listed: the default place"), FSCOutdoors::Restorable(Saved, false), FString(USCViewerSettings::DefaultEnvironment));
     TestEqual(TEXT("saved and listed: itself"), FSCOutdoors::Restorable(Saved, true), Saved);
     TestEqual(TEXT("another place is not touched"), FSCOutdoors::Restorable(TEXT("none"), false), FString(TEXT("none")));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkySunsetExposureTest, "SCBridge.Sky.SunsetExposure",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSkySunsetExposureTest::RunTest(const FString&)
+{
+    FTestWorld Level;
+    FSCOutdoors Outdoors;
+    Outdoors.Enter(*Level.World, 0.0);
+    const auto* Volume = Outdoors.GetGround()->FindComponentByClass<UPostProcessComponent>();
+    if (!TestNotNull(TEXT("Outdoors has an exposure volume"), Volume)) return false;
+    float PreviousBias = USCViewerSettings::Get()->ExposureBias;
+    for (const float Height : {8.f, 5.f, 2.f, -2.f})
+    {
+        Outdoors.SetSun(Height, 0.f);
+        Outdoors.UpdateView(FVector::ZeroVector);
+        TestTrue(TEXT("Outdoors reduces exposure as the sun drops"), Volume->bEnabled && Volume->Settings.AutoExposureBias < PreviousBias);
+        PreviousBias = Volume->Settings.AutoExposureBias;
+        if (Height > 0.f)
+            TestTrue(TEXT("local exposure lifts the shaded side"), Volume->Settings.LocalExposureShadowContrastScale < 1.f);
+    }
+    Outdoors.SetSun(50, 0.f);
+    Outdoors.UpdateView(FVector::ZeroVector);
+    TestFalse(TEXT("clear noon uses the ordinary exposure"), Volume->bEnabled);
+    Outdoors.Leave();
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkyFogSwitchTest, "SCBridge.Sky.FogSwitch",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSkyFogSwitchTest::RunTest(const FString&)
+{
+    FTestWorld Level;
+    auto* Host = Level.World->GetSubsystem<USCVolumetricFog>();
+    auto* MapFog = Level.World->SpawnActor<AExponentialHeightFog>();
+    auto* HiddenFog = Level.World->SpawnActor<AExponentialHeightFog>();
+    HiddenFog->GetComponent()->SetVisibility(false);
+    auto* Haze = NewObject<USCFogVolumeComponent>(MapFog);
+    Host->RegisterVolume(*Haze);
+    constexpr float DawnDensity = 1.05e-5f;
+    Host->SetSky(FSCVolumetricFogSky{FVector::ZeroVector, DawnDensity, 0.38f, 0.72f, 10000.f});
+    if (const auto* Fog = Host->GetSkyFog())
+        TestEqual(TEXT("the first Outdoors frame uses the dawn density"), Fog->FogDensity, DawnDensity);
+    else AddError(TEXT("the sky fog was not installed"));
+    TestFalse(TEXT("authored map fog cannot take precedence over sky fog"), MapFog->GetComponent()->GetVisibleFlag());
+    Host->SetSky({});
+    TestTrue(TEXT("returning indoors restores visible map fog"), MapFog->GetComponent()->GetVisibleFlag());
+    TestFalse(TEXT("map fog that started hidden stays hidden"), HiddenFog->GetComponent()->GetVisibleFlag());
+    Host->UnregisterVolume(*Haze);
     return true;
 }
 
@@ -461,6 +552,7 @@ bool FSCSkyRaysTest::RunTest(const FString&)
             }
         }
     } Guard{CVars, OrigValues, OrigSetBy, RaysCVar, OrigRays, OrigRaysSetBy};
+    RaysCVar->Set(1, ECVF_SetByConsole);
 
     for (int32 I = 0; I < CVars.Num(); ++I)
     {
@@ -629,7 +721,7 @@ bool FSCSkyRaysTest::RunTest(const FString&)
     CheckLightAndAirRestored(TEXT("active to clear noon"));
     CheckCVarsRestored(TEXT("active to clear noon"));
 
-    // 6b. Clear sub-step transition across the 42 deg noon boundary (41.95 -> 42 deg) turns rays off even when the light stays stepped.
+    // 6b. Ray transitions follow the requested elevation.
     State.ToSun = FSCOutdoors::ToSun(41.95f, 0);
     Sky.Apply(State);
     TestNearlyEqual(TEXT("clear 41.95 deg keeps ray settings active"), Light->CloudShadowOnAtmosphereStrength, 0.f, 1e-4f);
@@ -651,7 +743,7 @@ bool FSCSkyRaysTest::RunTest(const FString&)
     TestNearlyEqual(TEXT("low quality keeps cloud shadow on air"), Light->CloudShadowOnAtmosphereStrength, 1.f, 1e-4f);
     TestTrue(TEXT("low quality keeps subtle bloom"), bool(Light->bEnableLightShaftBloom));
 
-    // 8. Sub-step sunset transition (0.09 -> 0 deg): rays are on at 0.09 deg and gone at 0 deg even when the light stays stepped.
+    // 8. Rays are on just above the horizon and gone at sunset.
     State.Clouds.bLow = false;
     State.ToSun = FSCOutdoors::ToSun(0.09f, 0);
     Sky.Apply(State);
@@ -683,6 +775,17 @@ bool FSCSkyRaysTest::RunTest(const FString&)
     CheckCVarsRestored(TEXT("leaving"));
     TestEqual(TEXT("leaving removes fog actors"), Level.Count<AExponentialHeightFog>(), 0);
     CheckLightAndAirRestored(TEXT("leaving"));
+
+    Sky.Install(*Level.World);
+    Sky.Apply(State);
+    Air->SetMieScatteringScale(0.006f);
+    Light->SetBloomScale(0.3f);
+    Sky.Apply(State);
+    Light->SetVolumetricScatteringIntensity(1.75f);
+    Sky.Remove();
+    TestEqual(TEXT("a new Mie baseline survives another ray update"), Air->MieScatteringScale, 0.006f);
+    TestEqual(TEXT("a new bloom baseline survives another ray update"), Light->BloomScale, 0.3f);
+    TestEqual(TEXT("removing rays preserves new light scattering"), Light->VolumetricScatteringIntensity, 1.75f);
 
     return true;
 }

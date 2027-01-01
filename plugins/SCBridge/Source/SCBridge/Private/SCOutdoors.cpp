@@ -123,6 +123,7 @@ void FSCOutdoors::Enter(UWorld& World, double FloorZ)
     Exposure->bEnabled = false;
     Exposure->Priority = 100;
     Exposure->Settings.bOverride_AutoExposureBias = true;
+    Exposure->Settings.bOverride_LocalExposureShadowContrastScale = true;
     Add(Exposure, FVector(0, 0, FloorZ));
     UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")); // one metre
     UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_Outdoors.M_SC_Outdoors"));
@@ -234,9 +235,14 @@ void FSCOutdoors::ApplyExposure(const FVector& Eye)
     if (AActor* Actor = Ground.Get())
         if (auto* Exposure = Actor->FindComponentByClass<UPostProcessComponent>())
         {
-            const float Bias = CloudBias * Sky.CoverAbove(Eye) + SnowBias * Sky.BelowClouds(Eye);
-            Exposure->bEnabled = !FMath::IsNearlyZero(Bias);
+            const float Height = FMath::RadiansToDegrees(FMath::Asin(float(SkyState.ToSun.Z)));
+            // Metering compensates for the last daylight. Ease that compensation out as the sun sets.
+            const float Dusk = 1.f - FMath::SmoothStep(-3.f, 12.f, Height);
+            const float ShadowLift = Dusk * FMath::SmoothStep(-4.f, 2.f, Height);
+            const float Bias = CloudBias * Sky.CoverAbove(Eye) + SnowBias * Sky.BelowClouds(Eye) - 0.9f * Dusk;
+            Exposure->bEnabled = !FMath::IsNearlyZero(Bias) || ShadowLift > 0.f;
             Exposure->Settings.AutoExposureBias = USCViewerSettings::Get()->ExposureBias + Bias;
+            Exposure->Settings.LocalExposureShadowContrastScale = 1.f - 0.25f * ShadowLift;
         }
 }
 

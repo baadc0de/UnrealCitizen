@@ -8,6 +8,17 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #if !UE_BUILD_SHIPPING
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSunHeightTest, "SCBridge.Viewer.SunHeight",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCSunHeightTest::RunTest(const FString&)
+{
+    const FVector2f Range = SSCViewerPicker::SunHeightRange();
+    TestEqual(TEXT("the sun height slider starts at noon"), Range.X, FSCOutdoors::NoonHeight);
+    TestEqual(TEXT("the sun height slider reaches full night"), Range.Y, FSCOutdoors::NightHeight);
+    TestTrue(TEXT("the horizon is inside the slider"), Range.X > 0.f && Range.Y < 0.f);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSunWeatherTest, "SCBridge.Viewer.SunWeather",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCSunWeatherTest::RunTest(const FString&)
