@@ -559,7 +559,8 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
                 Code.Contains(TEXT("min(1.0, 0.5 / max(length(delta), 0.5))")) &&
                 Code.Contains(TEXT("float tilt = smoothstep(0.35, 0.65, slope);")) &&
                 Code.Contains(TEXT("dot(faceDelta * texelCm, gradient) * tilt")) &&
-                Code.Contains(TEXT("depthOpen(planeDepth, h, topOff, bias)), tilt * continuous")));
+                Code.Contains(TEXT("depthOpen(planeDepth, h, topOff, bias)), planeBlend")) &&
+                Code.Contains(TEXT("continuous * exposedFace")));
             TestTrue(TEXT("weather evaluates the visible face and returns the original normal convention"),
                 Code.Contains(TEXT("float side = Parameters.TwoSidedSign;")) &&
                 Code.Contains(TEXT("normalize(Parameters.TangentToWorld[2]) * side")) &&

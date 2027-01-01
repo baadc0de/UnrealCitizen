@@ -2619,7 +2619,9 @@ struct SCWetUtil
         float meanHeight = topOff - h - planeDepth;
         float deviation = sqrt(max(0.0, planeSecondMoment - meanHeight * meanHeight));
         float continuous = step(0.999, planeWeight) * (1.0 - smoothstep(span + 2.0, span + 8.0, deviation));
-        return lerp(filtered, max(filtered, depthOpen(planeDepth, h, topOff, bias)), tilt * continuous);
+        float exposedFace = 1.0 - smoothstep(2.0, max(4.0, 0.45 * span), meanHeight);
+        float planeBlend = smoothstep(0.10, 0.28, slope) * continuous * exposedFace;
+        return lerp(filtered, max(filtered, depthOpen(planeDepth, h, topOff, bias)), planeBlend);
     }
     float2 rippleSlope(float2 xyCm, float cellCm, int period, float timeS, float seed)
     {
