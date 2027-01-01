@@ -153,30 +153,36 @@ for the selected climate from the user's installation. The v2 kit and the files 
 to 72 m from the centre, biome hills and a far ring to 4 km) share a tar. The viewer renders ground via the reworked
 `M_SC_Ground` arrays, and caches Nanite plant/rock meshes through `SCRuntimeMesh`.
 
-**First three biomes:** (1) **Forest (temperate, soil 3)** — proven in `valley_meadow`, showcases dense canopy, wind, god rays and rain;
+**First three biomes:** (1) **Forest** — the current preset samples the overlap of authored canopies and their allowed soils and regions;
 (2) **Desert (arid sand, soil 1)** — exercises the sand texture set, dune micro-relief, yucca/scrub and harsh sun; (3) **Arctic (snow)**
 — exercises the newly exported snow layers, bright-albedo exposure and snow weather before the planet needs them.
 **Weather fit:** `clear`, `broken`, `deck` and `storm` clouds work everywhere; biome presets pair `WP-Y6`'s `storm` (rain + wet surfaces:
 forest, grassland, swamp, coast), `snow` / `blizzard` (arctic, alpine, high mountain; `T < 1 °C`), a new **dust/sand haze** preset (warm
 Mie lift + low visibility, no rain — desert, arid prairie), and **low mist** (swamp, coast; `docs/07` §8).
-**Time to first picture & disk:** first pick takes **~15–25 s** (kit export 4–8 s + 2 km bake <0.5 s + parallel `SCRuntimeMesh` build of
-35–85 meshes 10–15 s, progress shown over plain ground); cached reloads take **<1.5 s**. Standalone kit disk is **~300–350 MB**,
-deduplicated in cache to **~550–650 MB** for the first 3 biomes and **~0.9–1.1 GB** (incl. processed Nanite meshes) for all 9.
+**Time to first picture & disk** targets are **~15–25 s** while the plain ground shows progress and **<1.5 s** for a cached reload.
+The cache budget is **~550–650 MB** for the first 3 biomes and **~0.9–1.1 GB** for all 9, including processed Nanite meshes.
 
 ### 6.1 What the viewer can build
 
 | Step | Works at runtime | What it needs | Cost measured |
 |---|---|---|---|
-| Static Nanite build | Yes | The viewer's `SCMeshBuilder` builds and installs static meshes in Win64 game targets. Forest plants use triangle Nanite at authored LOD 2, with a height-based bend and leaf hinges from cut alpha cards. | Pending the forest witness |
+| Static Nanite build | Yes | The viewer's `SCMeshBuilder` builds and installs static meshes in Win64 game targets. Forest plants use triangle Nanite at authored LOD 2, with a height-based bend and leaf hinges from cut alpha cards. Single-quad non-cover variants are omitted from scatter. | 3.27 s on the game thread to build 85 cold mesh assets |
 | Skinned Nanite build | Encoder only | `NaniteBuilder` takes bone indices and weights. The valley path needs `USkeletalMesh::Build`, the imported LOD model and the skeletal builder to produce the instancing bone map, fallback and render buffers. A packaged viewer has no equivalent of that pipeline. | No runtime asset build |
 | Assembly parts | Encoder only | `BuildAssemblyPart` accepts prepared geometry and `Build` accepts assembly nodes. The skeletal assembly path needs per-part geometry, material remaps and a common bone map and reference pose. The runtime static wrapper uses individual meshes. | No assembly build |
 | Wind tracks | Playback and blend | The transform provider can allocate and blend tracks at runtime from cooked clips. The valley writes animation data with the editor's animation controller and compresses the clips during prep. | No runtime clip bake |
-| Instanced skinned components | Yes with ready assets | `UInstancedSkinnedMeshComponent` needs an installed skinned render asset and provider data. The forest uses instanced static components with the shared wind collection. | Pending the forest witness |
-| Ground texture arrays | Yes | The importer reads the selected DDS mips, packs smoothness and height, and uploads three transient mipmapped arrays. `M_SC_Ground` reads them with the tile layer atlas. The viewer uses BGRA8 arrays up to 1024². | Pending the forest witness |
-| Scatter | Yes | `uc-valley` emits transforms and per-instance data for the core and ring. The importer groups them by kit mesh, material and cover. | 2.21 s to scatter 107,645 instances in the forest export |
+| Instanced skinned components | Yes with ready assets | `UInstancedSkinnedMeshComponent` needs an installed skinned render asset and provider data. The forest uses instanced static components with the shared wind collection. | 65 static scatter groups in the forest witness |
+| Ground texture arrays | Yes | The importer reads the selected DDS mips, packs smoothness and height, and uploads three transient mipmapped arrays. `M_SC_Ground` reads them with the tile layer atlas. The viewer uses BGRA8 arrays up to 1024². | 0.37 s to prepare three 1024² arrays of four layers |
+| Scatter | Yes | `uc-valley` emits transforms and per-instance data for the core and ring. The importer groups them by kit mesh, material and cover. | 1.84 s to scatter and 6.03 s to forecast cover, for 105,963 instances |
 
-The first native forest export took 19.84 s on the shared machine, including 7.30 s to forecast cover. The 96.7 MiB tar uses the
-authored LOD 2 and drops one texture mip. Full-detail plant variants took over 12 s each to build in the editor host.
+The native forest export took 16.37 s on the shared machine. The 96.6 MiB tar uses the authored LOD 2 and drops one texture mip.
+Full-detail plant variants took over 12 s each to build in the editor host. The changed sources compiled individually for the
+Win64 viewer game target. The rendering witness ran in the editor host with `-game`.
+
+On the shared RTX 4090, the cold witness opened in 21.33 s with an empty processed cache and a warm editor DDC. With
+terrain description and collision preparation moved to workers, the 262.6 MiB processed cache opened in 1.04 s from a
+running viewer and 1.54 s on a fresh viewer launch. At eye height, 1920×1080 and 5 m/s wind, GPU time over 300 frames was
+8.55 ms median and 16.72 ms p95, with 3,649 MiB peak process video memory. WP-W6 specifies a 16.7 ms p95 load-test target
+on the RTX 4090.
 
 ## 7. The work
 
