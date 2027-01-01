@@ -324,7 +324,7 @@ bool FUCPlanetDryBodyTest::RunTest(const FString&)
         for (uint8 Face = 0; Face < SCPlanetLattice::FaceCount; ++Face)
         {
             int32 RootMm[2];
-            if (!TestEqual(TEXT("query the baked face bound"), Host->PlanetHandle->Bound(0, Face, 0, 0, RootMm), uint32(UC_OK))) return false;
+            if (!TestEqual(TEXT("query the baked face bound"), Host->PlanetHandle->Bound(0, Face, 0, 0, 0, RootMm), uint32(UC_OK))) return false;
             LowestMm = FMath::Min(LowestMm, RootMm[0]);
         }
         TestNearlyEqual(TEXT("the dry sun sets behind the lowest ground"),
