@@ -43,6 +43,11 @@ pub struct SurfaceFields {
     pub flow: u8,
     /// Kilometre-scale variation of the local climate.
     pub meso: i8,
+    /// Share of the post shaped by dunes, limestone risers, bench feet or granite shoulders.
+    pub dune: u8,
+    pub riser: u8,
+    pub bench: u8,
+    pub granite: u8,
 }
 
 /// A 64-cell tile. All post arrays are row-major with a one-post border.

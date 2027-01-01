@@ -223,7 +223,7 @@ pub fn under(d: i64, cap: i64) -> i64 {
 
 /// Exact truncating division by a positive cell width using its Q64 reciprocal.
 #[inline]
-fn fraction(numerator: i64, width: u64, reciprocal: u64) -> i64 {
+pub(super) fn fraction(numerator: i64, width: u64, reciprocal: u64) -> i64 {
     let magnitude = numerator.unsigned_abs();
     let guess = ((u128::from(magnitude) * u128::from(reciprocal)) >> 64) as u64;
     let quotient = guess - u64::from(guess * width > magnitude);
@@ -352,9 +352,10 @@ impl Ground {
         rows: &[[Texel; 4]; 4],
         base: i64,
         wide: i64,
+        wind: i64,
     ) -> Beds {
         let mut found = Beds::none(base);
-        self.lines_near::<FIELDS>(at, q, rows, base, wide, &mut found);
+        self.lines_near::<FIELDS>(at, q, rows, base, wide, wind, &mut found);
         // Within a texel of the face's edge the rivers of the face beyond count too.
         let last = self.texels as i64 - 1;
         if at.ti == 0 || at.tj == 0 || at.ti == last || at.tj == last {
@@ -372,6 +373,7 @@ impl Ground {
                         &self.rows(&there),
                         base,
                         wide,
+                        wind,
                         &mut found,
                     );
                 }
@@ -423,6 +425,7 @@ impl Ground {
         rows: &[[Texel; 4]; 4],
         base: i64,
         wide: i64,
+        wind: i64,
         out: &mut Beds,
     ) {
         let mut links = 0u16;
@@ -490,9 +493,9 @@ impl Ground {
                     away = far(d2);
                 }
             }
-            if away < WIND.1 {
-                // The bed winds in its valley: near the line the place is moved by a field, not at all on a face's edge, where the
-                // two faces' axes differ.
+            if away < WIND.1 && wind != 0 {
+                // This local meander fades at face edges and where the shared
+                // coastline warp already bends the bed.
                 let [mx, my] = *out
                     .wind
                     .get_or_insert_with(|| [0, 1].map(|k| self.winds[k].sample_at::<18>(q)));
@@ -506,7 +509,7 @@ impl Ground {
                     >> 16;
                 // Metres at the noise's greatest value, then texels (767 m, Q16) times the noise (Q22).
                 let size = 45 + (i64::from(self.laws.half[from.water as usize]) / 500).min(40);
-                let part = |m: i64| (m * size >> 16) * near / 49_088;
+                let part = |m: i64| ((m * size >> 16) * (near * wind >> 16)) / 49_088;
                 let d2;
                 (free, t, d2) = seen(px + part(mx), py + part(my));
                 away = far(d2);

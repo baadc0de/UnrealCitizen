@@ -92,7 +92,8 @@ engine notice and trademark credits.
 - **Hangar** (left): every player hangar in the game, by the places that offer it and its size; hangars in the game's
   files that no place offers come last, marked *Not offered at a location*. **Empty studio** is a plain room that is not
   from the game. **Outdoors** is open ground under a sky: with it in the scene, the panel **Sun** sets the time of day, where the
-  sun stands and the weather: **Clear**, **Broken cloud**, **Closed deck** or **Storm** (with rain). **Cloud quality: Low** is faster.
+  sun stands and the weather: **Clear**, **Broken cloud**, **Closed deck**, **Storm** (with rain), **Snow** or **Blizzard**. Snow
+  settles on the ground and the ship and melts again in another weather. **Cloud quality: Low** is faster and shows no snow.
 - **Vehicle** (middle): every ship and ground vehicle a player can own, by manufacturer, with size and role. Type in
   **Search vehicles** to find one: `cutlass`, `drake`, `fighter`.
 - **Paint** (right): the ship's paints. **Default paint** is the one it comes with.

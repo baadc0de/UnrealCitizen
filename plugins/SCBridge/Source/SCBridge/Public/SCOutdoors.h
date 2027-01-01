@@ -61,8 +61,9 @@ public:
     ~FSCOutdoors() { Leave(); }
     void Enter(UWorld& World, double FloorZ);
     void SetSun(float Height, float Heading);
-    void SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double> CloudTime = {});
-    void UpdateView(const FVector& Position, bool bImmediateShelter = false);
+    void SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double> CloudTime = {}, bool bInstant = false);
+    void SetCaptureDriven(bool bDriven);
+    void UpdateView(const FVector& Position, bool bImmediateShelter = false, TOptional<double> CaptureElapsedS = {});
     void StartBiome(const FString& Biome, const FString& ArchiveBuild, TSharedRef<ISCArchive, ESPMode::ThreadSafe> Archive,
         TSharedPtr<ISCProcessedCache, ESPMode::ThreadSafe> Cache);
     void TickBiome();
@@ -82,6 +83,8 @@ public:
 private:
     friend class FSCBiomePatchTeardownTest;
     friend class FSCOutdoorsBiomeChoiceTest;
+    void AdvanceWeather(double DeltaSec, bool bInstant = false);
+    void ApplyExposure(const FVector& Eye);
     FSCSky Sky;
     FSCSkyState SkyState;
     TWeakObjectPtr<AActor> Ground;
@@ -89,4 +92,7 @@ private:
     bool bBiomeFinished = false;
     double FloorHeight = 0;
     double LastWeatherTimeSec = -1.0;
+    // Stops: the clouds' share holds where clouds are above the eye, the snow's share as long as snow falls or lies.
+    float CloudBias = 0.f, SnowBias = 0.f;
+    bool bSnowExposureTransition = false;
 };
