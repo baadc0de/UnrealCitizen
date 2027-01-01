@@ -3,6 +3,7 @@
 #include "SCSky.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialExpressionCustom.h"
+#include "Materials/MaterialExpressionTextureObject.h"
 #include "Materials/Material.h"
 #include "Misc/AutomationTest.h"
 
@@ -37,10 +38,18 @@ bool FSCSkyCanopyRainTest::RunTest(const FString&)
         return Custom && Custom->Code.Contains(TEXT("OutWater = 0"));
     });
     if (!TestNotNull(TEXT("saved glass includes canopy rain"), Canopy)) return false;
-    const FString& Code = CastChecked<UMaterialExpressionCustom>(*Canopy)->Code;
+    const auto* CanopyExpression = CastChecked<UMaterialExpressionCustom>(*Canopy);
+    const FString& Code = CanopyExpression->Code;
     TestTrue(TEXT("dry, inner and Low panes branch before the shelter sample"),
         Code.Find(TEXT("|| Active <= 0.5 || Axis < 0.5")) < Code.Find(TEXT("Shelter.SampleLevel")) &&
         Code.Contains(TEXT("if (depth - roof > Bias) return 0")));
+    const auto* Beads = CanopyExpression->Inputs.FindByPredicate([](const FCustomInput& Input) {
+        return Input.InputName == TEXT("Beads");
+    });
+    const auto* Atlas = Beads ? Cast<UMaterialExpressionTextureObject>(Beads->Input.Expression) : nullptr;
+    TestTrue(TEXT("canopy samples the generated lens atlas after the roof check"),
+        Atlas && GetNameSafe(Atlas->Texture) == TEXT("T_SC_CanopyBeads") &&
+        Code.Find(TEXT("Beads.Sample")) > Code.Find(TEXT("if (depth - roof > Bias) return 0")));
 #endif
     return true;
 }

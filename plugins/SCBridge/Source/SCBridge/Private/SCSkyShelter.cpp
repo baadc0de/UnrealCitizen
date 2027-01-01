@@ -771,7 +771,7 @@ void FSCSkyShelter::UpdateView(const FVector& ViewPosition, double NowSec, bool 
     Cap->bCaptureEveryFrame = bEveryFrame;
 
     if (bVehiclesChanged || !bHasCapturedOnce) SyncGlassProxies(*World);
-    if (bCanopyRained && CVarCanopyRain.GetValueOnGameThread() != 0) UpdateCanopyAir();
+    if (CanopyRainCover > 0.f && CVarCanopyRain.GetValueOnGameThread() != 0) UpdateCanopyAir();
 
     if (bImmediate || bMoverDue || bPeriodicDue || bFlushDeferred || bEveryFrame)
     {
@@ -826,7 +826,7 @@ void FSCSkyShelter::TriggerCapture(UWorld& World, const FVector& SnappedOrigin, 
 
 void FSCSkyShelter::ClearParameters(UWorld& World)
 {
-    bCanopyRained = false;
+    CanopyRainCover = 0.f;
     if (!bParametersPushed) return;
     ZeroParameters(&World);
     bParametersPushed = false;
@@ -841,9 +841,10 @@ void FSCSkyShelter::PushParameters(UWorld& World, bool bActive)
     const float Wet = GetEffectiveWetness();
     const float Rain = FSCSkyPrecip::GetRainOverride().Get(WeatherState.RainIntensity);
     const bool bRaining = bActive && Rain > 0.001f && WeatherState.SnowIntensity <= 0.001f;
-    bCanopyRained = bActive && (bRaining || (bCanopyRained && Wet > 0.001f));
-    const float CanopyWetness = CVarCanopyRain.GetValueOnGameThread() != 0 && bCanopyRained
-        ? FMath::Max(Wet, bRaining ? 0.3f * Rain : 0.f) : 0.f;
+    if (bRaining) CanopyRainCover = FMath::Lerp(0.35f, 1.f, FMath::SmoothStep(0.25f, 1.f, Rain));
+    else if (!bActive || Wet <= 0.001f) CanopyRainCover = 0.f;
+    const float CanopyWetness = CVarCanopyRain.GetValueOnGameThread() != 0
+        ? CanopyRainCover * FMath::Max(Wet, bRaining ? 0.3f * Rain : 0.f) : 0.f;
     bParametersPushed = true;
     FVector3f OriginHi, OriginLo;
     FSCSkyShelterBasis::SplitOrigin(Basis.Origin, OriginHi, OriginLo);

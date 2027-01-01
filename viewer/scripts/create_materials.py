@@ -3,8 +3,7 @@
 Run headless inside the Python commandlet with r.Substrate enabled (project default):
   UnrealEditor-Cmd SCViewer.uproject -run=pythonscript -script=<abs>/create_materials.py \
       -unattended -nop4 -nosplash -AllowCommandletRendering -ddc=SCViewerDDC
-Names after the script's path (-script="<abs>/create_materials.py M_SC_Ground") make only those masters again, with
-their variants, and leave every other asset as it is.
+Names after the script's path select masters and their variants, or MF_SC_WeatherSurface to update that function in place.
 (UE 5.9 refuses to compile materials under -nullrhi.) Everything lives under /SCBridge/Materials (plugins/SCBridge/Content/Materials). Parameter names are
 SC-semantic and model-neutral; FSCMaterialBuilder (C++) sets them. No asset values are baked in here:
 every default is a neutral identity (white, flat normal, 0/1) and the builder supplies sidecar data.
@@ -28,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from planet_ground import FACE, FACE_FRAME, FACE_GRADIENTS, GROUND_SAMPLE, NEAR_COLOUR, PALETTE, ROCK_AXES, WRAP
 from planet_sea import SEA_CONSTANTS, SEA_FOAM_INCLUDE, SEA_INCLUDE, SEA_SHORE_INCLUDE, SEA_SURFACE, SEA_WPO
 from sea_foam import foam_png
+from canopy_water import beads_png, runs_png
 
 ROOT = "/SCBridge/Materials"
 TEX = ROOT + "/Textures"
@@ -964,6 +964,8 @@ float Zg = PixelZ;
 float span = max(SceneZ - Zg, 1.0);
 float3 d = float3(D1, D2, D4);
 float3 w = saturate(((d - Zg) / span - 0.5) * 2.5);
+// A drop gathers a wide field of view behind the pane, including a nearer landscape against the sky.
+w = lerp(w, saturate((d - Zg - 5) * 0.05), LensOffset.z);
 float t = max(w.x, max(0.5 * w.y, 0.25 * w.z));
 float2 O = Offset.xy * t;
 float k = ResolvedView.ViewSizeAndInvSize.x / max(ResolvedView.ViewResolutionFraction, 1e-3) * 0.00023 * ResolvedView.ViewToClip[0][0];
@@ -1008,7 +1010,7 @@ def glass_refraction(g, normal, lens_offset):
         return (e, "")
 
     return g.custom(GLASS_REFRACTION_GUARD, f3, Offset=offset, D1=depth_at(1.0), D2=depth_at(0.5), D4=depth_at(0.25),
-                    SceneZ=scene_z, PixelZ=pixel_z)
+                    SceneZ=scene_z, PixelZ=pixel_z, LensOffset=lens_offset)
 
 
 def glass_uv(g, base_uv=None):
@@ -1037,7 +1039,6 @@ def glass_optics(g, uv):
 
 CANOPY_RAIN = """
 OutWater = 0;
-OutLensOffset = 0;
 #if FRONT_LAYER_TRANSLUCENCY_PASS
 // The reflection trace uses the pane normal. The main glass pass resolves the drops.
 return 0;
@@ -1067,103 +1068,120 @@ float2 run = Axis < 1.5 ? planar.yz : (Axis < 2.5 ? planar.zx : planar.xy);
 float2 dir = run * rsqrt(max(dot(run, run), 1e-4));
 float2 side = float2(-dir.y, dir.x);
 float flow = smoothstep(0.01, 0.30, length(run));
-float fast = smoothstep(65, 155, Run.w);
 float moving = smoothstep(20, 60, Run.w);
+float fast = smoothstep(90, 160, Run.w);
+float3 localUp = WSMultiplyVector(Up, GetWorldToLocal(Parameters));
+float2 paneUp = Axis < 1.5 ? localUp.yz : (Axis < 2.5 ? localUp.zx : localUp.xy);
+float pixel = max(length(ddx(p)), length(ddy(p)));
+float focus = 1 - smoothstep(0.14, 0.65, pixel);
 
-float2 lens = 0;
-float2 slope = 0;
-// Few long rivulets share the same pane space as the small, numerous waiting beads.
-const float runCell = 14.0;
-float2 runGrid = p / runCell;
-runGrid += 0.17 * sin(runGrid.yx * float2(0.83, 1.31));
-int2 runId = int2(floor(runGrid));
-uint rh = (uint(runId.x) * 1597334677u) ^ (uint(runId.y) * 3812015801u) ^ 0x85ebca6bu;
-rh = (rh ^ (rh >> 16)) * 0x7feb352du;
-rh = (rh ^ (rh >> 15)) * 0x846ca68bu;
-float4 r = float4(rh & 255u, (rh >> 8) & 255u, (rh >> 16) & 255u, rh >> 24) / 255.0;
-float phase = frac(Clock * (0.18 + 0.11 * r.z + moving * 0.53) + r.w);
-float release = smoothstep(0.19, 0.94, phase);
-float2 distance = (frac(runGrid) - lerp(0.30, 0.70, r.xy)) * runCell - dir * ((release - 0.42) * 6);
-float along = dot(distance, dir);
-float bend = (0.32 - 0.21 * moving) * sin(along * 0.79 + r.z * 11)
-           + (0.14 - 0.06 * moving) * sin(along * 1.93 + 4 * r.w + fast * Clock * 17);
-float lane = dot(distance, side) - bend;
-float width = lerp(0.25, 0.48, r.y) * lerp(1, 0.27, fast);
-float span = lerp(3.8, 8.9, r.z) * lerp(1, 0.42, moving) * lerp(1, 0.65, fast);
-float core = saturate(1 - abs(lane) / width);
-float fragment = lerp(0.19, 1, smoothstep(-0.74, 0.46, sin(along * 3.48 + 11 * r.x)));
-float trail = core * smoothstep(-span, -span * 0.46, along) * (1 - smoothstep(-0.05, 0.72, along)) * fragment;
-float head = saturate(1 - (lane * lane + along * along * 0.54) / (width * width));
-float runVisible = smoothstep(r.x * 0.86, r.x * 0.86 + 0.18, Amount) * flow
-                 * smoothstep(0.07, 0.26, phase) * (1 - smoothstep(0.85, 1, phase));
-runVisible *= smoothstep(0.05, 0.15, min(min(frac(runGrid).x, 1 - frac(runGrid).x), min(frac(runGrid).y, 1 - frac(runGrid).y)));
-float runWater = runVisible * max(trail, head);
-float2 runLens = -side * lane * max(trail, head) * (4 + 2 * fast);
-lens += runLens * runVisible;
-slope += side * clamp(-lane / width, -1.0, 1.0) * runWater * 0.44;
+// Rotate the run cells away from the pane axes. Seeds keep each path and release time distinct.
+float2 cellX = float2(0.808, 0.589);
+float2 cellY = float2(-0.589, 0.808);
+float2 q = float2(dot(p, cellX), dot(p, cellY)) / 16;
+float4 seed = Runs.SampleLevel(RunsSampler, frac((floor(q) + 0.5) / 32), 0);
+float2 qLocal = frac(q);
+float2 inCell = (qLocal - lerp(0.32, 0.68, seed.xy)) * 16;
+float2 d = inCell.x * cellX + inCell.y * cellY;
+float phase = frac(Clock * (0.18 + 0.16 * seed.z + 0.46 * moving) + seed.w);
+float release = 0.22 * smoothstep(0.17, 0.33, phase) + 0.78 * smoothstep(0.39, 0.76, phase);
+release = lerp(release, smoothstep(0.13, 0.81, phase), moving);
+float along = dot(d, dir) - lerp(-2.9, 3.5, release);
+float bend = lerp(0.55, 0.14, moving) * sin(along * 0.67 + seed.w * 19)
+           + lerp(0.17, 0.055, moving) * sin(along * 1.7 + seed.z * 11 + fast * Clock * 12);
+float lane = dot(d, side) - bend;
+float headWidth = lerp(0.40, 0.70, seed.y) * lerp(1, 0.62, fast);
+float2 headPos = float2(lane, along * lerp(0.92, 0.54, moving)) / headWidth;
+float head = 1 - smoothstep(0.51, 1, length(headPos));
+float span = lerp(3.8, 6.7, seed.z) * lerp(1, 1.85, fast);
+float wake = smoothstep(-span, -span * 0.4, along) * (1 - smoothstep(-0.38, 0.04, along));
+float sweep = 1 - smoothstep(headWidth * 0.77, headWidth * 1.19, abs(lane));
+float trail = wake * (1 - smoothstep(headWidth * 0.15, headWidth * lerp(0.65, 0.28, fast), abs(lane)));
+float cellMask = smoothstep(0.01, 0.15, min(min(qLocal.x, 1 - qLocal.x), min(qLocal.y, 1 - qLocal.y)));
+float runoff = cellMask * flow * smoothstep(0.06, 0.33, Amount - 0.53 * seed.x);
+float runVisible = runoff * smoothstep(0.12, 0.23, phase) * (1 - smoothstep(0.79, 0.92, phase));
+float recovery = runoff * smoothstep(0.13, 0.24, phase) * (1 - smoothstep(0.64, 1, phase));
 
-float beadWater = 0;
-[branch] if (fast < 0.999)
-{
-    const float cell = 3.65;
-    float2 q = p / cell;
-    q += 0.18 * sin(q.yx * float2(0.77, 1.12));
-    int2 id = int2(floor(q));
-    uint hash = uint(id.x) * 1597334677u ^ uint(id.y) * 3812015801u;
-    hash = (hash ^ (hash >> 16)) * 0x7feb352du;
-    hash = (hash ^ (hash >> 15)) * 0x846ca68bu;
-    hash ^= hash >> 16;
-    float4 seed = float4(hash & 255u, (hash >> 8) & 255u, (hash >> 16) & 255u, hash >> 24) / 255.0;
-    float age = frac(Clock * (0.14 + 0.16 * seed.y) + seed.z);
-    float grow = smoothstep(0.02, 0.58, age);
-    float radius = lerp(0.065, 0.30, seed.w * (0.32 + 0.68 * seed.w)) * lerp(0.71, 1.0, grow);
-    float2 dp = (frac(q) - lerp(0.13, 0.87, seed.xy)) * cell;
-    dp += float2(dp.y, -dp.x) * (seed.z * 0.32 - 0.16);
-    float base = saturate(1 - dot(dp, dp) / (radius * radius));
-    float pixel = max(length(ddx(p)), length(ddy(p)));
-    float beadVisible = smoothstep(seed.z * 0.76, seed.z * 0.76 + 0.19, Amount)
-                      * (1 - smoothstep(radius * 0.63, radius * 2.75, pixel))
-                      * (1 - max(fast, 0.58 * moving)) * (1 - 0.86 * runWater);
-    // The core reverses the image; the rim tapers into the unmodified glass.
-    float lensCore = smoothstep(0.02, 0.65, base);
-    lens -= dp * 2.45 * lensCore * beadVisible;
-    slope -= dp * (base * beadVisible * 0.84 / radius);
-    float3 localUp = WSMultiplyVector(Up, GetWorldToLocal(Parameters));
-    float2 paneUp = Axis < 1.5 ? localUp.yz : (Axis < 2.5 ? localUp.zx : localUp.xy);
-    float upperRim = saturate(dot(dp, paneUp) / radius + 0.5);
-    float rim = (1 - smoothstep(0.35, 0.82, base)) * smoothstep(0.01, 0.30, base);
-    beadWater = beadVisible * (0.16 * lensCore + rim * lerp(-0.25, 1.15, upperRim));
-}
+// The atlas stores premultiplied radial offset, lens height and a rank by covered area.
+float2 uvBeads = (float2(dot(p, cellY), -dot(p, cellX)) + 1.35 * sin(p.yx * float2(0.114, 0.161))) / 48;
+float mip = log2(max(1, pixel * (512.0 / 48.0)));
+float4 bead = Beads.SampleLevel(BeadsSampler, uvBeads, mip);
+float3 beadData = bead.rga / max(bead.b, 0.008);
+float lower = saturate(0.54 + dot(Rel - PaneCentre, Up) / max(2 * dot(PaneExtent, abs(Up)), 1.0));
+float rank = saturate(beadData.z);
+float coverage = 0.91 * smoothstep(0.02, 0.96, Amount) * lerp(0.67, 1, lower);
+float beadMask = bead.b * smoothstep(rank - 0.038, rank + 0.038, coverage) * lerp(1, 0.38, fast);
+beadMask *= 1 - 0.91 * recovery * wake * sweep * smoothstep(0.06, 0.28, rank);
 
-OutWater = clamp(beadWater + 0.85 * runWater, -0.22, 1.0);
-float3 localSlope = Axis < 1.5 ? float3(0, slope) : (Axis < 2.5 ? float3(slope.y, 0, slope.x) : float3(slope, 0));
-float3 worldSlope = WSMultiplyVector(localSlope, GetLocalToWorld(Parameters));
+float2 lens = -(beadData.x * 2 - 1) * cellY * beadMask + (beadData.y * 2 - 1) * cellX * beadMask;
+lens -= (side * headPos.x + dir * headPos.y) * head * runVisible;
+lens += side * clamp(-lane / headWidth, -1, 1) * trail * runVisible * lerp(0.075, 0.35, fast);
 float3 localLens = Axis < 1.5 ? float3(0, lens) : (Axis < 2.5 ? float3(lens.y, 0, lens.x) : float3(lens, 0));
 float3 viewLens = TransformWorldVectorToView(WSMultiplyVector(localLens, GetLocalToWorld(Parameters)));
-float2 lensUV = viewLens.xy * float2(ResolvedView.ViewToClip[0][0], -ResolvedView.ViewToClip[1][1]) * (0.5 / max(Depth, 1));
-OutLensOffset = float3(lensUV, smoothstep(0.001, 0.18, Amount));
-return float3(mul((float3x3)Parameters.TangentToWorld, worldSlope).xy, 0);
+float2 clipScale = float2(1, -ResolvedView.ViewToClip[1][1] / ResolvedView.ViewToClip[0][0]);
+float lensWeight = saturate(max(beadMask, head * runVisible) * 2.7) * focus;
+// A little absorption where the drop gathers the darker part of its field of view.
+OutWater = 0.23 * focus * (beadMask + head * runVisible);
+return float3(viewLens.xy * clipScale * (0.041 * focus), lensWeight);
 """
 
 
-def canopy_rain(g, normal):
+def canopy_atlas(name, make_png, mipmaps):
+    path = TEX + "/" + name
+    version_tag = "CanopyAtlasVersion"
+    texture = unreal.load_asset(path) if eal.does_asset_exist(path) else None
+    if texture and eal.get_metadata_tag(texture, version_tag) == "1":
+        return texture
+    scratch = Path(__file__).resolve().parents[2] / "out" / "codex"
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=scratch) as folder:
+        file = Path(folder) / (name + ".png")
+        file.write_bytes(make_png())
+        task = unreal.AssetImportTask()
+        task.set_editor_property("filename", str(file))
+        task.set_editor_property("destination_path", TEX)
+        task.set_editor_property("factory", unreal.TextureFactory())
+        task.set_editor_property("automated", True)
+        task.set_editor_property("replace_existing", True)
+        task.set_editor_property("save", False)
+        tools.import_asset_tasks([task])
+    texture = unreal.load_asset(path)
+    if not texture:
+        raise RuntimeError(f"Cannot create {name}")
+    texture.get_editor_property("asset_import_data").scripted_add_filename("", 0, "Generated by canopy_water.py")
+    texture.set_editor_property("srgb", False)
+    texture.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_VECTOR_DISPLACEMENTMAP)
+    texture.set_editor_property("mip_gen_settings",
+                                unreal.TextureMipGenSettings.TMGS_SIMPLE_AVERAGE if mipmaps else unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS)
+    texture.set_editor_property("never_stream", True)
+    eal.set_metadata_tag(texture, version_tag, "1")
+    eal.save_loaded_asset(texture)
+    return texture
+
+
+def canopy_rain(g):
     run = (g.node(unreal.MaterialExpressionVectorParameter, parameter_name="CanopyRun",
                   default_value=unreal.LinearColor(0, 0, 0, 0), use_custom_primitive_data=True,
                   primitive_data_index=28), "RGBA")
     shelter = (g.node(unreal.MaterialExpressionTextureObject, texture=Graph.shelter_rt, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), "")
+
+    def atlas(name, make_png, mipmaps):
+        return (g.node(unreal.MaterialExpressionTextureObject, texture=canopy_atlas(name, make_png, mipmaps),
+                       sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), "")
 
     def weather(name, vector=False):
         return g.collection(name, vector=vector, of=Graph.weather_collection)
 
     f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
     f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
-    wet_bump = g.custom(CANOPY_RAIN, f3, outputs=(("OutWater", f1), ("OutLensOffset", f3)),
-                     Depth=(g.node(unreal.MaterialExpressionPixelDepth), ""), Amount=weather("CanopyWetness"), Active=weather("ShelterActive"), Axis=g.primitive_scalar("CanopyAxis", 32, 0),
+    lens_offset = g.custom(CANOPY_RAIN, f3, outputs=(("OutWater", f1),),
+                     Amount=weather("CanopyWetness"), Active=weather("ShelterActive"), Axis=g.primitive_scalar("CanopyAxis", 32, 0),
                      OriginHi=weather("ShelterOriginHi", True), OriginLo=weather("ShelterOriginLo", True),
                      Run=run, Clock=weather("WeatherTime"), Shelter=shelter,
+                     Beads=atlas("T_SC_CanopyBeads", beads_png, True), Runs=atlas("T_SC_CanopyRuns", runs_png, False),
                      Right=weather("ShelterRight", True), Forward=weather("ShelterForward", True), Up=weather("ShelterUp", True),
                      Top=weather("ShelterTopOffset"), InvWidth=weather("ShelterInvWidth"), Bias=weather("ShelterBias"))
-    return g.add(normal, wet_bump), (wet_bump[0], "OutWater"), (wet_bump[0], "OutLensOffset")
+    return (lens_offset[0], "OutWater"), lens_offset
 
 
 def glass_master():
@@ -1183,7 +1201,7 @@ def glass_master():
     uv = glass_uv(g)
     g.last_uv = uv
     normal = (g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB")
-    wet_normal, water, lens_offset = canopy_rain(g, normal)
+    water, lens_offset = canopy_rain(g)
     f1, f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT1, unreal.CustomMaterialOutputType.CMOT_FLOAT3
     height, transmittance, height_map, use_height_map = glass_optics(g, uv)
     # Fresnel: the game's lerp(Reflectance, 1, Schlick) (F0 = SpecularColor, F90 = 1); under %THIN_FILM (UseThinFilm)
@@ -1218,7 +1236,7 @@ def glass_master():
     drop_transmittance = g.one_minus(g.mul(water, g.const(0.49)))
     g.link(*g.mul(g.mul(transmittance, attenuation), drop_transmittance), mfp, "TransmittanceColor")
     slab = g.slab(g.const3((0, 0, 0)), surface_f0,
-                  g.lerp(f90, (film, "Edge Specular Color"), use_film), g.roughness("", uv), wet_normal, emissive, (mfp, "MFP"),
+                  g.lerp(f90, (film, "Edge Specular Color"), use_film), g.roughness("", uv), normal, emissive, (mfp, "MFP"),
                   front=False)
     slab.set_editor_property("sub_surface_type", unreal.MaterialSubSurfaceType.MSS_SIMPLE_VOLUME)
     colour, print_alpha, print_f0, print_smoothness = pane_print(g, base_uv)
@@ -2934,6 +2952,7 @@ float2 uTile = pXY / 65536.0;
 // Ground pixel footprint in cm (computed in quad-uniform flow before any pixel-divergent return).
 float2 dpx = ddx(pXY);
 float2 dpy = ddy(pXY);
+float3 groundArea = cross(ddx(tilePos), ddy(tilePos));
 float lx = length(dpx);
 float ly = length(dpy);
 float footMax = max(lx, ly);
@@ -3195,12 +3214,15 @@ if (levelMask > 0.001)
 
     float puddleSupply = lerp(fineOpen, smoothstep(0.18, 0.92, dampOpen), porous);
     float puddleFill = puddleCurve * puddleSupply;
-    float slopePenalty = (1.0 - smoothstep(0.86, 0.992, upDot)) * 0.22;
-    float pThresh = lerp(0.765, 0.558, puddleFill) + slopePenalty;
+    float groundLengthSq = dot(groundArea, groundArea);
+    float basinUp = groundLengthSq > 1e-8
+        ? abs(dot(groundArea, ShelterUp.xyz)) * rsqrt(groundLengthSq) : dot(faceN, ShelterUp.xyz);
+    float poolMask = smoothstep(0.978, 0.996, basinUp) * (1 - smoothstep(22.0, 120.0, footMax));
+    float pThresh = lerp(0.765, 0.558, puddleFill) + (1 - poolMask) * 0.12;
     float edgeW = lerp(0.018, 0.052, smoothstep(10.0, 220.0, footMean));
-    float puddle = levelMask * smoothstep(pThresh - edgeW, pThresh + edgeW, basin) * smoothstep(0.02, 0.12, puddleFill);
+    float puddle = poolMask * smoothstep(pThresh - edgeW, pThresh + edgeW, basin) * smoothstep(0.02, 0.12, puddleFill);
 
-    float puddleRim = porous * levelMask * smoothstep(pThresh - 0.042, pThresh + 0.012, basin) * (1.0 - puddle)
+    float puddleRim = porous * poolMask * smoothstep(pThresh - 0.042, pThresh + 0.012, basin) * (1.0 - puddle)
                     * smoothstep(0.02, 0.14, puddleFill);
     if (puddleRim > 0.001)
     {
@@ -3211,7 +3233,7 @@ if (levelMask > 0.001)
 
     if (puddle > 0.001)
     {
-        float distBlur = smoothstep(70.0, 850.0, footMax);
+        float distBlur = smoothstep(22.0, 120.0, footMax);
         float puddleR = lerp(max(0.015, PuddleRoughnessFloor), max(0.26, PuddleRoughnessFloor), distBlur);
         wetCol = lerp(wetCol, Albedo * (darken * 0.82), puddle);
         wetR = lerp(wetR, puddleR, puddle);
@@ -3402,19 +3424,25 @@ const float edges[9] = {0.08, 1.2, 2.4, 3.9, 5.7, 7.8, 10.1, 12.5, 15.0};
             float range = smoothstep(0.10, nearEdge, travel) * (1 - smoothstep(12, 15, travel));
             float density = width * column * top * bottom * range;
             integral += density;
-            // The shoulder of a shaft shares the light scattered by the cloud above it.
-            float shoulder = smoothstep(base - 1.0, base + 0.05, height);
-            illumination += density * (lerp(0.34, 0.17, saturate((w.b - w.g) * w.r)) + 0.26 * shoulder);
+            illumination += density * lerp(0.18, 0.09, saturate((w.b - w.g) * w.r));
         }
     }
 }
-// Diffuse light under a thick deck is weaker than the sky estimate for nearby drops.
+// The sky behind a column is attenuated. The rain scatters only the subdued light below the cloud.
 float graySky = dot(ShaftLight, float3(0.2126, 0.7152, 0.0722));
 float background = dot(SceneColor.rgb, float3(0.2126, 0.7152, 0.0722));
-float grayRain = graySky * illumination / max(integral, 0.001);
-grayRain = min(grayRain, background * 1.30 + graySky * 0.018);
-float opacity = 0.64 * (1 - exp2(-1.09 * Rain * integral));
-return lerp(SceneColor.rgb, grayRain.xxx, opacity);
+float grayRain = graySky * min(0.15, illumination / max(integral, 0.001));
+float shaftOpacity = 0.76 * (1 - exp2(-1.35 * Rain * integral));
+[branch] if (DepthCm > 1e7)
+    return lerp(SceneColor.rgb, min(grayRain, 0.59 * background).xxx, shaftOpacity);
+
+// Unresolved rain between the shafts also reduces visibility along rays ending on terrain.
+float veilDistance = max(0, distance - 0.08);
+float extinction = 0.12 + 1.62 * pow(saturate(Rain), 1.36);
+float airOpacity = 1 - exp(-extinction * veilDistance * smoothstep(0.001, 0.15, Rain));
+float airLight = 0.10 * graySky;
+float3 behindRain = lerp(SceneColor.rgb, airLight.xxx, airOpacity);
+return lerp(behindRain, grayRain.xxx, shaftOpacity);
 """
 
 
@@ -3907,7 +3935,7 @@ def weather_splash_master():
 def weather_surface_function():
     """MF_SC_WeatherSurface: shared weather surface modifier (WP-Y6 PR 2 wetness/puddles/runoff; PR 4 snow)."""
     path = ROOT + "/MF_SC_WeatherSurface"
-    if ONLY and not (ONLY & WEATHER_MASTERS) and eal.does_asset_exist(path):
+    if ONLY and not (ONLY & WEATHER_MASTERS) and "MF_SC_WeatherSurface" not in ONLY and eal.does_asset_exist(path):
         return unreal.load_asset(path)
     # Edit in place when present so FunctionInput/FunctionOutput nodes keep their existing GUIDs
     # and rebuilding one master (e.g. M_SC_Ground) never breaks the other twelve callers.
@@ -4094,8 +4122,9 @@ MASTERS = {
     "M_SC_WeatherPrecip": lambda n: weather_precip_master(),
     "M_SC_WeatherSplash": lambda n: weather_splash_master(),
 }
-if ONLY - set(MASTERS):
-    raise RuntimeError(f"no such master: {sorted(ONLY - set(MASTERS))}; known: {sorted(MASTERS)}")
+material_targets = set(MASTERS) | {"MF_SC_WeatherSurface"}
+if ONLY - material_targets:
+    raise RuntimeError(f"no such material: {sorted(ONLY - material_targets)}; known: {sorted(material_targets)}")
 for master, make in MASTERS.items():
     if not ONLY or master in ONLY:
         make(master)

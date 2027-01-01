@@ -189,6 +189,6 @@ private:
     bool bHasCapturedOnce = false;
     bool bDeferredPending = false;
     bool bParametersPushed = false;
-    bool bCanopyRained = false;
+    float CanopyRainCover = 0.f;
     FDelegateHandle DebugToggleHandle;
 };
