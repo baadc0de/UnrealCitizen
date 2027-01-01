@@ -932,9 +932,9 @@ float shift = Thickness * sqrt(sin2) * (1.0 - NoV / sqrt(max(n * n - sin2, 1e-4)
 float3 D = -(Ng - NoV * V);
 float lenD = length(D);
 if (lenD > 1e-4) a += TransformWorldVectorToView(D / lenD).xy * (shift / Zb);
-float2 O = a * float2(ResolvedView.ViewToClip[0][0], ResolvedView.ViewToClip[1][1]) * float2(0.5, -0.5) + LensOffset;
+float2 O = a * float2(ResolvedView.ViewToClip[0][0], ResolvedView.ViewToClip[1][1]) * float2(0.5, -0.5) + LensOffset.xy;
 float s = clamp(Dispersion, 0.0, 0.95) * (2.0 - NoV);
-s *= 1 - saturate(abs(LensWater) * 12 + length(LensOffset) * 640);
+s *= 1 - LensOffset.z;
 float2 uv = GetViewportUV(Parameters);
 float2 room = max(lerp(uv, 1.0 - uv, step(0.0, O)) - 0.002, 0.0);
 float2 reach = abs(O) * (1.0 + s) + 1e-6;
@@ -987,7 +987,7 @@ def check_ported(ported):
             raise RuntimeError(f"{name}: the game shader changed since the port was written; re-derive the graph")
 
 
-def glass_refraction(g, normal, lens_offset, water):
+def glass_refraction(g, normal, lens_offset):
     """The glass refraction look (viewer, not the game's; WP-U3b.md section 14.10): the master's Refraction input, a 2D offset
     for UE's distortion pass (GLASS_REFRACTION_OFFSET, shortened by GLASS_REFRACTION_GUARD from three scene-depth probes along it).
     GlassRefractionLook (master default 1: on, the shipped look; 0 only through the session diagnostic sc.Look.GlassRefraction 0)
@@ -1000,7 +1000,7 @@ def glass_refraction(g, normal, lens_offset, water):
                       Look=g.scalar("GlassRefractionLook", 1.0, "Look"), Strength=g.scalar("GlassRefractionStrength", 1.0, "Look"),
                       IOR=g.scalar("GlassRefractionIOR", 1.5, "Look"), Thickness=g.scalar("GlassRefractionThickness", 1.5, "Look"),
                       Dispersion=g.scalar("GlassDispersion", 0.25, "Look"), Distance=g.scalar("GlassRefractionDistance", 1e6),
-                      NormalTS=normal, LensOffset=lens_offset, LensWater=water, SceneZ=scene_z, PixelZ=pixel_z)
+                      NormalTS=normal, LensOffset=lens_offset, SceneZ=scene_z, PixelZ=pixel_z)
 
     def depth_at(k):
         e = g.node(unreal.MaterialExpressionSceneDepth, input_mode=unreal.MaterialSceneAttributeInputMode.COORDINATES)
@@ -1140,7 +1140,8 @@ float3 localSlope = Axis < 1.5 ? float3(0, slope) : (Axis < 2.5 ? float3(slope.y
 float3 worldSlope = WSMultiplyVector(localSlope, GetLocalToWorld(Parameters));
 float3 localLens = Axis < 1.5 ? float3(0, lens) : (Axis < 2.5 ? float3(lens.y, 0, lens.x) : float3(lens, 0));
 float3 viewLens = TransformWorldVectorToView(WSMultiplyVector(localLens, GetLocalToWorld(Parameters)));
-OutLensOffset = viewLens.xy * float2(ResolvedView.ViewToClip[0][0], -ResolvedView.ViewToClip[1][1]) * (0.5 / max(Depth, 1));
+float2 lensUV = viewLens.xy * float2(ResolvedView.ViewToClip[0][0], -ResolvedView.ViewToClip[1][1]) * (0.5 / max(Depth, 1));
+OutLensOffset = float3(lensUV, smoothstep(0.001, 0.18, Amount));
 return float3(mul((float3x3)Parameters.TangentToWorld, worldSlope).xy, 0);
 """
 
@@ -1155,9 +1156,8 @@ def canopy_rain(g, normal):
         return g.collection(name, vector=vector, of=Graph.weather_collection)
 
     f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
-    f2 = unreal.CustomMaterialOutputType.CMOT_FLOAT2
     f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
-    wet_bump = g.custom(CANOPY_RAIN, f3, outputs=(("OutWater", f1), ("OutLensOffset", f2)),
+    wet_bump = g.custom(CANOPY_RAIN, f3, outputs=(("OutWater", f1), ("OutLensOffset", f3)),
                      Depth=(g.node(unreal.MaterialExpressionPixelDepth), ""), Amount=weather("CanopyWetness"), Active=weather("ShelterActive"), Axis=g.primitive_scalar("CanopyAxis", 32, 0),
                      OriginHi=weather("ShelterOriginHi", True), OriginLo=weather("ShelterOriginLo", True),
                      Run=run, Clock=weather("WeatherTime"), Shelter=shelter,
@@ -1233,7 +1233,7 @@ def glass_master():
     # of field is on (behind the focus distance) is drawn into the scene colour first, so the distortion moves its own surface too
     # (WP-U3b.md section 14.10, limits).
     g.m.set_editor_property("refraction_method", unreal.RefractionMode.RM_2D_OFFSET)
-    g.out(*g.mul(glass_refraction(g, normal, lens_offset, water), g.mul(coverage, g.one_minus(print_alpha))), MP.MP_REFRACTION)
+    g.out(*g.mul(glass_refraction(g, normal, lens_offset), g.mul(coverage, g.one_minus(print_alpha))), MP.MP_REFRACTION)
     return g.save()
 
 
@@ -3252,7 +3252,7 @@ float3 start = float3(dot(eye, East), dot(eye, North), dot(eye, Up));
 float3 ray = float3(dot(dir, East), dot(dir, North), dot(dir, Up));
 float2 offset = WindKm.xy + WindKm.z * Clock * float2(0.014, 0.005);
 float integral = 0;
-float covered = 0;
+float illumination = 0;
 const float edges[9] = {0.08, 1.2, 2.4, 3.9, 5.7, 7.8, 10.1, 12.5, 15.0};
 [unroll] for (int i = 0; i < 8; ++i)
 {
@@ -3285,17 +3285,20 @@ const float edges[9] = {0.08, 1.2, 2.4, 3.9, 5.7, 7.8, 10.1, 12.5, 15.0};
                                        : 1 - smoothstep(base - 0.05, base + 0.31, height);
             float bottom = smoothstep(-0.26, 0.25, height - Altitude.y - (contour.g - 0.66) * 1.75
                                       - (strands.b - 0.5) * 0.75);
-            float range = smoothstep(0.10, 1.15, travel) * (1 - smoothstep(12, 15, travel));
+            float nearEdge = lerp(1.15, 0.39, smoothstep(0.31, 0.84, column));
+            float range = smoothstep(0.10, nearEdge, travel) * (1 - smoothstep(12, 15, travel));
             float density = width * column * top * bottom * range;
             integral += density;
-            covered += density * saturate((w.b - w.g) * w.r);
+            // The shoulder of a shaft shares the light scattered by the cloud above it.
+            float shoulder = smoothstep(base - 1.0, base + 0.05, height);
+            illumination += density * (lerp(0.34, 0.17, saturate((w.b - w.g) * w.r)) + 0.26 * shoulder);
         }
     }
 }
 // Diffuse light under a thick deck is weaker than the sky estimate for nearby drops.
 float graySky = dot(ShaftLight, float3(0.2126, 0.7152, 0.0722));
 float background = dot(SceneColor.rgb, float3(0.2126, 0.7152, 0.0722));
-float grayRain = graySky * lerp(0.34, 0.17, covered / max(integral, 0.001));
+float grayRain = graySky * illumination / max(integral, 0.001);
 grayRain = min(grayRain, background * 1.30 + graySky * 0.018);
 float opacity = 0.64 * (1 - exp2(-1.09 * Rain * integral));
 return lerp(SceneColor.rgb, grayRain.xxx, opacity);
