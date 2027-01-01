@@ -224,6 +224,13 @@ public:
     void SetWeather(ESCSkyWeather Weather, bool bLow, bool bSave, TOptional<double> CloudTime = {}, bool bInstant = false);
     bool IsOutdoors() const { return Outdoors.IsValid(); }
     void SetOutdoorsBiome(const FString& Biome);
+    bool CanBuildOutdoorsBiome() const;
+    void ChooseOutdoorsBiome(const FString& Biome);
+    void AnswerOutdoorsBiomeNotice(bool bBuild, bool bSave = true);
+    const FString& GetOutdoorsBiomeNotice() const { return OutdoorsBiomeNotice; }
+    bool IsOutdoorsBiomeLoading() const;
+    FString GetOutdoorsBiomeFailure() const;
+    void CancelOutdoorsBiome();
     FString GetOutdoorsBiome() const { return OutdoorsBiome; }
     FString GetActiveOutdoorsBiome() const;
     bool IsSpace() const { return bSpace; }
@@ -258,11 +265,9 @@ public:
     /** Why there are no lists for this archive session, final until another archive opens (empty while listing or
      *  ready): the listing failed, the archive did not open or was lost, or none is open (a -SCPackage session). */
     FString GetCatalogError() const;
-    /** An environment export, parse or import is under way: RequestEnvironment (SetEnvironment) would wait for its
-     *  workers on the game thread. A menu queues its next choice until this is false. */
-    bool IsEnvironmentWorking() const { return EnvExport.IsValid() || EnvParse.IsValid() || EnvJob.IsValid(); }
-    /** Ask the environment's export or parse to stop, without waiting; its result is then dropped (an import, once
-     *  started, finishes). */
+    /** A place build or environment import is running. The picker queues its next choice until it finishes. */
+    bool IsEnvironmentWorking() const { return IsOutdoorsBiomeLoading() || EnvExport.IsValid() || EnvParse.IsValid() || EnvJob.IsValid(); }
+    /** Ask a place build, environment export or parse to stop without waiting. An active hangar import finishes. */
     void CancelEnvironmentWork();
     /** The environment in the scene was built in this archive session (an archive opened since keeps the actor, but a
      *  pick from the new archive's lists must load it again). */
@@ -275,10 +280,10 @@ public:
     }
     /** CancelLoad was asked and the load it stops has not finished yet. */
     bool IsLoadCancelling() const { return bLoadCancelRequested; }
-    /** CancelEnvironmentWork was asked and the export or parse it stops has not finished yet. */
+    /** A place build, export or parse is stopping. */
     bool IsEnvironmentCancelling() const
     {
-        return EnvProgress && EnvProgress->IsCancelRequested() && (EnvExport.IsValid() || EnvParse.IsValid());
+        return bCancellingOutdoorsBiome || (EnvProgress && EnvProgress->IsCancelRequested() && (EnvExport.IsValid() || EnvParse.IsValid()));
     }
     bool IsEnvironmentLoading() const;
     /** The cooked level for an object container path (EnvironmentLevelPath, else a level cooked before WP-O1-4 under the
@@ -490,6 +495,9 @@ public:
 
 private:
     friend class FSCBiomePatchTeardownTest;
+    friend class FSCOutdoorsBiomeChoiceTest;
+    friend class FSCOutdoorsBiomeBusyTest;
+    friend class FSCOutdoorsBiomeLeavingTest;
     bool Tick(float DeltaSeconds);
     /** LoadEntity's body: Cooked, when set, is the level streamed instead of an export from the archive. */
     bool StartLoad(const FString& Entity, USCViewOptions* InOptions, const FString& Cooked, uint64 ShipIdentity = 0, bool bBesidePreparedEnvironment = false);
@@ -585,6 +593,7 @@ private:
     void StepEnvironment();
     void StepOutdoors();
     void StepOutdoorsBiome();
+    void LeaveOutdoors();
     void BeginEnvironmentImport(TSharedPtr<FSCPackageSource> Source);
     void PlaceEnvironment();
     int32 EnvPlaceInTicks = 0;
@@ -636,7 +645,10 @@ private:
     TWeakObjectPtr<ASCVehicle> Environment;
     TSharedPtr<FSCOutdoors> Outdoors; // while the ship stands there; Environment is empty then
     FString OutdoorsBiome = TEXT("plain");
+    FString OutdoorsBiomeNotice;
+    bool bCancellingOutdoorsBiome = false;
     TOptional<uint32> OutdoorsArchiveGeneration;
+    TOptional<FString> EnvironmentAfterBiome;
     bool bOutdoorsCaptureDriven = false; // offline /render drives Outdoors->UpdateView per rendered frame
     TOptional<FCaptureClock> CaptureClock;
     /** What the orbit camera keeps in front of: the hangar, or the ground outdoors. */

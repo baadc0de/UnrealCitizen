@@ -294,7 +294,7 @@ bool FSCProcessedCache::ReadBlob(const FString& Key, TArray<uint8>& Out)
     return true;
 }
 
-bool FSCProcessedCache::WriteBlob(const FString& Key, TConstArrayView<uint8> Data)
+bool FSCProcessedCache::WriteBlob(const FString& Key, TConstArrayView<uint8> Data, FSCProcessedWriteBatch* Batch)
 {
     if (Data.Num() > GetCapBytes()) return false;
     const FString Directory = BeginWrite();
@@ -304,7 +304,7 @@ bool FSCProcessedCache::WriteBlob(const FString& Key, TConstArrayView<uint8> Dat
         AbortWrite(Directory);
         return false;
     }
-    return CommitWrite(Key, Directory);
+    return CommitWrite(Key, Directory, Batch);
 }
 
 bool FSCProcessedCache::Find(const FString& Key, FString& Directory)
@@ -408,7 +408,7 @@ FString FSCProcessedCache::BeginWrite()
     return Path;
 }
 
-bool FSCProcessedCache::CommitWrite(const FString& Key, const FString& Directory)
+bool FSCProcessedCache::CommitWrite(const FString& Key, const FString& Directory, FSCProcessedWriteBatch* Batch)
 {
     int64 Budget = 0;
     {
@@ -437,6 +437,13 @@ bool FSCProcessedCache::CommitWrite(const FString& Key, const FString& Directory
         IFileManager::Get().DeleteDirectory(*Directory, false, true);
         return false;
     }
+    if (Batch)
+    {
+        if (const FEntry* Previous = Batch->Pending.Find(Key))
+            IFileManager::Get().DeleteDirectory(*(Root / Previous->Generation), false, true);
+        Batch->Pending.Add(Key, MoveTemp(Entry));
+        return true;
+    }
     Remove(Key);
     Entry.LastUse = ++Clock;
     TotalBytes += Entry.Bytes;
@@ -444,6 +451,26 @@ bool FSCProcessedCache::CommitWrite(const FString& Key, const FString& Directory
     bDirty = true;
     Trim();
     return Entries.Contains(Key);
+}
+
+void FSCProcessedCache::FinishBatch(FSCProcessedWriteBatch& Batch, bool bPublish)
+{
+    FScopeLock Guard(&Mutex);
+    for (auto& [Key, Entry] : Batch.Pending)
+    {
+        if (bPublish && Entry.Bytes <= CapBytes)
+        {
+            Remove(Key);
+            Entry.LastUse = ++Clock;
+            TotalBytes += Entry.Bytes;
+            Entries.Add(Key, MoveTemp(Entry));
+            bDirty = true;
+        }
+        else
+            IFileManager::Get().DeleteDirectory(*(Root / Entry.Generation), false, true);
+    }
+    Batch.Pending.Empty();
+    if (bPublish) Trim();
 }
 
 void FSCProcessedCache::AbortWrite(const FString& Directory)

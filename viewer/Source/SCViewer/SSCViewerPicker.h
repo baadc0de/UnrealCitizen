@@ -106,6 +106,7 @@ private:
     void RestoreScreenMessages();
     /** The sun of the place Outdoors: from noon to sunset, and where it stands. */
     TSharedRef<SWidget> MakeSunPanel();
+    TSharedRef<SWidget> MakeBiomeChoice();
 
     TWeakObjectPtr<USCViewerSubsystem> Subsystem;
     TFunction<void()> FocusView;
