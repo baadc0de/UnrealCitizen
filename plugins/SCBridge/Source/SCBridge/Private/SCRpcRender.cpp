@@ -345,10 +345,14 @@ bool FSCRpcRender::Start(UWorld* InWorld, const TSharedPtr<FJsonObject>& Body, F
     if (Body->TryGetArrayField(TEXT("setup"), Array))
         for (const auto& Step : *Array)
             if (Step->Type != EJson::Object || !Apply(Step->AsObject(), 0, true, Error)) return false;
-    if (USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(InWorld); Viewer && !Viewer->PrepareGeometryForCapture())
+    if (USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(InWorld))
     {
-        Error = TEXT("wait for the current import before rendering with streamed geometry");
-        return false;
+        if (!Viewer->PrepareGeometryForCapture())
+        {
+            Error = TEXT("wait for the current import before rendering with streamed geometry");
+            return false;
+        }
+        Viewer->SetOutdoorsCaptureDriven(true);
     }
     if (Outputs.Contains(TEXT("exr"))) Linear.Reset(CreateCapture(InWorld, Width, Height, ExrSource));
     if (Outputs.Contains(TEXT("png8")) || Outputs.Contains(TEXT("png16"))) Sdr.Reset(CreateCapture(InWorld, Width, Height, PngSource));
@@ -444,6 +448,7 @@ bool FSCRpcRender::CaptureFrame(bool bWrite, FString& Error)
         View.Location = CapturePose->GetTranslation();
         View.Rotation = CapturePose->Rotator();
     }
+    if (Viewer) Viewer->SyncOutdoorsForCapture(View.Location);
     const auto Frame = MakeShared<FJsonObject>();
     Frame->SetNumberField(TEXT("index"), Index);
     Frame->SetNumberField(TEXT("t"), Index / Fps);
@@ -618,6 +623,8 @@ void FSCRpcRender::EndCapture()
     for (auto* Component : {Sdr.Get(), Linear.Get()}) if (Component) Component->DestroyComponent();
     Sdr.Reset(); Linear.Reset(); MainLook.Reset(); ApplyCamera = {};
     PictureQuality.Reset();
+    if (USCViewerSubsystem* Viewer = World.IsValid() ? USCViewerSubsystem::Get(World.Get()) : nullptr)
+        Viewer->SetOutdoorsCaptureDriven(false);
 }
 void FSCRpcRender::BeginEncode()
 {

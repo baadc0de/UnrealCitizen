@@ -2,6 +2,7 @@
 // who installs it says where the sun stands.
 #pragma once
 #include "CoreMinimal.h"
+#include "SCSkyPrecip.h"
 #include "SCSkyShelter.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
@@ -92,6 +93,8 @@ public:
     UExponentialHeightFogComponent* GetFog() const;
     FSCSkyShelter& GetShelter() { return Shelter; }
     const FSCSkyShelter& GetShelter() const { return Shelter; }
+    FSCSkyPrecip& GetPrecip() { return Precip; }
+    const FSCSkyPrecip& GetPrecip() const { return Precip; }
     float CoverAbove(const FVector& Position) const;
     /** The direction to the sun that is drawn after Shown when Wanted is asked for: Shown until the two are a step apart. */
     static FVector Step(const FVector& Shown, const FVector& Wanted);
@@ -129,4 +132,5 @@ private:
     TOptional<FVector> ToSun;
     TSharedPtr<class FSCStoredLight> StoredLight;
     FSCSkyShelter Shelter;
+    FSCSkyPrecip Precip;
 };

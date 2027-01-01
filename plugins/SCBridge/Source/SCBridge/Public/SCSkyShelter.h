@@ -120,6 +120,8 @@ public:
     /** Session wetness override (sc.Weather.Wetness); unset restores normal weather wetting/drying. */
     static void SetWetnessOverride(TOptional<float> Value);
     static TOptional<float> GetWetnessOverride();
+    /** Re-evaluates capture activation on all live shelters (e.g. when sc.Weather.Rain overrides rain in dry weather). */
+    static void RefreshAll();
     /** Effective wetness reported by sc.Weather.Wetness (0 when no sky is active, e.g. in hangars or empty studio). */
     static float GetReportedWetness();
     /** Evaluates porous-ground wetting/drying curves (matching MF_SC_WeatherSurface) for continuity tests. */

@@ -237,18 +237,27 @@ void FSCSky::Apply(const FSCSkyState& State)
     }
     ApplyClouds(State);
     ApplyRays(State);
-    // The sky drives the shelter height capture on behalf of weather that needs sky openness (Outdoors storm/snow, or planet nodes).
-    if (UWorld* World = Installed.Get()) Shelter.Apply(*World, State);
+    // The sky drives the shelter height capture and precipitation field on behalf of active weather.
+    if (UWorld* World = Installed.Get())
+    {
+        Shelter.Apply(*World, State);
+        Precip.Apply(*World, State);
+    }
 }
 
 void FSCSky::UpdateWeather(const FSCSkyWeatherState& Weather)
 {
-    if (UWorld* World = Installed.Get()) Shelter.UpdateWeather(*World, Weather);
+    if (UWorld* World = Installed.Get())
+    {
+        Shelter.UpdateWeather(*World, Weather);
+        Precip.UpdateWeather(*World, Weather);
+    }
 }
 
 void FSCSky::UpdateView(const FVector& Position)
 {
     Shelter.UpdateView(Position);
+    Precip.UpdateView(Position);
 }
 
 void FSCSky::InstallBody(UWorld& World, const FSCSkyBody& Body, const FVector& CameraCm)
@@ -312,6 +321,7 @@ void FSCSky::TurnSun(const FVector& WantedSun)
 
 void FSCSky::Remove()
 {
+    Precip.Remove();
     Shelter.Remove();
     RemoveRays(true);
     RemoveClouds();

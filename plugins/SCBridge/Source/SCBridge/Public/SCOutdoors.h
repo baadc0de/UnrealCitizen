@@ -18,13 +18,16 @@ public:
     /** The place to start in for a saved one: a saved Outdoors that the menu does not list is the default hangar. */
     static FString Restorable(const FString& Saved, bool bListed);
 
-    /** The sun's height at noon, degrees above the horizon (the middle of the year at 35 degrees of latitude); it sets at 0. */
+    /** The sun's height at noon, degrees above the horizon (the middle of the year at 35 degrees of latitude); it sets at 0, night down to -18. */
     static constexpr float NoonHeight = 55.f;
+    static constexpr float NightHeight = -18.f;
     /** World-clock seconds for surfaces to wet from 0 to 1 in rain, and to dry from 1 to 0 in dry weather. */
     static constexpr float WetDurationSec = 45.f;
     static constexpr float DryDurationSec = 120.f;
     /** World-clock seconds for RainIntensity (puddle ripples) to ramp smoothly on weather change. */
     static constexpr float RainFadeDurationSec = 2.f;
+    /** Near-ground storm wind (cm/s) aligned with the clouds' (0.014, 0.005) km/s drift direction. */
+    inline static const FVector StormWindCmS = FVector(396.0, 141.0, 0.0);
     /** Advances wetness over DeltaSec (scaled by world time dilation / slomo). */
     static float AdvanceWetness(float Current, bool bRaining, double DeltaSec);
     /** Advances continuous drying-curve mix (0 = wetting, 1 = drying) over WetDurationSec so weather switches never pop. */

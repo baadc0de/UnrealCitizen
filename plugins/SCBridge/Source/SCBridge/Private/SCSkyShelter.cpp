@@ -3,6 +3,7 @@
 #include "SCSkyShelter.h"
 #include "SCDirt.h"
 #include "SCLook.h"
+#include "SCSkyPrecip.h"
 #include "SCMaterialBuilder.h"
 #include "SCMeshes.h"
 #include "SCRigComponent.h"
@@ -78,7 +79,7 @@ constexpr const TCHAR* ScalarNames[] = {
 };
 constexpr const TCHAR* VectorNames[] = {
     TEXT("ShelterOriginHi"), TEXT("ShelterOriginLo"), TEXT("ShelterRight"), TEXT("ShelterForward"), TEXT("ShelterUp"),
-    TEXT("WeatherWind"),
+    TEXT("WeatherWind"), TEXT("WeatherCamVel"),
 };
 
 // Session wetness override (sc.Weather.Wetness <0..1|auto>) and active shelter instances notified on change.
@@ -1017,6 +1018,12 @@ TOptional<float> FSCSkyShelter::GetWetnessOverride()
     return GWetnessOverride;
 }
 
+void FSCSkyShelter::RefreshAll()
+{
+    for (FSCSkyShelter* S : GActiveShelters)
+        if (S) S->RefreshDebugView();
+}
+
 float FSCSkyShelter::GetReportedWetness()
 {
     return GActiveShelters.IsEmpty() ? 0.f : GActiveShelters.Last()->GetEffectiveWetness();
@@ -1116,7 +1123,9 @@ bool FSCSkyShelter::ShouldCapture() const
 {
     const bool bDebugView = CVarShelterView.GetValueOnGameThread() != 0;
     if (bDebugView) return true;
-    const bool bHasSurfaceEffect = WeatherState.bNeedsShelter || GetEffectiveWetness() > 0.001f || WeatherState.SnowAmount > 0.001f;
+    const bool bHasSurfaceEffect = WeatherState.bNeedsShelter || GetEffectiveWetness() > 0.001f ||
+                                   WeatherState.SnowAmount > 0.001f ||
+                                   FSCSkyPrecip::GetRainOverride().Get(0.f) > 0.001f;
     return bSkyOn && bHasSurfaceEffect && !WeatherState.bLow;
 }
 
