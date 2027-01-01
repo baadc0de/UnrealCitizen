@@ -15,6 +15,7 @@ use crate::{
 
 const EDGES: [i32; 5] = [1_000, 2_000, 4_000, 8_000, 16_000];
 const RING_LEVEL: u32 = 3;
+const FAR_LEVEL: u32 = 4;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Instance {
@@ -190,13 +191,24 @@ impl<'a> Placement<'a> {
         let spec = self.terrain.spec(grid);
         let [x, y] = [ix, iy].map(|n| spec.coord(n * spec.tile_quads));
         let mut instances = Vec::new();
-        let min_level = if grid == Grid::Ring { RING_LEVEL } else { 0 };
+        let min_level = match grid {
+            Grid::Core => 0,
+            Grid::Ring => RING_LEVEL,
+            Grid::Far => FAR_LEVEL,
+        };
         for level in (min_level..EDGES.len() as u32).rev() {
             let edge = EDGES[level as usize];
             for iy in y / edge..(y + spec.tile_edge()) / edge {
                 for ix in x / edge..(x + spec.tile_edge()) / edge {
                     let cell = Cell { level, ix, iy };
                     let [living, cover] = self.kept(cell)?.map(|c| c.map(|c| c.instance));
+                    if grid == Grid::Far {
+                        instances.extend(living.map(|mut plant| {
+                            plant.flags &= !1;
+                            plant
+                        }));
+                        continue;
+                    }
                     let [log, litter] = self.fallen(cell)?;
                     let cover = if cover.is_some_and(|c| c.flags & 4 != 0) {
                         cover
@@ -235,6 +247,22 @@ impl<'a> Placement<'a> {
                 .map(|salt| draw(cell.bits(seed, salt), i64::from(edge)) as i32)
         };
         let point = [xy[0] + ox, xy[1] + oy];
+        let distance = i64::from(point[0].abs().max(point[1].abs()));
+        if self.terrain.is_viewer_patch() {
+            let join = i64::from(self.terrain.spec(Grid::Ring).half());
+            if grid == Grid::Far
+                && (cell.level < FAR_LEVEL
+                    || draw(cell.bits(seed, 25), ONE)
+                        >= ramp(join + 1_024_000, join + 55_000, distance))
+            {
+                return None;
+            }
+            if grid == Grid::Ring && cell.level < FAR_LEVEL
+                && draw(cell.bits(seed, 25), ONE) >= ramp(join, join - 230_000, distance)
+            {
+                return None;
+            }
+        }
         if cell.level < RING_LEVEL
             && draw(cell.bits(seed, 24), ONE)
                 >= edge_density(seed, point, self.terrain.spec(Grid::Core).half())
@@ -269,6 +297,11 @@ impl<'a> Placement<'a> {
         let seed = self.terrain.key.seed;
         fields.light_ppm = self.canopy(cell.level + 1, point)?.light;
         fields.regrowth_ppm = clearing_regrowth(seed, point);
+        if self.terrain.is_viewer_patch() && scatter_slot != 0 {
+            let deposits = ramp(350_000, 720_000, noise(seed, 0, point, 115_000, 46));
+            let below_faces = mul(ramp(4_000, 15_000, fields.slope_mdeg), ramp(34_000, 21_000, fields.slope_mdeg));
+            fields.rock_ppm = (fields.rock_ppm + mul(360_000, mul(deposits, below_faces))).min(ONE);
+        }
         let mut picked = [None; 2];
         for (i, pick) in self.scatter[scatter_slot][cell.level as usize]
             .living(cell, point, fields)
@@ -278,6 +311,15 @@ impl<'a> Placement<'a> {
             let Some(pick) = pick else {
                 continue;
             };
+            if self.terrain.is_viewer_patch() && scatter_slot != 0 && !pick.rock {
+                let grove = noise(seed, 0, point, 210_000, 45);
+                let slope = ramp(36_000, 12_000, fields.slope_mdeg);
+                let shelter = self.terrain.valley_shelter(point, z);
+                let cover = 120_000 + mul(880_000, mul(mul(slope, shelter), ramp(210_000, 680_000, grove)));
+                if draw(cell.bits(seed, 26), ONE) >= cover {
+                    continue;
+                }
+            }
             let mesh = &self.kit.meshes[pick.variant.mesh];
             let instance = Instance::new(
                 cell,
@@ -324,11 +366,12 @@ impl<'a> Placement<'a> {
         reach: i64,
     ) -> impl Iterator<Item = Cell> + use<> {
         let edge = EDGES[level as usize];
-        let half = i64::from(
-            self.terrain
-                .spec(if self.forecast { Grid::Far } else { Grid::Ring })
-                .half(),
-        );
+        let grid = if self.forecast || self.terrain.is_viewer_patch() {
+            Grid::Far
+        } else {
+            Grid::Ring
+        };
+        let half = i64::from(self.terrain.spec(grid).half());
         let [x, y] = p.map(|a| {
             let lo = (i64::from(a) - reach).max(-half) as i32;
             let hi = (i64::from(a) + reach).min(half - 1) as i32;
@@ -509,6 +552,10 @@ impl<'a> Placement<'a> {
                         );
                         value[1] = value[1].max(round(bed * 255, ONE) as u8);
                     }
+                    if self.terrain.is_viewer_patch() {
+                        let patches = noise(self.terrain.key.seed, 0, [x, y], 155_000, 47);
+                        value[0] = mul(i64::from(value[0]), 480_000 + mul(520_000, patches)) as u8;
+                    }
                     bytes.extend(value);
                 }
             }
@@ -656,6 +703,39 @@ fn edge_density(seed: u64, point: [i32; 2], half: i32) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewer_neighbours_cover_the_far_ring_before_forecast() {
+        assert_eq!(
+            crate::witness().unwrap(),
+            concat!(
+                "valley core=cee5d674e07192f4705d4e68d740ef3baa9afc440ffbc8b590c94bcf14fd4901 ",
+                "ring=d20a5d5636a602545e0a0b739f22f79d43f02ab666edfdbbd0019386f9968aa7 ",
+                "far=6c2846df6f82fb3385022359b70381f2a349fa8ed91b340ce9e06fe089ba719f ",
+                "instances=9e683b0970505c7c8f45616146cc95bae4d8afe8340a1cc6a5cc75663f40cd1d ",
+                "pack=20f1a03779eafe209c00107d9cca5f56662049e668d4dd25ed24b447eb4a8116",
+            ),
+        );
+        let (key, kit) = crate::kit::read(
+            include_bytes!("../tests/fixtures/key.json"),
+            include_bytes!("../tests/fixtures/kit_min/kit.json"),
+        )
+        .unwrap();
+        let prepared = Placement::new(Terrain::new(&key, &kit, crate::terrain::FULL), &kit);
+        let viewer = Placement::new(Terrain::viewer_patch(&key, &kit), &kit);
+        let level = 4;
+        let edge = EDGES[level as usize];
+        let seam = viewer.terrain.spec(Grid::Ring).half();
+        let at = [seam - 1_000, 0];
+        let across_seam = |placement: &Placement| {
+            placement
+                .neighbours(level, at, 4_000)
+                .any(|cell| cell.ix == seam / edge)
+        };
+        assert!(!across_seam(&prepared));
+        assert!(across_seam(&viewer), "scatter checks across the ring seam");
+        assert_eq!(viewer.neighbours(level, [1_500_000, 0], 4_000).count(), 4);
+    }
 
     #[test]
     fn log_clearance_uses_projected_width_and_length() {

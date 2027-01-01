@@ -159,12 +159,12 @@ bool ReadPngMips(FSCProcessedCache& Cache, const FProbe& P, FSCDecodedTexture& O
     return true;
 }
 
-void WritePngMips(FSCProcessedCache& Cache, const FProbe& P, const FSCDecodedTexture& Texture)
+void WritePngMips(FSCProcessedCache& Cache, const FProbe& P, const FSCDecodedTexture& Texture, FSCProcessedWriteBatch* Batch)
 {
     TArray<uint8> Bytes;
     Bytes.Reserve(int32(P.Upload));
     for (const auto& Mip : Texture.Mips) Bytes.Append(Mip.GetData(), int32(Mip.Num()));
-    Cache.WriteBlob(P.CacheKey, Bytes);
+    Cache.WriteBlob(P.CacheKey, Bytes, Batch);
 }
 bool Finish(FProbe& P, const FSCTextureKey& Key, FSCDecodedTexture& Out)
 {
@@ -396,7 +396,7 @@ TArray<FSCDecodedTexture> FSCTextureImporter::DecodeAll(const FSCPackageSource& 
         FProbe& P = Probes[I];
         const bool bUseCache = !P.CacheKey.IsEmpty();
         if (bUseCache && !Cache->bForceRebuild && ReadPngMips(*Cache->Cache, P, Out[I])) return;
-        if (Finish(P, Keys[I], Out[I]) && bUseCache) WritePngMips(*Cache->Cache, P, Out[I]);
+        if (Finish(P, Keys[I], Out[I]) && bUseCache) WritePngMips(*Cache->Cache, P, Out[I], Cache->Batch);
     });
     return Out;
 }
