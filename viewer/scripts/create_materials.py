@@ -2704,7 +2704,8 @@ CONTENT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "
 KEEP = {"M_SC_LightFunction.uasset", "M_SC_Cloud.uasset", "T_SC_CloudBroken.uasset", "T_SC_CloudDeck.uasset",
         "T_SC_CloudNoise.uasset", "T_SC_CloudStorm.uasset"}
 SUFFIXES = ("", "_Masked", "_TwoSided", "_Masked_TwoSided")
-AGAIN = {f"{stem}{suffix}.uasset" for name in ONLY for stem in (name, "MI" + name[1:]) for suffix in SUFFIXES}
+AGAIN = {f"{stem}{suffix}.uasset" for name in ONLY if name.startswith("M_SC_")
+         for stem in (name, "MI" + name[1:]) for suffix in SUFFIXES}
 WEATHER_MASTERS = frozenset((
     "M_SC_Outdoors", "M_SC_Ground", "M_SC_Vegetation", "M_SC_Vegetation_LeafTurn", "M_SC_Vegetation_Patch", "M_SC_Organic", "M_SC_Organic_Wind",
     "M_SC_Layered", "M_SC_HardSurface", "M_SC_Illum", "M_SC_Illum_Blend", "M_SC_Fallback",
