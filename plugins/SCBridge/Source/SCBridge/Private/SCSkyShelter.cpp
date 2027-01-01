@@ -562,6 +562,7 @@ void FSCSkyShelter::DestroyCaptureActor()
         Actor->Destroy();
     CaptureActor.Reset();
     Capture.Reset();
+    CapturedShipPoses.Reset();
     CanopyCapture.Reset();
     bCanopyCaptureActive = false;
     DebugOverlay.Reset();
@@ -815,6 +816,11 @@ void FSCSkyShelter::UpdateView(const FVector& ViewPosition, double NowSec, bool 
     }
 }
 
+const FTransform* FSCSkyShelter::GetCapturedShipPose(const ASCVehicle* Ship) const
+{
+    return CapturedShipPoses.Find(TWeakObjectPtr<const ASCVehicle>(Ship));
+}
+
 void FSCSkyShelter::TriggerCapture(UWorld& World, const FVector& SnappedOrigin, const FVector& Up, double NowSec,
                                    bool bImmediateCapture)
 {
@@ -823,6 +829,9 @@ void FSCSkyShelter::TriggerCapture(UWorld& World, const FVector& SnappedOrigin, 
 
     Basis = FSCSkyShelterBasis::Make(Up, SnappedOrigin, DefaultWidthCm, DefaultTopOffsetCm, DefaultSpanCm, DefaultBiasCm);
     Cap->SetWorldLocationAndRotation(Basis.CameraLocation(), Basis.CameraRotation());
+    CapturedShipPoses.Reset();
+    for (TActorIterator<ASCVehicle> It(&World); It; ++It)
+        if (!It->IsHidden()) CapturedShipPoses.Add(TWeakObjectPtr<const ASCVehicle>(*It), It->GetActorTransform());
     if (!Cap->bCaptureEveryFrame)
     {
         if (bImmediateCapture)

@@ -3769,11 +3769,12 @@ OutAlpha = SpriteOpacity * dropActive * nearFade * edgeFade * opacityVar * flake
 return quadPos;"""
 
 PRECIP_CABIN_CLIP = """
-[branch] if (CabinSegments > 0)
+float4 hull = 0;
+[branch] if (CabinSegments > 0 || CabinShelterUp.w > 0)
 {
     float3 fromEye = GetTranslatedWorldPosition(Parameters) - ResolvedView.TranslatedWorldCameraOrigin;
     float4 relative = float4(fromEye, 1);
-    float4 hull = float4(dot(relative, CabinX), dot(relative, CabinY), dot(relative, CabinZ), 1);
+    hull = float4(dot(relative, CabinX), dot(relative, CabinY), dot(relative, CabinZ), 1);
     int cursor = 0;
     [loop] for (int i = 0; i < (int)CabinSegments; ++i)
     {
@@ -3825,6 +3826,23 @@ PRECIP_CABIN_CLIP = """
 }
 """
 
+PRECIP_CABIN_SHELTER = """
+[branch] if (CabinShelterUp.w > 0 && pixOpen > 0)
+{
+    float3 captured = float3(dot(hull, CabinShelterX), dot(hull, CabinShelterY), dot(hull, CabinShelterZ));
+    float2 uv = float2(dot(captured, ShelterRight.xyz), dot(captured, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
+    if (all(uv >= 0) && all(uv <= 1))
+    {
+        float depth = Texture2DSampleLevel(ShelterTex, ShelterTexSampler, uv, 0).r;
+        float roofAbove = ShelterTopOffset - depth - dot(captured, ShelterUp.xyz);
+        float3 roofInShip = hull.xyz + CabinShelterUp.xyz * roofAbove;
+        // Attribute the captured roof to the ship. Its bounds never clip a particle by themselves.
+        if (depth > 0 && all(roofInShip >= CabinRoofMin.xyz) && all(roofInShip <= CabinRoofMax.xyz))
+            pixOpen = min(pixOpen, smoothstep(-2.0, 4.0, -roofAbove));
+    }
+}
+"""
+
 PRECIP_PS_HLSL = """if (VertexAlpha <= 0.001 || ShelterActive < 0.5) return 0.0;
 """ + PRECIP_CABIN_CLIP + """
 float2 uvP = float2(dot(PixRelPos, ShelterRight.xyz), dot(PixRelPos, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
@@ -3833,7 +3851,7 @@ float dP = Texture2DSampleLevel(ShelterTex, ShelterTexSampler, uvP, 0).r;
 if (dP <= 0.0) return 0.0;
 float hP = dot(PixRelPos, ShelterUp.xyz);
 float pixOpen = smoothstep(-2.0, 6.0, hP - (ShelterTopOffset - dP));
-
+""" + PRECIP_CABIN_SHELTER + """
 float u = abs(UV0.x * 2.0 - 1.0);
 float v = UV0.y;
 float rainShape = exp(-u * u * 3.0) * (1.0 - u * u) * smoothstep(0.0, 0.28, v) * smoothstep(1.0, 0.82, v) * lerp(0.50, 1.0, v);
@@ -3951,7 +3969,7 @@ float dP = Texture2DSampleLevel(ShelterTex, ShelterTexSampler, uvP, 0).r;
 if (dP <= 0.0) return 0.0;
 float hP = dot(PixRelPos, ShelterUp.xyz);
 float pixOpen = smoothstep(-2.0, 4.0, hP - (ShelterTopOffset - dP));
-
+""" + PRECIP_CABIN_SHELTER + """
 float x = UV0.x * 2.0 - 1.0;
 float y = 1.0 - UV0.y;
 // Guaranteed zero on all four quad borders so motion blur or mip edges never clip into rectangles.
@@ -3989,7 +4007,8 @@ def _weather_rel_pos(g, exclude_wpo):
 
 def precip_cabin_geometry(g):
     planes = {name: (g.vector(name, (0, 0, 0, 0), "Weather")[0], "RGBA")
-              for name in ("CabinX", "CabinY", "CabinZ")}
+              for name in ("CabinX", "CabinY", "CabinZ", "CabinShelterX", "CabinShelterY", "CabinShelterZ",
+                           "CabinShelterUp", "CabinRoofMin", "CabinRoofMax")}
     texture = g.node(unreal.MaterialExpressionTextureObjectParameter, parameter_name="CabinGeometry",
                      texture=Graph.grey_linear, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR)
     return dict(planes, CabinSegments=g.scalar("CabinSegments", 0, "Weather"), CabinGeometry=(texture, ""))

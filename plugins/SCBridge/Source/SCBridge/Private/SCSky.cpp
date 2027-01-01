@@ -334,7 +334,7 @@ void FSCSky::Apply(const FSCSkyState& State)
         FSCSkyState WithAmbient = State;
         WithAmbient.Weather.SkyAmbient = CachedSkyAmbient;
         Shelter.Apply(*World, WithAmbient);
-        Precip.Apply(*World, WithAmbient);
+        Precip.Apply(*World, WithAmbient, &Shelter);
     }
 }
 

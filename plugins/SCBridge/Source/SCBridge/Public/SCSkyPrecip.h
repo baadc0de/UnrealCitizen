@@ -67,7 +67,7 @@ public:
 
     ~FSCSkyPrecip() { Remove(); }
 
-    void Apply(UWorld& World, const FSCSkyState& State);
+    void Apply(UWorld& World, const FSCSkyState& State, const FSCSkyShelter* InShelter = nullptr);
     void UpdateWeather(UWorld& World, const FSCSkyWeatherState& Weather);
     void UpdateView(const FVector& CameraPosition, double NowSec = -1.0);
     void Remove();
@@ -119,6 +119,9 @@ private:
     TWeakObjectPtr<UMaterialInstanceDynamic> SplashMid;
     TWeakObjectPtr<class UTexture2D> CabinTexture;
     TArray<FLinearColor> CachedRoomGeometry;
+    const FSCSkyShelter* Shelter = nullptr;
+    TWeakObjectPtr<const class ASCVehicle> RoofShip;
+    FBox RoofBounds{ForceInit};
 
     FSCSkyWeatherState WeatherState;
     FSCSkyPrecipStyle Style = FSCSkyPrecipStyle::Rain();

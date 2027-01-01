@@ -355,10 +355,11 @@ void FSCSkyPrecip::ComputeFlightStreak(float SpeedMS, float BaseLengthCm, float&
     OutStreakLengthCm = FMath::Lerp(BaseLengthCm, LenFlight, OutFlightBlend);
 }
 
-void FSCSkyPrecip::Apply(UWorld& World, const FSCSkyState& State)
+void FSCSkyPrecip::Apply(UWorld& World, const FSCSkyState& State, const FSCSkyShelter* InShelter)
 {
     if (Installed.Get() != &World) Remove();
     Installed = &World;
+    Shelter = InShelter;
     GActivePrecips.AddUnique(this);
     bSkyOn = State.bOn;
     SnowGroundZ = -100.0 * State.AltitudeM;
@@ -512,15 +513,45 @@ void FSCSkyPrecip::PlaceField(const FVector& Position)
         const FVector Eye = ToShip.TransformPosition(Position);
         for (int32 Axis = 0; Axis < 3; ++Axis) Axes[Axis] = AffineRow(ToShip, Axis, Eye);
     }
+    FLinearColor ShelterAxes[3] = {};
+    FLinearColor CapturedUp(0, 0, 0, 0);
+    if (const FTransform* CapturedPose = Cabin && Shelter ? Shelter->GetCapturedShipPose(Cabin) : nullptr;
+        CapturedPose && !CapturedPose->Equals(Cabin->GetActorTransform(), 0.0001))
+    {
+        if (RoofShip != Cabin)
+        {
+            RoofShip = Cabin;
+            RoofBounds = Cabin->CalculateComponentsBoundingBoxInLocalSpace(true);
+        }
+        if (RoofBounds.IsValid)
+        {
+            const FMatrix ToCapture = FScaleMatrix(100.0) * CapturedPose->ToMatrixWithScale();
+            const auto& Basis = Shelter->GetBasis();
+            const FVector Offset = ToCapture.GetOrigin() - Basis.Origin;
+            const FVector Up = CapturedPose->InverseTransformVector(Basis.Up) * 0.01;
+            for (int32 Axis = 0; Axis < 3; ++Axis) ShelterAxes[Axis] = AffineRow(ToCapture, Axis, Offset);
+            CapturedUp = FLinearColor(Up.X, Up.Y, Up.Z, 1);
+        }
+    }
+
     for (UMaterialInstanceDynamic* Mid : {RainMid.Get(), SplashMid.Get()})
     {
         if (!Mid) continue;
         Mid->SetScalarParameterValue(TEXT("CabinSegments"), CabinTexture.IsValid() ? Segments : 0);
-        if (!Segments || !CabinTexture.IsValid()) continue;
-        Mid->SetTextureParameterValue(TEXT("CabinGeometry"), CabinTexture.Get());
+        Mid->SetVectorParameterValue(TEXT("CabinShelterUp"), CapturedUp);
+        if (Segments && CabinTexture.IsValid()) Mid->SetTextureParameterValue(TEXT("CabinGeometry"), CabinTexture.Get());
+        if (!Cabin) continue;
         Mid->SetVectorParameterValue(TEXT("CabinX"), Axes[0]);
         Mid->SetVectorParameterValue(TEXT("CabinY"), Axes[1]);
         Mid->SetVectorParameterValue(TEXT("CabinZ"), Axes[2]);
+        if (CapturedUp.A > 0)
+        {
+            Mid->SetVectorParameterValue(TEXT("CabinShelterX"), ShelterAxes[0]);
+            Mid->SetVectorParameterValue(TEXT("CabinShelterY"), ShelterAxes[1]);
+            Mid->SetVectorParameterValue(TEXT("CabinShelterZ"), ShelterAxes[2]);
+            Mid->SetVectorParameterValue(TEXT("CabinRoofMin"), FLinearColor(FVector3f(RoofBounds.Min * 0.01)));
+            Mid->SetVectorParameterValue(TEXT("CabinRoofMax"), FLinearColor(FVector3f(RoofBounds.Max * 0.01)));
+        }
     }
 }
 
@@ -545,6 +576,8 @@ void FSCSkyPrecip::DestroyActors()
     SplashMid.Reset();
     CabinTexture.Reset();
     CachedRoomGeometry.Reset();
+    RoofShip.Reset();
+    RoofBounds.Init();
     ActiveDropCount = 0;
     ActiveSplashCount = 0;
     SmoothedCamVelCmS = FVector::ZeroVector;
@@ -638,6 +671,7 @@ void FSCSkyPrecip::UpdateView(const FVector& CameraPosition, double NowSec)
 void FSCSkyPrecip::Remove()
 {
     GActivePrecips.Remove(this);
+    Shelter = nullptr;
     DestroyActors();
     Installed.Reset();
     WeatherState = {};

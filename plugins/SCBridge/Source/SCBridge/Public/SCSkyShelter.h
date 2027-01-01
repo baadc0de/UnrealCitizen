@@ -115,6 +115,7 @@ public:
     bool IsActive() const { return bCaptureActive; }
     float GetEffectiveWetness() const;
     const FSCSkyShelterBasis& GetBasis() const { return Basis; }
+    const FTransform* GetCapturedShipPose(const ASCVehicle* Ship) const;
     USceneCaptureComponent2D* GetCapture() const { return Capture.Get(); }
     UTextureRenderTarget2D* GetRenderTarget() const { return RenderTarget.Get(); }
     UPostProcessComponent* GetDebugPostProcess() const { return DebugOverlay.Get(); }
@@ -179,6 +180,7 @@ private:
     FVector WantedUp = FVector::UpVector;
     FVector LastViewPosition = FVector::ZeroVector;
     FSCSkyShelterBasis Basis;
+    TMap<TWeakObjectPtr<const ASCVehicle>, FTransform> CapturedShipPoses;
     uint64 LastVehicleHash = 0;
     double LastCaptureTimeSec = -1e9;
     int32 CaptureCount = 0;
