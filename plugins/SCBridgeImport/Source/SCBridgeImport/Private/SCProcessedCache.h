@@ -7,6 +7,8 @@
 #include "HAL/CriticalSection.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+class FSCProcessedWriteBatch;
+
 class FSCProcessedCache : public ISCProcessedCache
 {
 public:
@@ -23,7 +25,7 @@ public:
     static FString Key(const FString& Namespace, const FString& Input);
     static FString Digest(TConstArrayView64<uint8> Data);
     bool ReadBlob(const FString& Key, TArray<uint8>& Out);
-    bool WriteBlob(const FString& Key, TConstArrayView<uint8> Data);
+    bool WriteBlob(const FString& Key, TConstArrayView<uint8> Data, FSCProcessedWriteBatch* Batch = nullptr);
 
     /** Validate all files before giving the package loader a path. */
     bool Find(const FString& Key, FString& Directory);
@@ -48,8 +50,9 @@ public:
     void KeepLoaded(const FString& Directory, UObject* Asset, bool bUsable = true);
     UObject* GetLoaded(const FString& Directory) const;
     FString BeginWrite();
-    bool CommitWrite(const FString& Key, const FString& Directory);
+    bool CommitWrite(const FString& Key, const FString& Directory, FSCProcessedWriteBatch* Batch = nullptr);
     void AbortWrite(const FString& Directory);
+    void FinishBatch(FSCProcessedWriteBatch& Batch, bool bPublish);
 
     virtual FStats Stats() const override;
     virtual int64 GetCapBytes() const override;
@@ -59,6 +62,7 @@ public:
     bool Flush();
 
 private:
+    friend class FSCProcessedWriteBatch;
     struct FFile
     {
         int64 Bytes = 0;
@@ -99,4 +103,11 @@ private:
     bool WriteIndex(const TMap<FString, FEntry>& Listed) const;
     void Remove(const FString& Key);
     void Trim();
+};
+
+// Each generation stays outside the cache index until the place is ready.
+class FSCProcessedWriteBatch
+{
+    friend class FSCProcessedCache;
+    TMap<FString, FSCProcessedCache::FEntry> Pending;
 };

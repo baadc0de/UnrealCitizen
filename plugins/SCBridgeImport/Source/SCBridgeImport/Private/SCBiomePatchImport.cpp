@@ -2,6 +2,7 @@
 #include "SCBiomePatchImport.h"
 #include "SCBridgeClient.h" // scbridge.h: sc_biome_patch_version
 #include "SCGroundArrays.h"
+#include "SCImportJob.h"
 #include "SCPlantWind.h"
 #include "SCPlayerKit.h"
 #include "SCProcessedCache.h"
@@ -12,6 +13,7 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture2DArray.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Serialization/JsonSerializer.h"
@@ -19,23 +21,34 @@
 #include "StaticMeshAttributes.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "SCBridgeClient.h"
 #include "Engine/GameInstance.h"
 #include "HAL/Event.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "SCOutdoors.h"
 #include "SCViewerSubsystem.h"
+#include "SCViewerSettings.h"
 
 class FSCBiomePatchTeardownTest;
+class FSCBiomePatchCancelTest;
 #endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCBiomePatch, Log, All);
 
 namespace
 {
+#if WITH_DEV_AUTOMATION_TESTS
+bool bFailNextBiomeForTest = false;
+TSharedRef<ISCArchive, ESPMode::ThreadSafe> MakeBiomeFailureFixture();
+FAutoConsoleCommand FailNextBiomeCommand(TEXT("sc.Test.FailNextBiome"), TEXT("Use the archive failure fixture for the next biome request"),
+    FConsoleCommandDelegate::CreateLambda([] { bFailNextBiomeForTest = true; }));
+#endif
+
 constexpr int32 InstanceBytes = 32;
 constexpr uint16 ContactFlag = 1, CoverFlag = 2, RockFlag = 4;
 constexpr int32 GroundCentreStepMm = 1280;
@@ -218,6 +231,7 @@ struct FBuild
 {
     static constexpr const TCHAR* GridNames[] = {TEXT("core"), TEXT("ring"), TEXT("far")};
     TSharedPtr<FSCTarPackageSource> Source;
+    FSCPackageBytes UncachedTar;
     FSCMaterialDesc Ground;
     SCGroundArrays::FRuntimeData Arrays;
     FGrid Grids[3];
@@ -230,6 +244,7 @@ struct FBuild
     int32 Instances = 0;
     int64 TarBytes = 0;
     double ScatterMs = 0, ArraysMs = 0;
+    std::atomic<int32> TilesPrepared{0};
 
     bool ReadGridSpecs(const FJsonObject& Valley, int32& TileCount)
     {
@@ -257,7 +272,7 @@ struct FBuild
         return true;
     }
 
-    TArray<FPreparedTile> PrepareTiles(const FSCExportProgress& Progress) const
+    TArray<FPreparedTile> PrepareTiles(const FSCExportProgress& Progress)
     {
         TArray<FPreparedTile> Result;
         Result.SetNum(Tiles.Num());
@@ -270,6 +285,7 @@ struct FBuild
             if (!SCTerrainTile::Describe(Out.Tile, Out.Geometry, Out.Error) ||
                 (Out.bNear && !FSCMeshes::DeriveCollision(Out.Geometry, Out.Error)))
                 if (Out.Error.IsEmpty()) Out.Error = TEXT("could not prepare terrain tile");
+            ++TilesPrepared;
         });
         return Result;
     }
@@ -406,8 +422,8 @@ public:
         : World(&InWorld), FloorZ(InFloorZ), Cache(MoveTemp(InCache)), BuildId(ArchiveBuild)
     {
         StartTime = FPlatformTime::Seconds();
-        const FString Key = PatchCacheKey(BuildId, PatchVersion(), KeyJson);
-        Prepare = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Archive, KeyJson, Key, Cache = Cache, Progress = Progress]() -> TSharedPtr<FBuild> {
+        CacheKey = PatchCacheKey(BuildId, PatchVersion(), KeyJson);
+        Prepare = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Archive, KeyJson, Key = CacheKey, Cache = Cache, Progress = Progress]() -> TSharedPtr<FBuild> {
             auto Data = MakeShared<FBuild>();
             TArray<uint8> Bytes;
             Progress->Report("Reading cached biome", 0, 1);
@@ -426,23 +442,38 @@ public:
             {
                 if (Data->Error.IsEmpty()) Data->Error = TEXT("invalid biome patch");
             }
-            else if (Cache && !Progress->IsCancelRequested() && Result.Tar.Num() < MAX_int32)
-            {
-                Cache->WriteBlob(Key, MakeArrayView(Result.Tar.GetData(), int32(Result.Tar.Num())));
-                Cache->Flush();
-            }
+            else if (Cache && Cache->IsEnabled() && Result.Tar.Num() <= Cache->GetCapBytes() && Result.Tar.Num() < MAX_int32)
+                Data->UncachedTar = Result.Tar;
             return Data;
         }, UE::Tasks::ETaskPriority::BackgroundNormal);
     }
 
     ~FPatch() override { Release(); }
 
+    void Cancel() override
+    {
+        if (bDone) return;
+        Progress->RequestCancel();
+        if (Import && !Import->IsFinished()) Import->Cancel();
+    }
+
     bool Tick() override
     {
         if (bDone) return true;
+        if (Progress->IsCancelRequested())
+        {
+            if ((Prepare.IsValid() && !Prepare.IsCompleted()) || (PrepareTiles.IsValid() && !PrepareTiles.IsCompleted()) ||
+                (SaveCache.IsValid() && !SaveCache.IsCompleted()) || (Import && Import->HasPendingWorkers()))
+                return false;
+            Release();
+            Phase = TEXT("Cancelled");
+            bDone = true;
+            return true;
+        }
         FString Error;
         if (!Step(Error))
         {
+            if (Error.IsEmpty()) Error = TEXT("Could not place the biome");
             Release();
             UE_LOGF(LogSCBiomePatch, Warning, "BIOME failed: %ls", *Error);
             Phase = Error;
@@ -464,14 +495,22 @@ public:
     FString GetPhase() const override
     {
         if (bDone) return Phase;
+        if (Progress->IsCancelRequested()) return TEXT("Cancelling");
         if (!Data) return Progress->GetPhase();
         if (Import) return Import->GetPhase();
-        return TEXT("Placing terrain and plants");
+        if (PrepareTiles.IsValid())
+            return FString::Printf(TEXT("Preparing terrain tiles %d/%d"), Data->TilesPrepared.load(), Data->Tiles.Num());
+        if (TileIndex < Data->Tiles.Num())
+            return FString::Printf(TEXT("Placing terrain tile %d/%d"), TileIndex + 1, Data->Tiles.Num());
+        if (GroupIndex < Groups.Num())
+            return FString::Printf(TEXT("Placing plant and rock group %d/%d"), GroupIndex + 1, Groups.Num());
+        return TEXT("Saving the processed cache");
     }
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend class ::FSCBiomePatchTeardownTest;
+    friend class ::FSCBiomePatchCancelTest;
     explicit FPatch(UWorld& InWorld) : World(&InWorld), FloorZ(0.) {}
 #endif
     void Release()
@@ -480,9 +519,12 @@ private:
         if (Import && !Import->IsFinished()) Import->Cancel();
         if (Prepare.IsValid()) Prepare.Wait();
         if (PrepareTiles.IsValid()) PrepareTiles.Wait();
+        if (SaveCache.IsValid()) SaveCache.Wait();
         Prepare = {};
         PrepareTiles = {};
+        SaveCache = {};
         Import.Reset();
+        if (Cache) Cache->FinishBatch(CacheBatch, false);
         Atlas.Reset();
         Data.Reset();
         PreparedTiles.Empty();
@@ -510,7 +552,7 @@ private:
             Options.bBiomeKit = true;
             Options.ProcessedCache = Cache;
             Options.CacheArchiveBuild = BuildId;
-            Import = ISCImporting::Get()->NewJob(*Data->Source, Options, Data->Source);
+            Import = MakeShared<FSCImportJob>(*Data->Source, Options, Data->Source, &CacheBatch);
             PrepareTiles = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Build = Data, Progress = Progress] {
                 return Build->PrepareTiles(*Progress);
             }, UE::Tasks::ETaskPriority::BackgroundNormal);
@@ -551,6 +593,29 @@ private:
             }
             else
             {
+                if (!Data->UncachedTar.IsEmpty())
+                {
+                    SaveCache = UE::Tasks::Launch(UE_SOURCE_LOCATION, [this, Tar = MoveTemp(Data->UncachedTar)] {
+                        return !Progress->IsCancelRequested() &&
+                            Cache->WriteBlob(CacheKey, MakeArrayView(Tar.GetData(), int32(Tar.Num())), &CacheBatch);
+                    }, UE::Tasks::ETaskPriority::BackgroundNormal);
+                    return true;
+                }
+                if (SaveCache.IsValid())
+                {
+                    if (!SaveCache.IsCompleted()) return true;
+                    if (!SaveCache.GetResult())
+                    {
+                        Error = TEXT("Could not save the processed place");
+                        return false;
+                    }
+                }
+                if (Cache)
+                {
+                    const bool bPublish = Data->bCacheHit || SaveCache.IsValid();
+                    Cache->FinishBatch(CacheBatch, bPublish);
+                    if (bPublish) SaveCache = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Cache = Cache] { return Cache->Flush(); });
+                }
                 for (const auto& Pair : Parts)
                     for (auto* Original : Pair.Value) Original->DestroyComponent();
                 bDone = true;
@@ -587,7 +652,22 @@ private:
             Error = TEXT("could not create the biome ground material");
             return false;
         }
-        SCGroundArrays::InstallRuntime(Data->Arrays, *Place.Get()).ApplyToDynamic(*GroundMaterial.Get());
+        const auto Arrays = SCGroundArrays::InstallRuntime(Data->Arrays, *Place.Get());
+        Arrays.ApplyToDynamic(*GroundMaterial.Get());
+        if (Arrays.Normal)
+        {
+            // Reuse the kit normals at a broader scale. The material takes one medium-distance sample.
+            GroundMaterial->SetTextureParameterValue(TEXT("GroundMediumNormalArray"), Arrays.Normal);
+            auto Flags = FLinearColor(0, 0, 0, 0);
+            for (int32 I = 0; I < Data->Ground.GroundLayers.Num(); ++I)
+            {
+                Flags.Component(I % 4) = float((I << 1) | int32(Data->Ground.GroundLayers[I].bRock));
+                if (I % 4 == 3 || I + 1 == Data->Ground.GroundLayers.Num())
+                    GroundMaterial->SetVectorParameterValue(FName(*FString::Printf(TEXT("LayerFlags%d"), I / 4)), Flags);
+            }
+            GroundMaterial->SetScalarParameterValue(TEXT("MediumNormalTileM"), 8.f * Data->Ground.GroundLayers[0].TileM);
+            GroundMaterial->SetScalarParameterValue(TEXT("MediumNormalStrength"), .45f);
+        }
         GroundMaterial->SetScalarParameterValue(TEXT("UseCoverWeights"), 1.f);
         GroundMaterial->SetScalarParameterValue(TEXT("CoreHalfM"), Data->Grids[0].HalfMm() / 1000.f);
         Atlas.BindMaterial(*GroundMaterial.Get());
@@ -681,10 +761,12 @@ private:
     TWeakObjectPtr<UWorld> World;
     double FloorZ, StartTime = 0;
     TSharedPtr<FSCProcessedCache, ESPMode::ThreadSafe> Cache;
-    FString BuildId, Phase;
+    FString BuildId, CacheKey, Phase;
+    FSCProcessedWriteBatch CacheBatch;
     TSharedRef<FSCExportProgress, ESPMode::ThreadSafe> Progress = MakeShared<FSCExportProgress, ESPMode::ThreadSafe>();
     UE::Tasks::TTask<TSharedPtr<FBuild>> Prepare;
     UE::Tasks::TTask<TArray<FPreparedTile>> PrepareTiles;
+    UE::Tasks::TTask<bool> SaveCache;
     TArray<FPreparedTile> PreparedTiles;
     TSharedPtr<FBuild> Data;
     TSharedPtr<ISCImportJob> Import;
@@ -703,6 +785,13 @@ TSharedPtr<ISCBiomePatch> SCBiomePatchImport::Start(UWorld& World, double FloorZ
     const FString& ArchiveBuild, TSharedRef<ISCArchive, ESPMode::ThreadSafe> Archive,
     TSharedPtr<ISCProcessedCache, ESPMode::ThreadSafe> Cache)
 {
+#if WITH_DEV_AUTOMATION_TESTS
+    if (bFailNextBiomeForTest)
+    {
+        bFailNextBiomeForTest = false;
+        return MakeShared<FPatch>(World, FloorZ, KeyJson, ArchiveBuild, MakeBiomeFailureFixture(), nullptr);
+    }
+#endif
     return MakeShared<FPatch>(World, FloorZ, KeyJson, ArchiveBuild, MoveTemp(Archive), StaticCastSharedPtr<FSCProcessedCache>(Cache));
 }
 
@@ -811,7 +900,285 @@ bool FSCBiomePatchTeardownTest::RunTest(const FString&)
 }
 #endif
 
+// The choice test uses the real viewer world and patch tick with a small archive fixture.
 #if WITH_DEV_AUTOMATION_TESTS
+namespace
+{
+class FBiomeTestPatch final : public ISCBiomePatch
+{
+public:
+    bool bDone = false;
+    bool bCancelled = false;
+    AActor* Actor = nullptr;
+    bool Tick() override { return bDone; }
+    void Cancel() override { bCancelled = true; }
+    AActor* GetActor() const override { return Actor; }
+    float GetProgress() const override { return 0.f; }
+    FString GetPhase() const override { return TEXT("fixture place"); }
+};
+
+class FBiomeTestArchive final : public FSCBridgeClient
+{
+public:
+    int32 Requests = 0;
+
+    virtual UE::Tasks::TTask<FSCExportResult> ExportBiomePatch(const FString&,
+        TSharedRef<FSCExportProgress, ESPMode::ThreadSafe> Progress) override
+    {
+        return UE::Tasks::Launch(UE_SOURCE_LOCATION, [Attempt = ++Requests, Progress = MoveTemp(Progress)] {
+            FSCExportResult Result;
+            if (Attempt == 1) Result.Error = FText::FromString(TEXT("fixture archive failed"));
+            else
+            {
+                const double Until = FPlatformTime::Seconds() + 3.;
+                while (!Progress->IsCancelRequested() && FPlatformTime::Seconds() < Until)
+                    FPlatformProcess::SleepNoStats(.001f);
+            }
+            return Result;
+        });
+    }
+};
+
+TSharedRef<ISCArchive, ESPMode::ThreadSafe> MakeBiomeFailureFixture()
+{
+    return MakeShared<FBiomeTestArchive>();
+}
+
+class FPausedBiomeSource final : public FSCPackageSource
+{
+public:
+    FEventRef Entered, Resume;
+    bool Exists(const FString&) const override { return true; }
+    TArray<FString> ListFiles(const FString&) const override { return {}; }
+    bool ReadBytes(const FString&, TArray<uint8>&, FString& Error) const override
+    {
+        Entered->Trigger();
+        Resume->Wait(3000);
+        Error = TEXT("fixture import stopped");
+        return false;
+    }
+};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCBiomePatchCancelTest, "SCBridge.Import.BiomePatch.Cancel",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCBiomePatchCancelTest::RunTest(const FString&)
+{
+    const FString Root = FPaths::AutomationTransientDir() / FGuid::NewGuid().ToString();
+    ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Root, false, true); };
+    const auto Cache = MakeShared<FSCProcessedCache>(Root, 64ll << 20);
+    const uint8 Payload[] = {7};
+    const FString OldKey = FSCProcessedCache::Key(TEXT("fixture"), TEXT("ready"));
+    const FString NewKey = FSCProcessedCache::Key(TEXT("fixture"), TEXT("building"));
+    if (!TestTrue(TEXT("previous cache entry"), Cache->WriteBlob(OldKey, Payload))) return false;
+    USCViewerSubsystem* Viewer = USCViewerSubsystem::CreateHeadless();
+    if (!TestNotNull(TEXT("viewer world"), Viewer)) return false;
+    ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
+    UWorld& World = *Viewer->GetGameInstance()->GetWorld();
+    for (const FString Phase : {FString(TEXT("tiles")), FString(TEXT("import")), FString(TEXT("placement")), FString(TEXT("saving"))})
+    {
+        FEventRef Entered, Resume;
+        const auto Source = MakeShared<FPausedBiomeSource>();
+        FPatch Patch(World);
+        Patch.Cache = Cache;
+        Patch.Data = MakeShared<FBuild>();
+        if (!TestTrue(TEXT("staged cache entry"), Cache->WriteBlob(NewKey, Payload, &Patch.CacheBatch))) return false;
+        const auto Pause = [&] { Entered->Trigger(); Resume->Wait(3000); };
+        if (Phase == TEXT("tiles"))
+            Patch.PrepareTiles = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Pause] { Pause(); return TArray<FPreparedTile>(); });
+        else if (Phase == TEXT("import"))
+        {
+            FSCImportOptions Options;
+            Options.World = &World;
+            Options.ScenePath = TEXT("scene.json");
+            Patch.Import = MakeShared<FSCImportJob>(*Source, Options, Source);
+            Patch.Import->Tick(false);
+        }
+        else if (Phase == TEXT("saving"))
+            Patch.SaveCache = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Pause] { Pause(); return true; });
+        else
+            Patch.Place = World.SpawnActor<ASCVehicle>();
+
+        if (Phase == TEXT("import")) TestTrue(TEXT("archive reader entered"), Source->Entered->Wait(2000));
+        else if (Phase != TEXT("placement")) TestTrue(TEXT("worker entered"), Entered->Wait(2000));
+        Patch.Cancel();
+        if (Phase != TEXT("placement"))
+            TestFalse(TEXT("cancel lets the active worker finish without blocking the tick"), Patch.Tick());
+        Source->Resume->Trigger();
+        Resume->Trigger();
+        const double Until = FPlatformTime::Seconds() + 2.;
+        while (!Patch.Tick() && FPlatformTime::Seconds() < Until) FPlatformProcess::SleepNoStats(.001f);
+        TestEqual(*Phase, Patch.GetPhase(), FString(TEXT("Cancelled")));
+        TArray<uint8> Bytes;
+        TestTrue(TEXT("previous cache remains readable"), Cache->ReadBlob(OldKey, Bytes));
+        TestFalse(TEXT("cancelled entry is not in the index"), Cache->ReadBlob(NewKey, Bytes));
+        TArray<FString> Directories;
+        IFileManager::Get().FindFiles(Directories, *(Root / TEXT("*")), false, true);
+        TestEqual(TEXT("cancel removes staged files"), Directories.Num(), 1);
+        TestNull(TEXT("cancel releases the actor"), Patch.Place.Get());
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCOutdoorsBiomeChoiceTest, "SCBridge.Import.BiomePatch.Choice",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCOutdoorsBiomeChoiceTest::RunTest(const FString&)
+{
+    USCViewerSubsystem* Viewer = USCViewerSubsystem::CreateHeadless();
+    if (!TestNotNull(TEXT("viewer world"), Viewer)) return false;
+    ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
+    Viewer->EnvironmentFolder = FSCOutdoors::Id;
+    Viewer->bEnvironmentPending = false;
+    Viewer->Outdoors = MakeShared<FSCOutdoors>();
+    Viewer->Outdoors->Ground = Viewer->GetGameInstance()->GetWorld()->SpawnActor<AActor>();
+    auto& Acknowledged = USCViewerSettings::Get()->AcknowledgedOutdoorsBiomes;
+    const auto Previous = Acknowledged;
+    ON_SCOPE_EXIT { Acknowledged = Previous; };
+    Acknowledged.Remove(TEXT("forest"));
+    Viewer->ArchiveState = ESCArchiveState::Closed;
+    TestFalse(TEXT("forest unavailable without the game"), Viewer->CanBuildOutdoorsBiome());
+    Viewer->ChooseOutdoorsBiome(TEXT("forest"));
+    TestTrue(TEXT("plain stays active without an archive"), Viewer->GetOutdoorsBiomeNotice().IsEmpty() &&
+        Viewer->GetActiveOutdoorsBiome() == TEXT("plain"));
+
+    const auto Archive = MakeShared<FBiomeTestArchive>();
+    Viewer->Client = Archive;
+    Viewer->ArchiveState = ESCArchiveState::Ready;
+    TestTrue(TEXT("forest available with the archive"), Viewer->CanBuildOutdoorsBiome());
+    Viewer->ChooseOutdoorsBiome(TEXT("forest"));
+    TestEqual(TEXT("notice before first export"), Viewer->GetOutdoorsBiomeNotice(), FString(TEXT("forest")));
+    Viewer->AnswerOutdoorsBiomeNotice(false, false);
+    Viewer->StepOutdoorsBiome();
+    TestEqual(TEXT("declining starts no export"), Archive->Requests, 0);
+    Viewer->ChooseOutdoorsBiome(TEXT("forest"));
+    Viewer->AnswerOutdoorsBiomeNotice(true, false);
+    const auto Until = [&](auto Predicate) {
+        const double Deadline = FPlatformTime::Seconds() + 3.;
+        do {
+            Viewer->StepOutdoorsBiome();
+            if (Predicate()) return true;
+            FPlatformProcess::SleepNoStats(.001f);
+        } while (FPlatformTime::Seconds() < Deadline);
+        return false;
+    };
+    TestTrue(TEXT("failure state offers the forest again"), Until([&] { return !Viewer->GetOutdoorsBiomeFailure().IsEmpty(); }));
+    TestEqual(TEXT("archive error reaches the panel"), Viewer->GetOutdoorsBiomeFailure(), FString(TEXT("fixture archive failed")));
+    Viewer->ChooseOutdoorsBiome(TEXT("forest"));
+    TestTrue(TEXT("notice acknowledged once"), Viewer->GetOutdoorsBiomeNotice().IsEmpty());
+    TestTrue(TEXT("retry starts a second export"), Until([&] { return Archive->Requests == 2 && Viewer->IsOutdoorsBiomeLoading(); }));
+    Viewer->CancelOutdoorsBiome();
+    TestTrue(TEXT("cancel returns to plain"), Until([&] { return Viewer->GetOutdoorsBiome() == TEXT("plain"); }));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCOutdoorsBiomeBusyTest, "SCBridge.Import.BiomePatch.Busy",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCOutdoorsBiomeBusyTest::RunTest(const FString&)
+{
+    const FString Root = FPaths::AutomationTransientDir() / FGuid::NewGuid().ToString();
+    ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Root, false, true); };
+    auto Cache = MakeShared<FSCProcessedCache>(Root, 64ll << 20);
+    const FString Key = FSCProcessedCache::Key(TEXT("fixture"), TEXT("previous place"));
+    const uint8 Payload[] = {7};
+    if (!TestTrue(TEXT("cache fixture"), Cache->WriteBlob(Key, Payload))) return false;
+    USCViewerSubsystem* Viewer = USCViewerSubsystem::CreateHeadless();
+    if (!TestNotNull(TEXT("viewer world"), Viewer)) return false;
+    ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
+    Viewer->ProcessedCache = Cache;
+    Viewer->ArchiveState = ESCArchiveState::Ready;
+    Viewer->EnvironmentFolder = FSCOutdoors::Id;
+    Viewer->Outdoors = MakeShared<FSCOutdoors>();
+    Viewer->OutdoorsBiome = TEXT("forest");
+    Viewer->OutdoorsArchiveGeneration = Viewer->ArchiveGeneration;
+    const auto Patch = MakeShared<FBiomeTestPatch>();
+    Viewer->Outdoors->BiomePatch = Patch;
+
+    TestTrue(TEXT("the viewer is busy"), Viewer->IsBusy());
+    TestTrue(TEXT("the picker waits on the current environment"), Viewer->IsEnvironmentWorking());
+    TestFalse(TEXT("a vehicle must wait"), Viewer->CanLoad(TEXT("fixture ship")));
+    TestTrue(TEXT("fly and orbit remain available"), Viewer->SetCameraMode(ESCCameraMode::Fly) && Viewer->SetCameraMode(ESCCameraMode::Orbit));
+    Viewer->ClearProcessedCache();
+    TArray<uint8> Bytes;
+    TestTrue(TEXT("the cache is left alone"), Cache->ReadBlob(Key, Bytes));
+    Viewer->CancelEnvironmentWork();
+    TestTrue(TEXT("the picker asks the patch to cancel"), Patch->bCancelled);
+    Viewer->SetEnvironment(TEXT("none"), false);
+    Viewer->StepOutdoorsBiome();
+    TestTrue(TEXT("the plain ground stays while the patch drains"), Viewer->IsOutdoors());
+    TestTrue(TEXT("the viewer still waits for the patch"), Viewer->IsBusy());
+    Patch->bDone = true;
+    Viewer->StepOutdoorsBiome();
+    Viewer->StepEnvironment();
+    TestFalse(TEXT("the studio opens when cancellation finishes"), Viewer->IsOutdoors());
+    TestEqual(TEXT("the studio request is taken"), Viewer->GetEnvironmentRequest(), FString(TEXT("none")));
+
+    Viewer->Outdoors = MakeShared<FSCOutdoors>();
+    Viewer->OutdoorsBiome = TEXT("forest");
+    Viewer->OutdoorsArchiveGeneration = Viewer->ArchiveGeneration;
+    const auto Second = MakeShared<FBiomeTestPatch>();
+    Viewer->Outdoors->BiomePatch = Second;
+    Viewer->SetOutdoorsBiome(TEXT("plain"));
+    TestTrue(TEXT("the direct Plain request cancels without waiting"), Second->bCancelled && Viewer->IsOutdoorsBiomeLoading());
+    Second->bDone = true;
+    Viewer->StepOutdoorsBiome();
+    TestEqual(TEXT("Plain is chosen once the patch finishes"), Viewer->GetOutdoorsBiome(), FString(TEXT("plain")));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCOutdoorsBiomeLeavingTest, "SCBridge.Import.BiomePatch.Leaving",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCOutdoorsBiomeLeavingTest::RunTest(const FString&)
+{
+    USCViewerSubsystem* Viewer = USCViewerSubsystem::CreateHeadless();
+    if (!TestNotNull(TEXT("viewer world"), Viewer)) return false;
+    ON_SCOPE_EXIT { USCViewerSubsystem::DestroyHeadless(Viewer); };
+    UWorld* World = Viewer->GetGameInstance()->GetWorld();
+    Viewer->PlayedWorld = World;
+    Viewer->Client = MakeShared<FBiomeTestArchive>();
+    Viewer->ArchiveState = ESCArchiveState::Ready;
+    enum class EVisit { Loading, Cancelling, Failed, Ready };
+    for (const EVisit Visit : {EVisit::Loading, EVisit::Cancelling, EVisit::Failed, EVisit::Ready})
+    {
+        Viewer->SetEnvironment(FSCOutdoors::Id, false);
+        Viewer->StepEnvironment();
+        if (!TestTrue(TEXT("Outdoors opened"), Viewer->IsOutdoors())) return false;
+        Viewer->OutdoorsBiome = TEXT("forest");
+        Viewer->OutdoorsArchiveGeneration = Viewer->ArchiveGeneration;
+        const auto Patch = MakeShared<FBiomeTestPatch>();
+        Viewer->Outdoors->BiomePatch = Patch;
+        Patch->bDone = Visit == EVisit::Failed || Visit == EVisit::Ready;
+        if (Visit == EVisit::Ready) Patch->Actor = World->SpawnActor<AActor>();
+        Viewer->StepOutdoorsBiome();
+        if (Visit == EVisit::Cancelling) Viewer->CancelOutdoorsBiome();
+        Viewer->SetEnvironment(TEXT("none"), false);
+        Patch->bDone = true;
+        Viewer->StepOutdoorsBiome();
+        Viewer->StepEnvironment();
+
+        const FString Expected = Visit == EVisit::Ready ? TEXT("forest") : TEXT("plain");
+        TestEqual(TEXT("only a standing forest stays chosen"), Viewer->GetOutdoorsBiome(), Expected);
+        Viewer->SetEnvironment(FSCOutdoors::Id, false);
+        Viewer->StepEnvironment();
+        if (Visit != EVisit::Ready)
+        {
+            Viewer->StepOutdoorsBiome();
+            TestEqual(TEXT("returning opens Plain"), Viewer->GetActiveOutdoorsBiome(), FString(TEXT("plain")));
+            TestTrue(TEXT("no abandoned build restarts"), Viewer->IsOutdoors() && !Viewer->Outdoors->BiomePatch.IsValid());
+        }
+    }
+    Viewer->OutdoorsBiomeNotice = TEXT("forest");
+    Viewer->Outdoors->BiomePatch = MakeShared<FBiomeTestPatch>();
+    Viewer->CancelOutdoorsBiome();
+    Viewer->OnWorldCleanup(World, true, true);
+    TestEqual(TEXT("teardown drops an unfinished choice"), Viewer->GetOutdoorsBiome(), FString(TEXT("plain")));
+    TestTrue(TEXT("teardown clears notice and cancellation"), Viewer->GetOutdoorsBiomeNotice().IsEmpty() && !Viewer->bCancellingOutdoorsBiome);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCBiomePatchKeyTest, "SCBridge.Import.BiomePatchKey",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
