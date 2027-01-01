@@ -178,6 +178,7 @@ int HistorySlot;
 uint WriteCurrent;
 RWTexture2DArray<float4> Breaking;
 RWTexture2DArray<float4> Surface;
+static const uint CurrentBreakingSlice = 2 * 25;
 
 float2 ChopAt(int2 texel, uint cascade)
 {
@@ -203,17 +204,17 @@ void BreakingCS(uint3 texel : SV_DispatchThreadID)
             0.25 * (DisplacementField.Load(left).z + DisplacementField.Load(right).z);
         float crestSlope = 0.5 * slope.x + 0.25 * (SlopeField.Load(left).x + SlopeField.Load(right).x);
         float phase = abs(atan2(-crestSlope / max(PeakWaveNumber, 0.0001), height) - 0.25);
-        float strength = smoothstep(0.18, 0.66, height / max(HeightDeviation, 0.001));
-        front = (1.0 - smoothstep(0.038, 0.125, phase)) * strength;
+        float crest = height / max(HeightDeviation, 0.001);
+        front = (1.0 - smoothstep(0.018, 0.080, phase)) * smoothstep(0.18, 0.66, crest);
         // The wider historical front spreads the net between saved wave positions.
-        wake = (1.0 - smoothstep(0.14, 0.36, phase)) * strength;
+        wake = (1.0 - smoothstep(0.14, 0.36, phase)) * smoothstep(-0.02, 0.48, crest);
     }
     float3 value = float3(dx.x, 0.5 * (dx.y + dy.x), dy.y);
-    if (HistorySlot >= 0)
-        Breaking[uint3(p, 3 * uint(HistorySlot) + band)] = float4(value, wake);
+    if (HistorySlot >= 0 && band < 2)
+        Breaking[uint3(p, 2 * uint(HistorySlot) + band)] = float4(value, wake);
     if (WriteCurrent)
     {
-        Breaking[uint3(p, 3 * 39 + band)] = float4(value, front);
+        Breaking[uint3(p, CurrentBreakingSlice + band)] = float4(value, front);
         Surface[texel] = float4(slope, 0, 0);
     }
 }

@@ -74,7 +74,6 @@ float variance = UnresolvedSlope * smoothstep(0.04, 0.8, Depth);
 float2 tangentSlope = 0.0;
 float crestElevM = 0.0;
 float crestFoam = 0.0;
-FoamTone = 1.0;
 TroughLight = 1.0;
 float distanceFade = 1.0 - smoothstep(750.0, 3400.0, Metres);
 float foamFade = (1.0 - smoothstep(630.0, 1800.0, Metres)) * (1.0 - smoothstep(6.0, 16.0, pixelM));
@@ -157,37 +156,11 @@ float3 visible = float3(1.0 - smoothstep(5.0, 20.0, softPixel),
                 [branch] if (WaveWindSpeed > 4.0 && foamFade > 0.0)
                 {
                     float2 offset = SCSeaOffset(blend.Cell[corner], WaveSeed, 0);
-                    float grainDetail = 1.0 - smoothstep(0.075, 0.50, pixelM);
-                    float3 grain = SCSeaMeanGrain;
-                    [branch] if (grainDetail > 0.0)
-                    {
-                        float2 dx = float2(dot(dpdx, along), dot(dpdx, across));
-                        float2 dy = float2(dot(dpdy, along), dot(dpdy, across));
-                        float3 pattern = BubbleTex.SampleGrad(BubbleTexSampler, 0.63 * localM + offset,
-                            0.63 * dx, 0.63 * dy).rgb;
-                        grain = lerp(grain, pattern, grainDetail);
-                    }
-                    // The swell shapes the fresh line. Fine deformation tears up its edge.
                     float3 crestDeformation = lerp(swellDeformation, deformation, SCSeaFreshShortWeight);
-                    FSCSeaFoam foam = SCSeaWhitecaps(BreakTex, BreakTexSampler, localM + 243.0 * offset,
-                        uv, crestDeformation, front, resolve, grain, WaveWindSpeed, int(WaveFoamSlot), WaveFoamTime);
-                    float patchFoam = sqrt(w) * max(max(foam.Fresh, foam.Net), foam.Streak);
-                    [branch] if (patchFoam > crestFoam)
-                    {
-                        crestFoam = patchFoam;
-                        // Larger bubble films still resolve where the fine grain has faded.
-                        float2 filmScale = float2(0.045, 0.092);
-                        float2 dx = float2(dot(dpdx, along), dot(dpdx, across));
-                        float2 dy = float2(dot(dpdy, along), dot(dpdy, across));
-                        float2 ripple = float2(deformation.x, deformation.y);
-                        float2 filmUV = filmScale * localM + offset + 0.36 * ripple;
-                        float2 films = BubbleTex.SampleGrad(BubbleTexSampler, filmUV, filmScale * dx, filmScale * dy).gb;
-                        float netTone = lerp(0.18, 0.56, smoothstep(0.18, 0.68, films.x));
-                        float streakTone = lerp(0.19, 0.48, smoothstep(0.16, 0.61, films.y));
-                        float freshTone = lerp(0.81, 1.0, smoothstep(0.18, 0.61, grain.x));
-                        FoamTone = sqrt(w) * max(foam.Fresh * freshTone, max(foam.Net * netTone, foam.Streak * streakTone))
-                            / patchFoam;
-                    }
+                    FSCSeaFoam foam = SCSeaWhitecaps(BreakTex, BreakTexSampler, DispTex, DispTexSampler,
+                        BubbleTex, BubbleTexSampler, localM + 243.0 * offset,
+                        uv, crestDeformation, front, resolve, pixelM, WaveWindSpeed, int(WaveFoamSlot), WaveFoamTime);
+                    crestFoam = max(crestFoam, sqrt(w) * foam.Visible);
                 }
             }
         }
@@ -244,7 +217,6 @@ float3 visible = float3(1.0 - smoothstep(5.0, 20.0, softPixel),
 float shoreFoam = 0.32 * (1.0 - smoothstep(0.06, 0.16 + shorePixel, abs(Depth - 0.24)));
 float openFoam = crestFoam * foamFade * smoothstep(0.05, 1.5, Depth);
 float totalFoam = saturate(max(shoreFoam * distanceFade, openFoam));
-if (shoreFoam * distanceFade > openFoam) FoamTone = 1.0;
 CrestThin = smoothstep(0.18, 1.35, crestElevM) * smoothstep(0.06, 0.25, length(tangentSlope)) *
             (1.0 - saturate(totalFoam * 1.15)) * smoothstep(2.0, 14.0, Depth) * crestFade;
 float roughness = sqrt(sqrt(width * width + 0.75 * variance));

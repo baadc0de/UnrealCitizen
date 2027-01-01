@@ -16,6 +16,7 @@
 namespace
 {
 using namespace SCSeaSpectrum;
+constexpr int32 FoamHistoryBands = 2;
 
 class FSCSeaRowsCS : public FGlobalShader
 {
@@ -124,6 +125,7 @@ void AddSeaStep(FRDGBuilder& Graph, uint64 Seed, uint32 Tick, const FSeaState& S
                 FRDGTextureRef Surface, FRDGTextureRef Breaking)
 {
     auto* ShaderMap = GetGlobalShaderMap(GMaxRHIShaderPlatform);
+    const int32 Bands = bWriteCurrent ? CascadeCount : FoamHistoryBands;
     const auto& Twiddles = TwiddleTable();
     FRDGTextureRef RowsA = MakeField(Graph, PF_A32B32G32R32F, TEXT("SCSea.RowsA"));
     FRDGTextureRef RowsB = MakeField(Graph, PF_G32R32F, TEXT("SCSea.RowsB"));
@@ -137,7 +139,7 @@ void AddSeaStep(FRDGBuilder& Graph, uint64 Seed, uint32 Tick, const FSeaState& S
     Rows->RowsA = Graph.CreateUAV(RowsA);
     Rows->RowsB = Graph.CreateUAV(RowsB);
     FComputeShaderUtils::AddPass(Graph, RDG_EVENT_NAME("SCSea Rows"), TShaderMapRef<FSCSeaRowsCS>(ShaderMap),
-        Rows, FIntVector(1, Side, CascadeCount));
+        Rows, FIntVector(1, Side, Bands));
 
     auto* Columns = Graph.AllocParameters<FSCSeaColumnsCS::FParameters>();
     for (int32 Bin = 0; Bin < Side / 2; ++Bin) Columns->Twiddles[Bin] = Twiddles[Bin];
@@ -146,7 +148,7 @@ void AddSeaStep(FRDGBuilder& Graph, uint64 Seed, uint32 Tick, const FSeaState& S
     Columns->Displacement = Graph.CreateUAV(Displacement);
     Columns->Slopes = Graph.CreateUAV(Slopes);
     FComputeShaderUtils::AddPass(Graph, RDG_EVENT_NAME("SCSea Columns"), TShaderMapRef<FSCSeaColumnsCS>(ShaderMap),
-        Columns, FIntVector(1, Side, CascadeCount));
+        Columns, FIntVector(1, Side, Bands));
 
     auto* Fields = Graph.AllocParameters<FSCSeaBreakingCS::FParameters>();
     Fields->DisplacementField = Displacement;
@@ -158,7 +160,7 @@ void AddSeaStep(FRDGBuilder& Graph, uint64 Seed, uint32 Tick, const FSeaState& S
     Fields->Breaking = Graph.CreateUAV(Breaking);
     Fields->Surface = Graph.CreateUAV(Surface);
     FComputeShaderUtils::AddPass(Graph, RDG_EVENT_NAME("SCSea Breaking"), TShaderMapRef<FSCSeaBreakingCS>(ShaderMap),
-        Fields, FIntVector(Side / 8, Side / 8, CascadeCount));
+        Fields, FIntVector(Side / 8, Side / 8, Bands));
 }
 
 void AddFineMips(FRDGBuilder& Graph, FRDGTextureRef Surface)
@@ -231,7 +233,7 @@ FSCSeaFrame FSCSeaGpu::Update(UObject& Owner, uint64 Seed, uint64 Tick, const FS
             Resources->Displacements[Buffer].Reset(NewTarget(Owner, CascadeCount));
             Resources->Surfaces[Buffer].Reset(NewTarget(Owner, CascadeCount + 1));
         }
-        Resources->Breaking.Reset(NewTarget(Owner, CascadeCount * (FoamHistorySlots + 1)));
+        Resources->Breaking.Reset(NewTarget(Owner, FoamHistoryBands * FoamHistorySlots + CascadeCount));
     }
     FResources& Sea = *Resources;
     const int32 Prev = Sea.Current;

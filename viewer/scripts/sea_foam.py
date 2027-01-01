@@ -28,15 +28,27 @@ def foam_png(side=256):
                     pixel = (iy % side) * side + ix % side
                     field[pixel] = max(field[pixel], opacity * film)
 
+    channels = (
+        [0.22 * a + 0.78 * b for a, b in zip(large, fine)],
+        [max(a, 0.38 * b) for a, b in zip(large, fine)],
+        [max(a, 0.18 * b) for a, b in zip(streak, fine)],
+    )
+    pixels = side * side
+    # Rank bubble walls by area. Shuffle ties so flat gaps do not all disappear together.
+    order = list(range(pixels))
+    rng.shuffle(order)
+    quantiles = []
+    for field in channels:
+        rank = bytearray(pixels)
+        for position, texel in enumerate(sorted(order, key=field.__getitem__)):
+            rank[texel] = 256 * position // pixels
+        quantiles.append(rank)
+
     raw = bytearray()
     for row in range(side):
         raw.append(0)
         for i in range(row * side, (row + 1) * side):
-            raw.extend((
-                round(255 * (0.22 * large[i] + 0.78 * fine[i])),
-                round(255 * max(large[i], 0.38 * fine[i])),
-                round(255 * max(streak[i], 0.18 * fine[i])),
-            ))
+            raw.extend(field[i] for field in quantiles)
 
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))

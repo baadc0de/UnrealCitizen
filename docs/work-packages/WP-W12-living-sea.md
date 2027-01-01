@@ -49,10 +49,11 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
    narrows the peak. The body seed sets phases and cell offsets. Variance-preserving weights join up to three cells across their edges.
    The dispersion frequencies loop after 1,024 seconds on the canonical 60 Hz tick. The mesh tiers fade displacement at their distance
    and depth limits. The previous displacement feeds WPO velocity. `ride_sea` evaluates height from the same modes on the CPU.
-2. **Lasting crest foam.** The material sums horizontal derivatives before evaluating the Jacobian. Strong compression on the crest
-   front makes foam, with short waves and generated bubble grain breaking the edges. Canonical snapshots of the derivatives reconstruct
-   advected net and wind streaks over 7.6 seconds. They are filled before the first frame. Wind lanes have gaps and a small crosswind
-   meander. The optical model keeps resolved swell slopes in the normal and unresolved slope energy in roughness. The deep water tint
+2. **Lasting crest foam.** The crest front uses the summed horizontal derivatives. Four historical samples reconstruct the thinning
+   net from the swell and middle-band compression. Their native offsets keep the compression continuous across patch repeats.
+   The amount decays quickly at first and then leaves a sparse trail. A ranked bubble texture dissolves the foam and wind lanes at
+   three scales, with short-wave displacement shifting the pattern. Subpixel bubbles contribute their fractional white coverage.
+   The optical model keeps resolved swell slopes in the normal and unresolved slope energy in roughness. The deep water tint
    is dark, troughs lose some reflected light, and thin crests transmit light. The sky shelter texture masks rain ripples.
 3. **Shore.** Damp waves and add quartic shore foam from vertex depth (`UCPlanetSea.cpp` RG, `1/32 m` steps). On gentle beaches (depth
    and its gradient), add a thin run-up sheet with a foam edge moving up and back with the tick; a wet band in `MF_SC_WeatherSurface`
@@ -77,16 +78,16 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
 ## 5. Cost
 
 - **Targets (1080p, RTX 4090).** Transforms and foam compute up to **`0.20 ms`**, whole sea up to **`0.8 ms`** over a scene without sea.
-- **First profile.** At 10 m in 18 m/s wind, the transform graph took `0.054 ms`. The two frame samples were `4.765 ms` with sea
+- **Profile before the dissolve.** At 10 m in 18 m/s wind, the transform graph took `0.054 ms`. The two frame samples were `4.765 ms` with sea
   and `3.579 ms` without it. The tile counts were 578 and 560, so the `1.19 ms` difference includes other tile work.
 - **Idle guards.** Sea compute runs only with a sea tile in the view. Sea sections cast no virtual shadow-map shadows.
-- **Quality drop order.** Fade fine slopes into roughness first, then drop the fine and middle derivatives from distant foam and fade
-  crest foam beyond the readable range. Mesh tiers and depth limit the displaced surface.
+- **Quality drop order.** Reduce historical foam samples first. Fine slopes fade into roughness and crest foam fades beyond the
+  readable range. Mesh tiers and depth limit the displaced surface.
 
 ## 6. Open points (trials)
 
 1. PR 1 uses the directional FFT and a canonical compression history. The sea test checks height, slope energy, rendered foam
-   coverage, fresh crest aspect and along-wind chord length, variance across cells, CPU height, and tick repeatability.
-   The stills show bright crest fronts and faint wind lanes. Older foam can still form broad patches in the 300 m views.
+   coverage, fresh crest aspect and along-wind chord length, variance across cells, CPU height, and tick repeatability. At 10 cm per
+   pixel it measures white coverage in 10 m discs and in the wake of a two-second-old crest.
 2. Which sim resolution (`256²` vs `512²`) and trailing offset hold `140 m/s` wakes and `2–4 m` craters cleanly on `0.75 m` leaf posts?
 3. Does `PreviousFrameSwitch` WPO stay ghost-free under DLSS and TSR inside `0.8 ms` on the RTX 4090?

@@ -2,20 +2,23 @@
 #include "SCSeaPatch.ush"
 
 Texture2DArray<float4> Breaking;
+Texture2DArray<float4> Displacement;
+Texture2D<float4> Film;
 SamplerState FieldSampler;
 RWTexture2D<float4> Result;
 float4 Offset[3];
 float Wind;
 float Clock;
 int Slot;
+float PixelM;
 
 [numthreads(8, 8, 1)]
 void FoamProbeCS(uint3 id : SV_DispatchThreadID)
 {
-    const float pixelM = 1000.0 / 1024.0;
-    float2 localM = (float2(id.xy) + 0.5) * pixelM - 500.0;
+    float width = Wind >= 18.0 ? 300.0 : 1000.0;
+    float2 localM = (float2(id.xy) + 0.5) * PixelM - 0.5 * width;
     float2 uv[3];
-    float3 resolve = SCSeaBreakingResolve(pixelM);
+    float3 resolve = SCSeaBreakingResolve(PixelM);
     float3 deformation = 0.0;
     float front = 0.0;
     [unroll] for (int band = 0; band < 3; ++band)
@@ -28,7 +31,12 @@ void FoamProbeCS(uint3 id : SV_DispatchThreadID)
             if (band == 0) front = fold.w;
         }
     }
-    FSCSeaFoam foam = SCSeaWhitecaps(Breaking, FieldSampler, localM + 243.0 * Offset[0].xy,
-        uv, deformation, front, resolve, SCSeaMeanGrain, Wind, Slot, Clock);
-    Result[id.xy] = float4(foam.Fresh, foam.Net, foam.Streak, max(foam.Fresh, foam.Net));
+    float2 patchM = localM + 243.0 * Offset[0].xy;
+    FSCSeaFoam foam = SCSeaWhitecaps(Breaking, FieldSampler, Displacement, FieldSampler, Film, FieldSampler,
+        patchM, uv, deformation, front, resolve, PixelM, Wind, Slot, Clock);
+    int agedSlot = (Slot + SCSeaHistorySlots - 10) % SCSeaHistorySlots;
+    float fraction = float(int(round(Clock * 60.0)) % 12) / 12.0;
+    float behind = SCSeaPastFold(Breaking, FieldSampler, uv[0] - float2(0.06 * Wind / SCSeaPatchLength[0], 0),
+        0, agedSlot, fraction).w * step(0.45, SCSeaSegment(patchM));
+    Result[id.xy] = float4(foam.Fresh, behind, foam.Streak, foam.White);
 }
