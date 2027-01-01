@@ -73,6 +73,7 @@ private:
     TWeakObjectPtr<ADirectionalLight> Sun;
     UPROPERTY() TObjectPtr<UMaterialInterface> GroundMaterial;
     FRotator OriginalSun = FRotator::ZeroRotator;
+    int32 SunHeldFrames = 0, SunMovedFrames = 0;
     bool bSourceHidden = false, bSourceCollision = true;
     bool bRunning = false, bMovingSun = true, bWarmup = false, bCapturingWarnings = false;
     bool bMillionPlantLoad = false;

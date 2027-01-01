@@ -59,11 +59,15 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
    contribute fractional cover. Lace has partial opacity, and the slow channel also tints water under a thin film with submerged bubbles.
    Dense foam remains matte. Calm or unseen seas skip the map.
    Resolved slopes tilt the surface normal. For elevated views a Gaussian slope distribution and body-fixed glints replace most
-   of the broad sun lobe, with unresolved slopes setting its width. The deep water tint is dark, troughs lose some reflected
+   of the broad sun lobe, with unresolved slopes setting its width. The glints take the attenuated sunlight and average out
+   as the pixel footprint grows past a metre. The deep water tint is dark, troughs lose some reflected
    light, and thin crests transmit light. The sky shelter texture masks rain ripples.
-3. **Shore.** Damp waves and add quartic shore foam from vertex depth (`UCPlanetSea.cpp` RG, `1/32 m` steps). On gentle beaches (depth
-   and its gradient), add a thin run-up sheet with a foam edge moving up and back with the tick; a wet band in `MF_SC_WeatherSurface`
-   (`M_SC_Ground`) stays dark behind it and dries. Steep shores skip run-up for a rising/falling foam line. Rock spray waits for the film.
+3. **Shore.** Signed depth, slope and bottom layers come from the tiles. The opaque water reflects the sky at grazing angles.
+   Ripples refract sunlight onto the bottom in the first few metres. A short bathymetry chart attenuates waves in sheltered channels.
+   Breaker phase follows depth. Mesh spacing limits the slope and width of the profile, and the breaking surface moves only radially.
+   Foam follows the distance along the face. The canonical tick drives overlapping swash on the same mesh.
+   `M_SC_Ground` uses the peak run-up of the last minute for wet sand and the last fronts for residual rims.
+   Steep shores have reflected waves and backwash. Coastal foam decays in the drifting whitecap map.
 4. **Engine wash & wake.** Run one camera/ship-centred `256²` or `512²` ping-pong height+foam RT (`64–128 m`, texel-snapped), read as
    gradient in PS and height in VS, trailing rearward along velocity behind fast ships (`≥ 60 m/s`). **Multi-ship limit:** one window
    follows the camera's ship; other ships get foam and spray without simulation. **Shared pressure interface (`FSCGroundWash` in `SCBridge`):**
@@ -76,7 +80,7 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
 | PR | Files | Done means | Test | Film (s, heights, speeds) | Waits for |
 |---|---|---|---|---|---|
 | **W12-1** Waves & crest foam | `SCBridgeShaders`, `planet_sea.py`, `UCPlanetSea.cpp` | Directional spectrum, WPO velocity, drifting foam map and rain ripples | `SCBridge.Planet.SeaSpectrum`, `SCBridge.Planet.SeaSpectrumGpu`, `UnrealCitizen.Planet.SeaWaves` | 20–30 s from 2 m at 12 m/s to 50 m at 18 m/s, then a sunward pass up to 300 m | `ucsim` sky `sample` |
-| **W12-2** Shore | `planet_sea.py`, `create_materials.py`, `UCPlanetSea.cpp` | Depth damping, shallow tint, quartic foam, beach run-up + drying wet sand, steep-shore line | `UnrealCitizen.Planet.SeaShore` | `15 s`: `2` & `25 m` (`0–10 m/s`), beach & cliff | W12-1 |
+| **W12-2** Shore | `SCSeaShore.ush`, `planet_sea.py`, `create_materials.py`, `UCPlanetSea.cpp` | Shallows, refracted swell, surf and drying run-up, steep-shore backwash | `UnrealCitizen.Planet.SeaShore`, `SCBridge.Planet.SeaSpectrumGpu` | 25 s along the beach, then up to 25 m towards the steep shore | W12-1 |
 | **W12-3** Window & water wash | `SCGroundWash.h/.cpp`, `UCPlanetSeaSim.h/.cpp`, `planet_sea.py`, `SCBridgeFx` | `FSCGroundWash` stamps, `256²`/`512²` ping-pong sim (`0 ms` idle), thruster craters/foam, water wash FX | `SCBridge.GroundWash.Stamps` + `SeaSim` | `20 s`: Cutlass hover `5/15/40 m` (`0–20 m/s`) + idle | W12-1, wash FX |
 | **W12-4** Fast-ship wake | `SCGroundWash.cpp`, `UCPlanetSeaSim.cpp`, `planet_sea.py`, `SCBridgeFx` | Trailing window, noise-swayed V-wake (`60–140 m/s`), wake spray, thruster cut-off handover | `UnrealCitizen.Planet.SeaWake` | `15 s`: Gladius & C2, `10/25 m`, `60/100/140 m/s` | W12-3 |
 | **W12-5** Land pressure | `SCGroundWash.cpp`, `create_materials.py`, `SCBridgeFx` | Same `FSCExhaustStamp` feed drives ground-tinted sand/soil/snow plumes and radial grass bend | `SCBridge.GroundWash.Land` | `15 s`: Cutlass `5/15 m` (`0–30 m/s`), sand/grass/snow | W12-3, grass (WP-W10) |

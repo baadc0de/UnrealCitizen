@@ -353,6 +353,8 @@ private:
             {TEXT("r.VolumetricCloud.DistanceToSampleMaxCount"), 5.f},
             {TEXT("r.VolumetricCloud.SampleMinCount"), 12.f},
             {ShadowSnapSetting, ShadowSnapKm},
+            // A fractional horizon boost makes the ray marcher change its integer sample count as the sun turns.
+            {TEXT("r.VolumetricCloud.ShadowMap.RaySampleHorizonMultiplier"), 1.f},
             {TEXT("r.VolumetricRenderTarget.MinimumDistanceKmToEnableReprojection"), 4.f}};
         for (const auto& Setting : Settings)
             if (auto* C = IConsoleManager::Get().FindConsoleVariable(Setting.Name)) Apply(*C, Setting.Value);
@@ -466,7 +468,7 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
     const float SnapKm = Snap ? FMath::Max(ShadowSnapKm, Snap->GetFloat()) : ShadowSnapKm;
     // Reserve a full snap for the projected shift and texel alignment.
     Material->SetScalarParameterValue(TEXT("ShadowReachKm"), FMath::Max(0.f, ShadowExtentKm - SnapKm));
-    const float ShadowSunUp = ToSun.Get(State.ToSun.GetSafeNormal()) | CloudUp;
+    const float ShadowSunUp = SunMotion.GetShown().Get(State.ToSun.GetSafeNormal()) | CloudUp;
     const ASkyAtmosphere* Atmosphere = Air.Get();
     const float RadiusKm = Atmosphere ? Atmosphere->GetComponent()->BottomRadius : Layer->PlanetRadius;
     CloudSampling->SetShadowDistance(this, ShadowRayStartKm(RadiusKm, ShadowSunUp, SnapKm));

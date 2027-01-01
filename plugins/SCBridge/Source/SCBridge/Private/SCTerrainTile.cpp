@@ -30,8 +30,9 @@ bool SCTerrainTile::Describe(const FSCTerrainTile& Tile, FSCDerivedMesh& Out, FS
     const bool bPlaced = !Tile.Positions.IsEmpty();
     const bool bCover = !Tile.Cover.IsEmpty();
     const bool bClimate = !Tile.Climate.IsEmpty();
+    const bool bShore = !Tile.Shore.IsEmpty();
     if (Tile.Quads < 1 || Tile.Quads > 1024 || Tile.StepMm < 1 || Tile.Weights.Num() != Posts ||
-        (bCover && Tile.Cover.Num() != Posts) || (bClimate && Tile.Climate.Num() != Posts) ||
+        (bCover && Tile.Cover.Num() != Posts) || (bClimate && Tile.Climate.Num() != Posts) || (bShore && Tile.Shore.Num() != Posts) ||
         (bPlaced ? Tile.Positions.Num() : Tile.Heights.Num()) != Posts)
     {
         Error = FString::Printf(TEXT("a tile of %d quads of %d mm needs %d posts: %d heights, %d weights, %d positions, %d cover, %d climate"),
@@ -55,7 +56,7 @@ bool SCTerrainTile::Describe(const FSCTerrainTile& Tile, FSCDerivedMesh& Out, FS
     FMeshDescription& Mesh = Out.Description;
     FStaticMeshAttributes Attributes(Mesh);
     Attributes.Register();
-    Attributes.GetVertexInstanceUVs().SetNumChannels(1 + (bCover || bClimate ? 1 : 0) + (bClimate ? 1 : 0));
+    Attributes.GetVertexInstanceUVs().SetNumChannels(bShore ? 4 : 1 + (bCover || bClimate ? 1 : 0) + (bClimate ? 1 : 0));
     const int32 Edge = 4 * Tile.Quads;
     const int32 Vertices = (Tile.Quads + 1) * (Tile.Quads + 1) + Edge;
     const int32 Triangles = 2 * Tile.Quads * Tile.Quads + 2 * Edge;
@@ -92,6 +93,7 @@ bool SCTerrainTile::Describe(const FSCTerrainTile& Tile, FSCDerivedMesh& Out, FS
         if (bCover) UVs.Set(Corner, 1, Tile.Cover[Index(X, Y)]);
         else if (bClimate) UVs.Set(Corner, 1, FVector2f(0.f, 0.f)); // UV2 without Cover: UV1 zero, not refused
         if (bClimate) UVs.Set(Corner, 2, Tile.Climate[Index(X, Y)]);
+        if (bShore) UVs.Set(Corner, 3, Drop > 0.0 ? FVector2f::ZeroVector : Tile.Shore[Index(X, Y)]);
         // A mesh description holds linear colours and the build encodes them as sRGB: decoded here, the shares arrive as they are.
         Colors[Corner] = FVector4f(FLinearColor(Tile.Weights[Index(X, Y)]));
         return Corner;

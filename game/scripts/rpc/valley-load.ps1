@@ -99,6 +99,9 @@ function Assert-ValleyResult($Result, [int]$Width, [int]$Height, [string]$Settin
         ($Setting -eq 'sun-steps' -and [math]::Abs($tenths - [math]::Round($tenths)) -gt 1e-3)) {
         throw "$Setting turned the sun by $($have.sun_degrees) degrees."
     }
+    if ($Setting -eq 'sun-steps' -and ($have.sun_held_frames -lt 1 -or $have.sun_moved_frames -lt 1)) {
+        throw 'sun-steps must show both holds and turns.'
+    }
     $end = @{ 'plants-2km' = 200000; 'plants-1km' = 100000; 'plants-500m' = 50000 }[$Setting]
     if ($have.plants_end_cm -ne [int]$end) { throw "$Setting ends the plants at $($have.plants_end_cm) cm." }
     if ($have.'r.Lumen.WorldCache.Allowed' -ne 1) { throw "$Setting ran without the World Cache." }
@@ -108,6 +111,15 @@ function Assert-ValleyResult($Result, [int]$Width, [int]$Height, [string]$Settin
 }
 
 if ($Witness) {
+    $steadySun = @{ frames = 60; resolution = @{ x = 1920; y = 1080 }; settings = @{
+        sun_degrees = 0.2; sun_held_frames = 0; sun_moved_frames = 60
+    }}
+    try {
+        Assert-ValleyResult $steadySun 1920 1080 'sun-steps'
+        throw 'The driver accepted a freely turning sun that ended on its grid.'
+    } catch {
+        if ($_.Exception.Message -ne 'sun-steps must show both holds and turns.') { throw }
+    }
     try {
         Assert-ValleyResult @{ warnings = @('GPU Scene instance buffer overflow'); frames = 2; resolution = @{ x = 1920; y = 1080 } } 1920 1080 3>$null
         throw 'The driver accepted an overflow.'
