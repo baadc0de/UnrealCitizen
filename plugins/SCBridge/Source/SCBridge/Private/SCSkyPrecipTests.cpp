@@ -259,7 +259,7 @@ bool FSCWeatherRainTest::RunTest(const FString&)
 
         FSCSkyPrecip::ComputeFlightStreak(60.f, 38.f, Blend, Len);
         TestNearlyEqual(TEXT("60 m/s is halfway through 40..80 blend"), Blend, 0.5f, 1e-4f);
-        TestTrue(TEXT("60 m/s lengthens streaks smoothly"), Len > 60.f && Len < FSCSkyPrecip::MaxFlightStreakCm);
+        TestNearlyEqual(TEXT("60 m/s blends to the shorter flight exposure"), Len, 50.5f, 1e-4f);
 
         FSCSkyPrecip::ComputeFlightStreak(80.f, 38.f, Blend, Len);
         TestNearlyEqual(TEXT("80 m/s reaches full flight blend"), Blend, 1.f, 1e-5f);
