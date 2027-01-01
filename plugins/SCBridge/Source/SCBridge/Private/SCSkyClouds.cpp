@@ -30,6 +30,12 @@ constexpr int32 WeatherSide = 256;
 constexpr int32 NoiseSide = 128;
 constexpr TCHAR NoiseAsset[] = TEXT("T_SC_CloudNoise");
 constexpr const TCHAR* CoverageAssets[] = {nullptr, TEXT("T_SC_CloudBroken"), TEXT("T_SC_CloudDeck"), TEXT("T_SC_CloudStorm")};
+ESCSkyWeather CoverageWeather(ESCSkyWeather Weather)
+{
+    if (Weather == ESCSkyWeather::Snow) return ESCSkyWeather::Deck;
+    if (Weather == ESCSkyWeather::Blizzard) return ESCSkyWeather::Storm;
+    return Weather;
+}
 FString CloudAssetPath(const TCHAR* Name) { return FString(TEXT("/SCBridge/Materials/")) + Name; }
 
 template <typename T> T* LoadCloudTexture(const TCHAR* Name, uint32 Flags = LOAD_None)
@@ -418,7 +424,8 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
         Material = CastChecked<UMaterialInstanceDynamic>(Layer->GetMaterial());
     }
 
-    const auto& Lighting = CloudLighting[uint8(Next.Weather)];
+    const ESCSkyWeather Coverage = CoverageWeather(Next.Weather);
+    const auto& Lighting = CloudLighting[uint8(Coverage)];
     if (bNew || Next.Weather != ShownClouds.Weather)
     {
         Material->SetScalarParameterValue(TEXT("SkyBounce"), Lighting.Sky);
@@ -431,7 +438,7 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
     }
     if (Next.Weather != ShownClouds.Weather)
     {
-        auto* Map = LoadCloudTexture<UTexture2D>(CoverageAssets[uint8(Next.Weather)]);
+        auto* Map = LoadCloudTexture<UTexture2D>(CoverageAssets[uint8(Coverage)]);
         auto* Data = Map ? Cast<USCCloudCoverageData>(Map->GetAssetUserDataOfClass(USCCloudCoverageData::StaticClass())) : nullptr;
         if (!Data || Data->Cells.Num() != WeatherSide * WeatherSide) { RemoveClouds(); return; }
         WeatherCoverage = Data;
@@ -474,6 +481,11 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
         UE_LOGF(LogSCClouds, Display, "SKY_CLOUDS installed weather=%d", int32(Next.Weather)); // the nightly viewer check's witness
     }
     ShownClouds = Next;
+}
+
+float FSCSky::BelowClouds(const FVector& Position) const
+{
+    return 1.0 - FMath::SmoothStep(double(LayerBaseKm), double(LayerBaseKm + LayerHeightKm), Position * 1e-5 | CloudUp);
 }
 
 float FSCSky::CoverAbove(const FVector& Position) const

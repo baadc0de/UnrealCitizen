@@ -879,16 +879,26 @@ void USCViewerSubsystem::SetSun(float Height, float Heading, bool bSave)
     if (bSave) Settings->Save();
 }
 
-void USCViewerSubsystem::SetWeather(ESCSkyWeather Weather, bool bLow, bool bSave, TOptional<double> CloudTime)
+void USCViewerSubsystem::SetWeather(ESCSkyWeather Weather, bool bLow, bool bSave, TOptional<double> CloudTime, bool bInstant)
 {
     USCViewerSettings* Settings = USCViewerSettings::Get();
     Settings->OutdoorsWeather = FSCOutdoors::WeatherId(Weather);
     Settings->bLowCloudQuality = bLow;
     if (UWorld* World = GetWorld())
         if (USCVolumetricFog* Fog = World->GetSubsystem<USCVolumetricFog>()) Fog->SetLowQuality(bLow);
-    if (Outdoors) Outdoors->SetWeather(Weather, bLow, CloudTime);
+    if (Outdoors) Outdoors->SetWeather(Weather, bLow, CloudTime, bInstant);
     if (bSave) Settings->Save();
 }
+
+static FAutoConsoleCommandWithWorldAndArgs GSCWeather(
+    TEXT("sc.Weather"), TEXT("sc.Weather <clear|broken|deck|storm|snow|blizzard> [instant]"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+        if (!World || !World->GetGameInstance() || Args.IsEmpty()) return;
+        const auto Weather = FSCOutdoors::ParseWeather(Args[0]);
+        if (auto* Viewer = World->GetGameInstance()->GetSubsystem<USCViewerSubsystem>(); Viewer && Weather.IsSet())
+            Viewer->SetWeather(*Weather, USCViewerSettings::Get()->bLowCloudQuality, false, {},
+                               Args.IsValidIndex(1) && Args[1].Equals(TEXT("instant"), ESearchCase::IgnoreCase));
+    }));
 
 void USCViewerSubsystem::SetSpaceSunLux(float Lux)
 {
@@ -2022,9 +2032,16 @@ void USCViewerSubsystem::PollClientPanic()
     UE_LOGF(LogSCViewer, Error, "VIEWER_ARCHIVE_LOST %ls", *Error.ToString());
 }
 
+void USCViewerSubsystem::SetOutdoorsCaptureDriven(bool bDriven)
+{
+    bOutdoorsCaptureDriven = bDriven;
+    CaptureClock.Reset();
+    if (Outdoors) Outdoors->SetCaptureDriven(bDriven);
+}
+
 void USCViewerSubsystem::SyncOutdoorsForCapture(const FVector& Eye)
 {
-    if (Outdoors) Outdoors->UpdateView(Eye, /*bImmediateShelter=*/true);
+    if (Outdoors) Outdoors->UpdateView(Eye, /*bImmediateShelter=*/true, CaptureClock ? CaptureClock->ElapsedS : 0.0);
 }
 
 bool USCViewerSubsystem::Tick(float)

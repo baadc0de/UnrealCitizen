@@ -6,12 +6,14 @@
 #include "SCSkyPrecip.h"
 #include "SCSkyShelter.h"
 #include "SCViewerSettings.h"
+#include "Components/PostProcessComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "Misc/AutomationTest.h"
@@ -360,6 +362,161 @@ bool FSCWeatherRainTest::RunTest(const FString&)
         FSCSkyShelter::ZeroParameters(World);
     }
 
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCWeatherSnowTest, "SCBridge.Weather.Snow",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCWeatherSnowTest::RunTest(const FString&)
+{
+    const auto Snow = FSCOutdoors::ParseWeather(TEXT("snow"));
+    const auto Blizzard = FSCOutdoors::ParseWeather(TEXT("blizzard"));
+    if (!TestTrue(TEXT("snow and blizzard parse"), Snow.IsSet() && Blizzard.IsSet())) return false;
+    TestEqual(TEXT("snow follows the original four weather values"), uint8(*Snow), uint8(4));
+    TestEqual(TEXT("blizzard follows snow"), uint8(*Blizzard), uint8(5));
+
+    auto* Mpc = LoadObject<UMaterialParameterCollection>(nullptr, FSCSkyShelter::MpcPath);
+    if (!TestNotNull(TEXT("weather collection"), Mpc)) return false;
+    FPrecipTestWorld Env;
+    UWorld& World = *Env.World;
+    auto* Inst = World.GetParameterCollectionInstance(Mpc);
+    auto Amount = [&](const TCHAR* Name) {
+        float Value = -1.f;
+        Inst->GetScalarParameterValue(Name, Value);
+        return Value;
+    };
+    auto Tick = [&](FSCOutdoors& Outdoors, double Time) {
+        World.TimeSeconds = Time;
+        Outdoors.UpdateView(FVector(100, 200, 180));
+    };
+
+    FSCOutdoors Outdoors;
+    Outdoors.Enter(World, 0.0);
+    Outdoors.SetWeather(ESCSkyWeather::Storm, false);
+    Tick(Outdoors, 1.0);
+    const auto& Precip = Outdoors.GetSky().GetPrecip();
+    const int32 RainCount = Precip.GetDropCount();
+    TestTrue(TEXT("storm has drops"), RainCount > 0);
+    Outdoors.SetWeather(*Snow, false);
+    Tick(Outdoors, 14.0);
+    TestEqual(TEXT("snow uses the rain drop budget"), Precip.GetDropCount(), RainCount);
+    TestEqual(TEXT("snow has no splashes"), Precip.GetSplashCount(), 0);
+    TestEqual(TEXT("rain stops when snow starts"), Precip.GetEffectiveRainAmount(), 0.f);
+    TestTrue(TEXT("falling snow uses the shelter capture"), Outdoors.GetSky().GetShelter().IsActive());
+    TestEqual(TEXT("the common shelter gate rejects flakes below a roof"),
+              FSCSkyShelter::EvaluateSurfaceOpenness(1.f, 0.f, true, true, 180.f, 1.f), 0.f);
+    const float LightFall = Amount(TEXT("SnowIntensity"));
+    TestTrue(TEXT("light snowfall populates the field without activating the blizzard veil"), LightFall >= 0.65f && LightFall < 0.95f);
+    float Blend = 0.f, StreakLength = 0.f;
+    FSCSkyPrecip::ComputeFlightStreak(150.f, 3.f, Blend, StreakLength, true);
+    TestTrue(TEXT("at 150 m/s snow uses a short shutter-length streak"), Blend == 1.f && StreakLength >= 65.f && StreakLength <= 90.f);
+    const float ThinCover = Amount(TEXT("SnowAmount"));
+    TestTrue(TEXT("light snow accumulates thin cover"), ThinCover > 0.f && ThinCover < 0.5f);
+    if (auto* Field = Precip.GetRainMeshComponent(); TestNotNull(TEXT("snow uses the rain field"), Field))
+    {
+        auto* Style = CastChecked<UMaterialInstanceDynamic>(Field->GetMaterial(0));
+        TestEqual(TEXT("the field selects the flake shader"), Style->K2_GetScalarParameterValue(TEXT("SpriteShape")), 1.f);
+        const float Speed = Style->K2_GetScalarParameterValue(TEXT("FallSpeed"));
+        TestTrue(TEXT("snow falls at 1.5 to 2.5 m/s"), Speed >= 150.f && Speed <= 250.f);
+    }
+
+    Outdoors.SetWeather(*Blizzard, false);
+    Tick(Outdoors, 34.0);
+    TestTrue(TEXT("blizzard is denser and adds cover"),
+             Amount(TEXT("SnowIntensity")) > LightFall && Amount(TEXT("SnowAmount")) > ThinCover);
+    if (auto* Actor = Precip.GetActor(); TestNotNull(TEXT("the blizzard field is active"), Actor))
+        TestEqual(TEXT("blizzard adds a fog volume to the field"), TInlineComponentArray<UStaticMeshComponent*>(Actor).Num(), 2);
+    Outdoors.SetWeather(*Snow, false);
+    if (auto* Actor = Precip.GetActor(); TestNotNull(TEXT("the light snow field is active"), Actor))
+        TestEqual(TEXT("light snow releases the blizzard fog volume"), TInlineComponentArray<UStaticMeshComponent*>(Actor).Num(), 1);
+    Outdoors.SetWeather(ESCSkyWeather::Storm, false);
+    Tick(Outdoors, 35.0);
+    TestEqual(TEXT("snow stops when rain returns"), Amount(TEXT("SnowIntensity")), 0.f);
+    TestTrue(TEXT("rain returns with snow still on the ground"),
+             Precip.GetEffectiveRainAmount() > 0.f && Amount(TEXT("SnowAmount")) > 0.f);
+    Outdoors.SetWeather(ESCSkyWeather::Deck, false);
+    const float BeforeMelt = Amount(TEXT("SnowAmount"));
+    Tick(Outdoors, 55.0);
+    TestTrue(TEXT("snow melts gradually"), Amount(TEXT("SnowAmount")) > 0.f && Amount(TEXT("SnowAmount")) < BeforeMelt);
+    Tick(Outdoors, 300.0);
+    TestEqual(TEXT("snow melts fully"), Amount(TEXT("SnowAmount")), 0.f);
+    TestFalse(TEXT("dry weather releases the field"), Precip.IsActive());
+    Inst->SetScalarParameterValue(TEXT("SnowAmount"), 0.13f);
+    Tick(Outdoors, 301.0);
+    TestEqual(TEXT("steady dry leaves weather parameters untouched"), Amount(TEXT("SnowAmount")), 0.13f);
+    FSCSkyShelter::ZeroParameters(&World);
+
+    Outdoors.SetWeather(*Blizzard, true);
+    Tick(Outdoors, 400.0);
+    TestFalse(TEXT("Low has no snow particles or shelter capture"),
+              Precip.IsActive() || Outdoors.GetSky().GetShelter().IsActive());
+    TestEqual(TEXT("Low leaves ground snow off"), Amount(TEXT("SnowAmount")), 0.f);
+    auto* Exposure = Outdoors.GetGround()->FindComponentByClass<UPostProcessComponent>();
+    if (TestNotNull(TEXT("Outdoors has a weather exposure volume"), Exposure))
+    {
+        TestFalse(TEXT("Low has no exposure for snow that it does not show"), Exposure->bEnabled);
+        const auto Storm = [&](bool bLow) {
+            Outdoors.SetWeather(ESCSkyWeather::Storm, bLow, {}, true);
+            Tick(Outdoors, 400.0);
+            return Exposure->bEnabled ? Exposure->Settings.AutoExposureBias : USCViewerSettings::Get()->ExposureBias;
+        };
+        const float Low = Storm(true);
+        TestTrue(TEXT("a storm is dark at Low too"), Low < USCViewerSettings::Get()->ExposureBias - 1.f);
+        TestEqual(TEXT("and as dark as at Default"), Low, Storm(false));
+        Outdoors.SetWeather(*Blizzard, true);
+        Tick(Outdoors, 400.0);
+    }
+    Outdoors.SetWeather(ESCSkyWeather::Clear, false);
+    Tick(Outdoors, 400.0);
+    TestEqual(TEXT("switching Low blizzard to Default clear exposes no hidden snow"), Amount(TEXT("SnowAmount")), 0.f);
+
+    Outdoors.SetWeather(*Blizzard, false);
+    Tick(Outdoors, 400.0);
+    if (Exposure)
+        TestFalse(TEXT("blizzard starts without jumping to full exposure"), Exposure->bEnabled);
+    // What the picture gets, in stops: the volume's share of its bias.
+    const auto Applied = [&] {
+        return Exposure && Exposure->bEnabled
+            ? Exposure->BlendWeight * (Exposure->Settings.AutoExposureBias - USCViewerSettings::Get()->ExposureBias) : 0.f;
+    };
+    double Now = 410.0;
+    for (const ESCSkyWeather Next : {ESCSkyWeather::Clear, ESCSkyWeather::Broken, ESCSkyWeather::Storm})
+    {
+        Outdoors.SetWeather(*Blizzard, false, {}, true);
+        TestEqual(TEXT("instant blizzard fills cover"), Amount(TEXT("SnowAmount")), 1.f);
+        Outdoors.SetSun(55.f, 0.f);
+        Tick(Outdoors, Now);
+        const float Before = Applied();
+        TestTrue(TEXT("full snow in daylight brightens"), Before > 1.5f);
+        Outdoors.SetWeather(Next, false);
+        Tick(Outdoors, Now += 0.05);
+        TestNearlyEqual(TEXT("leaving blizzard does not jump"), Applied(), Before, 0.21f); // two stops a second for each share
+        Tick(Outdoors, Now += 5.0);
+        if (Next == ESCSkyWeather::Clear) TestTrue(TEXT("lying snow keeps its exposure under a clear sky"), Applied() > 0.9f);
+        Now += 1.0;
+    }
+    Outdoors.SetWeather(ESCSkyWeather::Clear, false, {}, true);
+    TestEqual(TEXT("instant clear removes cover"), Amount(TEXT("SnowAmount")), 0.f);
+
+    Outdoors.SetWeather(*Snow, false);
+    Outdoors.SetCaptureDriven(true);
+    World.TimeSeconds += 8.53;
+    Outdoors.UpdateView(FVector(100, 200, 180), true, 0.0);
+    TestEqual(TEXT("render warm-up advances neither snow nor the weather clock"), Amount(TEXT("SnowAmount")), 0.f);
+    const float WarmWeatherTime = Amount(TEXT("WeatherTime"));
+    World.TimeSeconds += 8.53;
+    Outdoors.UpdateView(FVector(100, 200, 180), true, 0.0);
+    TestEqual(TEXT("a second warm-up sample keeps the weather clock frozen"), Amount(TEXT("WeatherTime")), WarmWeatherTime);
+    Outdoors.UpdateView(FVector(100, 200, 180), true, 1.0);
+    TestNearlyEqual(TEXT("one second of capture time adds one second of snow"), Amount(TEXT("SnowAmount")), 0.025f, 1e-4f);
+    const float CapturedWeatherTime = Amount(TEXT("WeatherTime"));
+    TestNearlyEqual(TEXT("weather shader animation uses the same capture second"), CapturedWeatherTime, WarmWeatherTime + 1.f, 1e-4f);
+    World.TimeSeconds += 3.;
+    Outdoors.UpdateView(FVector(100, 200, 180), true, 1.0);
+    TestNearlyEqual(TEXT("a held frame adds no snow"), Amount(TEXT("SnowAmount")), 0.025f, 1e-4f);
+    Outdoors.SetCaptureDriven(false);
+    Tick(Outdoors, World.TimeSeconds + 1.0);
+    TestNearlyEqual(TEXT("resuming live weather adds only the new world second"), Amount(TEXT("SnowAmount")), 0.05f, 1e-4f);
     return true;
 }
 
