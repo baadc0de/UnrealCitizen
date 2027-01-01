@@ -20,6 +20,7 @@ struct UNREALCITIZEN_API FUCPlanetTilePlacement
     /** Surface grid spacing (metres) and quad count along one side (for FSCTerrainLayerAtlas CPD). */
     float StepM = 0.0f;
     int32 Quads = 0;
+    bool bGroundHasShore = false;
 };
 
 namespace UCPlanetTileMesh
