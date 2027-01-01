@@ -15,6 +15,7 @@
 #include "MaterialDomain.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "ReferenceSkeleton.h"
 #if WITH_EDITOR // for the test that saves a level
 #include "Engine/Level.h"
 #include "HAL/FileManager.h"
@@ -247,6 +248,42 @@ bool FSCPlayerLadderFootsteps::RunTest(const FString&)
     TestEqual(TEXT("a climb action emits no walking contact"), Plants(true, false), 0);
     TestEqual(TEXT("a mount action with a ground base emits no walking contact"), Plants(true, true), 0);
     TestEqual(TEXT("an airborne locomotion pose emits no walking contact"), Plants(false, false), 0);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlayerStepTravelTest, "SCBridge.Audio.StepTravel",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPlayerStepTravelTest::RunTest(const FString&)
+{
+    FSCPlayerKit Kit;
+    Kit.RootMotionBone = TEXT("Root");
+    Kit.CameraBone = TEXT("Eye");
+    FReferenceSkeleton Ref;
+    {
+        FReferenceSkeletonModifier Bones(Ref, nullptr);
+        Bones.Add(FMeshBoneInfo(TEXT("Root"), TEXT("Root"), INDEX_NONE), FTransform(FRotator(-90, 0, 0)));
+        Bones.Add(FMeshBoneInfo(TEXT("Eye"), TEXT("Eye"), 0), FTransform::Identity);
+    }
+    auto& State = Kit.States.AddDefaulted_GetRef();
+    State.Stance = FSCPlayerAnimator::StandTag;
+    State.bFirstPerson = true;
+    auto& Motion = State.Fragments.AddDefaulted_GetRef();
+    Motion.Fragment = FSCPlayerAnimator::MoveFragment;
+    Motion.Layers.AddDefaulted_GetRef().BlendSpace = TEXT("reverse");
+    auto& Space = Kit.BlendSpaces.Add(TEXT("reverse"));
+    Space.Dimensions = {{TEXT("MoveSpeed"), 1, 3}, {TEXT("TravelAngle"), -UE_PI, UE_PI}};
+    Space.Examples = {{TEXT("walk"), {1, UE_PI}}, {TEXT("walk"), {3, UE_PI}}};
+    Space.Faces = {{0, 1}};
+    auto Clip = MakeShared<FSCPlayerClip>();
+    Clip->Duration = 1.f;
+    FSCPlayerAnimator Animator;
+    FString Error;
+    if (!TestTrue(TEXT("initialize the synthetic animator"), Animator.Init(Kit, Ref, {{TEXT("walk"), Clip}}, Error))) return false;
+    FSCAnimatorInput Input;
+    Input.Speed = 2.f;
+    Input.TravelAngle = UE_HALF_PI; // the space can only play its authored backward examples
+    Animator.Tick(Input);
+    TestTrue(TEXT("step contact uses the backward clip direction"), Animator.FootTravelDirection().Dot(Animator.Forward()) < -.99);
     return !HasAnyErrors();
 }
 

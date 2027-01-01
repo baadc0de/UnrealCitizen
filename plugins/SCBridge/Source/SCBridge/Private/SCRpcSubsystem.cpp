@@ -59,7 +59,40 @@
 #include "UObject/Package.h"
 #include "UObject/UObjectArray.h"
 #include "UnrealClient.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#endif
 #include <atomic>
+
+namespace
+{
+void AddPlayerKitActivity(USCViewerSubsystem::EPlayerKitState State, TArray<FString>& Reasons)
+{
+    using E = USCViewerSubsystem::EPlayerKitState;
+    if (State > E::None && State < E::Ready) Reasons.Add(TEXT("player_kit"));
+}
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRpcPlayerKitIdleTest, "SCBridge.Rpc.PlayerKitIdle", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCRpcPlayerKitIdleTest::RunTest(const FString&)
+{
+    using E = USCViewerSubsystem::EPlayerKitState;
+    for (const E State : {E::Exporting, E::Parsing, E::Importing, E::Clips, E::Streaming})
+    {
+        TArray<FString> Reasons;
+        AddPlayerKitActivity(State, Reasons);
+        TestTrue(TEXT("an in-flight body keeps idle waiting"), Reasons.Contains(TEXT("player_kit")));
+    }
+    for (const E State : {E::None, E::Ready, E::Failed})
+    {
+        TArray<FString> Reasons;
+        AddPlayerKitActivity(State, Reasons);
+        TestTrue(TEXT("a terminal or unrequested body leaves idle available"), Reasons.IsEmpty());
+    }
+    return !HasAnyErrors();
+}
+#endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCRpc, Log, All);
 
@@ -282,6 +315,7 @@ private:
             if (V->IsSpawningVehicles()) Out.Add(TEXT("vehicle_spawning"));
             if (V->IsEnvironmentLoading()) Out.Add(TEXT("environment"));
             if (V->GetArchiveState() == ESCArchiveState::Opening) Out.Add(TEXT("archive"));
+            AddPlayerKitActivity(V->GetPlayerKitState(), Out);
         }
         if (Renderer.IsBusy()) Out.Add(TEXT("rendering"));
         double Speed = 0;
