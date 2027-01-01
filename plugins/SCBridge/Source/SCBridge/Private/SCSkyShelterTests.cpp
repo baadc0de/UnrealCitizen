@@ -409,6 +409,31 @@ bool FSCWeatherShelterTest::RunTest(const FString&)
     TickView(FVector(260, 0, 180), 13.65);
     TestEqual(TEXT("crossing 2.5 m snap step triggers immediate recapture"), Shelter.GetCaptureCount(), BeforeSnap + 1);
     TestTrue(TEXT("origin snapped to 2.5 m grid"), Shelter.GetBasis().Origin.Equals(FVector(250, 0, 0), 1.0));
+    TestEqual(TEXT("game path move asks for deferred capture"), int32(Shelter.GetLastCaptureRequest()),
+              int32(FSCSkyShelter::ECaptureRequest::Deferred));
+
+    // Capture path vs ordinary game path: offline /render asks for immediate CaptureScene() after moving > 1 cell
+    // and asks for nothing without a move; the game path stays deferred.
+    const int32 BeforeCapturePath = Shelter.GetCaptureCount();
+    World->TimeSeconds = 13.70;
+    Outdoors.UpdateView(FVector(260, 0, 180), /*bImmediateShelter=*/true);
+    TestEqual(TEXT("capture path without move does not recapture"), Shelter.GetCaptureCount(), BeforeCapturePath);
+    TestEqual(TEXT("capture path without move asks for nothing"), int32(Shelter.GetLastCaptureRequest()),
+              int32(FSCSkyShelter::ECaptureRequest::None));
+    World->TimeSeconds = 13.75;
+    Outdoors.UpdateView(FVector(820, 0, 180), /*bImmediateShelter=*/true); // > 2 snap cells (560 cm)
+    TestEqual(TEXT("capture path move of > 1 cell recaptures once"), Shelter.GetCaptureCount(), BeforeCapturePath + 1);
+    TestEqual(TEXT("capture path move of > 1 cell asks for immediate capture"), int32(Shelter.GetLastCaptureRequest()),
+              int32(FSCSkyShelter::ECaptureRequest::Immediate));
+    World->TimeSeconds = 13.77;
+    Outdoors.UpdateView(FVector(820, 0, 180), /*bImmediateShelter=*/true);
+    TestEqual(TEXT("capture path repeat at same cell does not recapture"), Shelter.GetCaptureCount(), BeforeCapturePath + 1);
+    TestEqual(TEXT("capture path repeat at same cell asks for nothing"), int32(Shelter.GetLastCaptureRequest()),
+              int32(FSCSkyShelter::ECaptureRequest::None));
+    TickView(FVector(1380, 0, 180), 13.80); // game path move of > 2 cells
+    TestEqual(TEXT("game path move of > 1 cell recaptures once"), Shelter.GetCaptureCount(), BeforeCapturePath + 2);
+    TestEqual(TEXT("game path move of > 1 cell stays deferred"), int32(Shelter.GetLastCaptureRequest()),
+              int32(FSCSkyShelter::ECaptureRequest::Deferred));
 
     // 10 abrupt camera cuts recapture cleanly.
     const int32 BeforeCuts = Shelter.GetCaptureCount();

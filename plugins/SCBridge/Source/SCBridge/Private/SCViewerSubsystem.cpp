@@ -1957,7 +1957,7 @@ void USCViewerSubsystem::PollClientPanic()
 
 void USCViewerSubsystem::SyncOutdoorsForCapture(const FVector& Eye)
 {
-    if (Outdoors) Outdoors->UpdateView(Eye);
+    if (Outdoors) Outdoors->UpdateView(Eye, /*bImmediateShelter=*/true);
 }
 
 bool USCViewerSubsystem::Tick(float)

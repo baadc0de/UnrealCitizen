@@ -295,9 +295,9 @@ void FSCSky::UpdateWeather(const FSCSkyWeatherState& Weather)
     }
 }
 
-void FSCSky::UpdateView(const FVector& Position)
+void FSCSky::UpdateView(const FVector& Position, bool bImmediateShelter)
 {
-    Shelter.UpdateView(Position);
+    Shelter.UpdateView(Position, -1.0, bImmediateShelter);
     Precip.UpdateView(Position);
 }
 

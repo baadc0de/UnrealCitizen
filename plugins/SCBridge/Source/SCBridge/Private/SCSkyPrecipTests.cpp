@@ -309,6 +309,57 @@ bool FSCWeatherRainTest::RunTest(const FString&)
     TestNearlyEqual(TEXT("reported rain is 0 in hangar"), FSCSkyPrecip::GetReportedRainAmount(), 0.f, 1e-5f);
     FSCSkyPrecip::SetRainOverride({});
 
+    // 6. Dry steady-state updates return early without loading MPC_SCWeather or rewriting parameters.
+    {
+        auto SetSentinel = [&](const FLinearColor& Value) {
+            if (auto* Inst = Mpc ? World->GetParameterCollectionInstance(Mpc) : nullptr)
+            {
+                Inst->SetVectorParameterValue(TEXT("WeatherCamVel"), Value);
+                Inst->SetVectorParameterValue(TEXT("WeatherSkyAmbient"), Value);
+            }
+        };
+        const FLinearColor Sentinel(1.f, 2.f, 3.f, 4.f);
+        FSCSkyPrecip Standalone;
+        FSCSkyState DryState;
+        DryState.bOn = true;
+        DryState.Clouds.Weather = ESCSkyWeather::Clear;
+        Standalone.Apply(*World, DryState);
+
+        SetSentinel(Sentinel);
+        Standalone.UpdateWeather(*World, DryState.Weather);
+        TestTrue(TEXT("initial dry update does not touch WeatherCamVel"),
+                 PrecipMpcVector(World, TEXT("WeatherCamVel")).Equals(Sentinel, 1e-5f));
+        TestTrue(TEXT("initial dry update does not touch WeatherSkyAmbient"),
+                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(Sentinel, 1e-5f));
+
+        FSCSkyWeatherState StormWeather;
+        StormWeather.RainIntensity = 1.f;
+        StormWeather.SkyAmbient = FLinearColor(12.f, 14.f, 16.f, 0.f);
+        Standalone.UpdateWeather(*World, StormWeather);
+        TestTrue(TEXT("standalone storm activates precip"), Standalone.IsActive());
+        TestTrue(TEXT("storm pushes WeatherSkyAmbient"),
+                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(StormWeather.SkyAmbient, 1e-4f));
+
+        // Transition Storm -> Dry clears actors and resets both parameters once.
+        Standalone.UpdateWeather(*World, DryState.Weather);
+        TestFalse(TEXT("transition to dry deactivates precip"), Standalone.IsActive());
+        TestTrue(TEXT("transition to dry zeroes WeatherCamVel"),
+                 PrecipMpcVector(World, TEXT("WeatherCamVel")).Equals(FLinearColor(0.f, 0.f, 0.f, 0.f), 1e-5f));
+        TestTrue(TEXT("transition to dry zeroes WeatherSkyAmbient"),
+                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(FLinearColor(0.f, 0.f, 0.f, 0.f), 1e-5f));
+
+        // Subsequent dry updates return early and leave MPC untouched.
+        SetSentinel(Sentinel);
+        Standalone.UpdateWeather(*World, DryState.Weather);
+        TestTrue(TEXT("subsequent dry update skips WeatherCamVel write"),
+                 PrecipMpcVector(World, TEXT("WeatherCamVel")).Equals(Sentinel, 1e-5f));
+        TestTrue(TEXT("subsequent dry update skips WeatherSkyAmbient write"),
+                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(Sentinel, 1e-5f));
+
+        Standalone.Remove();
+        FSCSkyShelter::ZeroParameters(World);
+    }
+
     return true;
 }
 

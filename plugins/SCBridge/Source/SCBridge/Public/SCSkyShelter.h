@@ -94,12 +94,16 @@ public:
 
     ~FSCSkyShelter() { Remove(); }
 
+    /** Kind of scene capture requested by the most recent UpdateView call. */
+    enum class ECaptureRequest : uint8 { None, Deferred, Immediate };
+
     /** Called by FSCSky::Apply on behalf of the active weather. Zeroes MPC_SCWeather and removes capture when inactive. */
     void Apply(UWorld& World, const FSCSkyState& State);
     /** Updates live weather amounts (wetness, rain, time) without re-applying clouds/sun/rays. */
     void UpdateWeather(UWorld& World, const FSCSkyWeatherState& Weather);
-    /** Called every view tick while a sky is installed; NowSec < 0 reads World.GetTimeSeconds(). */
-    void UpdateView(const FVector& ViewPosition, double NowSec = -1.0);
+    /** Called every view tick while a sky is installed; NowSec < 0 reads World.GetTimeSeconds().
+     *  bImmediateCapture is for offline /render frames so RT_SC_SkyShelter matches the new origin before frame captures run. */
+    void UpdateView(const FVector& ViewPosition, double NowSec = -1.0, bool bImmediateCapture = false);
     /** Destroys capture actor, exterior glass proxies and debug overlay, and zeroes MPC_SCWeather. */
     void Remove();
 
@@ -115,6 +119,7 @@ public:
     UTextureRenderTarget2D* GetRenderTarget() const { return RenderTarget.Get(); }
     UPostProcessComponent* GetDebugPostProcess() const { return DebugOverlay.Get(); }
     int32 GetCaptureCount() const { return CaptureCount; }
+    ECaptureRequest GetLastCaptureRequest() const { return LastCaptureRequest; }
     int32 GetGlassProxyCount() const { return GlassProxies.Num(); }
 
     /** Puddle roughness floor for the given sg.ReflectionQuality (0..4) and weather low flag; degrades below Epic (@3). */
@@ -147,7 +152,7 @@ private:
     void SyncGlassProxies(UWorld& World);
     void DestroyGlassProxies();
     uint64 ComputeVehicleFingerprint(UWorld& World, const FSCSkyShelterBasis& Window) const;
-    void TriggerCapture(UWorld& World, const FVector& SnappedOrigin, const FVector& Up, double NowSec);
+    void TriggerCapture(UWorld& World, const FVector& SnappedOrigin, const FVector& Up, double NowSec, bool bImmediateCapture);
     void PushParameters(UWorld& World, bool bActive) const;
     void ApplyDebugOverlay(UWorld& World, bool bShow);
 
@@ -165,6 +170,7 @@ private:
     uint64 LastVehicleHash = 0;
     double LastCaptureTimeSec = -1e9;
     int32 CaptureCount = 0;
+    ECaptureRequest LastCaptureRequest = ECaptureRequest::None;
     bool bSkyOn = false;
     bool bHasView = false;
     bool bCaptureActive = false;

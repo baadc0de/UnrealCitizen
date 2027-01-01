@@ -165,7 +165,7 @@ void FSCOutdoors::SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double>
             Exposure->bEnabled = WeatherExposureBias[uint8(Weather)] != 0;
 }
 
-void FSCOutdoors::UpdateView(const FVector& Position)
+void FSCOutdoors::UpdateView(const FVector& Position, bool bImmediateShelter)
 {
     if (AActor* Actor = Ground.Get(); Actor && Actor->GetWorld())
     {
@@ -184,7 +184,7 @@ void FSCOutdoors::UpdateView(const FVector& Position)
         SkyState.Weather.bNeedsShelter = bRaining || SkyState.Weather.Wetness > 0.001f || SkyState.Weather.RainIntensity > 0.001f;
         Sky.UpdateWeather(SkyState.Weather);
     }
-    Sky.UpdateView(Position);
+    Sky.UpdateView(Position, bImmediateShelter);
     const float Bias = WeatherExposureBias[uint8(SkyState.Clouds.Weather)];
     if (Bias == 0) return;
     if (AActor* Actor = Ground.Get())

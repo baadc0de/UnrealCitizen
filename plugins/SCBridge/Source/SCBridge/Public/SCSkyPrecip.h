@@ -103,7 +103,7 @@ private:
     void EnsureActors(UWorld& World, int32 DropCount, int32 SplashCount);
     void DestroyActors();
     void ApplyStyleToMaterials(float RainAmount);
-    void PushCameraVelocity(UWorld& World) const;
+    void PushCameraVelocity(UWorld& World);
 
     TWeakObjectPtr<UWorld> Installed;
     TWeakObjectPtr<AActor> PrecipActor;
@@ -123,4 +123,5 @@ private:
     int32 ActiveSplashCount = 0;
     bool bSkyOn = false;
     bool bHasView = false;
+    bool bParametersPushed = false;
 };

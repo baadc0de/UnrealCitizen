@@ -347,6 +347,11 @@ void FSCSkyPrecip::EnsureActors(UWorld& World, int32 DropCount, int32 SplashCoun
 
 void FSCSkyPrecip::DestroyActors()
 {
+    const bool bHasObjects = PrecipActor.IsValid() || RainComp.IsValid() || SplashComp.IsValid() || RainMesh.IsValid() ||
+                             SplashMesh.IsValid() || RainMid.IsValid() || SplashMid.IsValid() || ActiveDropCount != 0 ||
+                             ActiveSplashCount != 0;
+    if (!bHasObjects && !bParametersPushed) return;
+
     if (AActor* Actor = PrecipActor.Get())
     {
         if (Actor->GetWorld() && !Actor->GetWorld()->bIsTearingDown) Actor->Destroy();
@@ -361,14 +366,18 @@ void FSCSkyPrecip::DestroyActors()
     ActiveDropCount = 0;
     ActiveSplashCount = 0;
     SmoothedCamVelCmS = FVector::ZeroVector;
-    if (UWorld* World = Installed.Get(); World && !World->bIsTearingDown)
+    if (bParametersPushed)
     {
-        auto* Mpc = LoadObject<UMaterialParameterCollection>(nullptr, FSCSkyShelter::MpcPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
-        if (auto* Inst = Mpc ? World->GetParameterCollectionInstance(Mpc) : nullptr)
+        if (UWorld* World = Installed.Get(); World && !World->bIsTearingDown)
         {
-            Inst->SetVectorParameterValue(TEXT("WeatherCamVel"), FLinearColor(0.f, 0.f, 0.f, 0.f));
-            Inst->SetVectorParameterValue(TEXT("WeatherSkyAmbient"), FLinearColor(0.f, 0.f, 0.f, 0.f));
+            auto* Mpc = LoadObject<UMaterialParameterCollection>(nullptr, FSCSkyShelter::MpcPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+            if (auto* Inst = Mpc ? World->GetParameterCollectionInstance(Mpc) : nullptr)
+            {
+                Inst->SetVectorParameterValue(TEXT("WeatherCamVel"), FLinearColor(0.f, 0.f, 0.f, 0.f));
+                Inst->SetVectorParameterValue(TEXT("WeatherSkyAmbient"), FLinearColor(0.f, 0.f, 0.f, 0.f));
+            }
         }
+        bParametersPushed = false;
     }
 }
 
@@ -392,7 +401,7 @@ void FSCSkyPrecip::ApplyStyleToMaterials(float RainAmount)
     }
 }
 
-void FSCSkyPrecip::PushCameraVelocity(UWorld& World) const
+void FSCSkyPrecip::PushCameraVelocity(UWorld& World)
 {
     auto* Mpc = LoadObject<UMaterialParameterCollection>(nullptr, FSCSkyShelter::MpcPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
     auto* Inst = Mpc ? World.GetParameterCollectionInstance(Mpc) : nullptr;
@@ -401,6 +410,7 @@ void FSCSkyPrecip::PushCameraVelocity(UWorld& World) const
                                   FLinearColor(float(SmoothedCamVelCmS.X), float(SmoothedCamVelCmS.Y),
                                                float(SmoothedCamVelCmS.Z), float(SmoothedCamVelCmS.Length())));
     Inst->SetVectorParameterValue(TEXT("WeatherSkyAmbient"), WeatherState.SkyAmbient);
+    bParametersPushed = true;
 }
 
 void FSCSkyPrecip::UpdateView(const FVector& CameraPosition, double NowSec)
@@ -451,6 +461,7 @@ void FSCSkyPrecip::Remove()
     DestroyActors();
     Installed.Reset();
     WeatherState = {};
+    SmoothedCamVelCmS = FVector::ZeroVector;
     bSkyOn = false;
     bHasView = false;
     LastViewTimeSec = -1.0;
