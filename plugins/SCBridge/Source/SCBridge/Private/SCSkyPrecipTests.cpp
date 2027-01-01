@@ -405,6 +405,10 @@ bool FSCWeatherSnowTest::RunTest(const FString&)
     TestEqual(TEXT("the common shelter gate rejects flakes below a roof"),
               FSCSkyShelter::EvaluateSurfaceOpenness(1.f, 0.f, true, true, 180.f, 1.f), 0.f);
     const float LightFall = Amount(TEXT("SnowIntensity"));
+    TestTrue(TEXT("light snowfall populates the field without activating the blizzard veil"), LightFall >= 0.65f && LightFall < 0.95f);
+    float Blend = 0.f, StreakLength = 0.f;
+    FSCSkyPrecip::ComputeFlightStreak(150.f, 3.f, Blend, StreakLength, true);
+    TestTrue(TEXT("at 150 m/s snow uses a short shutter-length streak"), Blend == 1.f && StreakLength >= 65.f && StreakLength <= 90.f);
     const float ThinCover = Amount(TEXT("SnowAmount"));
     TestTrue(TEXT("light snow accumulates thin cover"), ThinCover > 0.f && ThinCover < 0.5f);
     if (auto* Field = Precip.GetRainMeshComponent(); TestNotNull(TEXT("snow uses the rain field"), Field))
@@ -419,6 +423,11 @@ bool FSCWeatherSnowTest::RunTest(const FString&)
     Tick(Outdoors, 34.0);
     TestTrue(TEXT("blizzard is denser and adds cover"),
              Amount(TEXT("SnowIntensity")) > LightFall && Amount(TEXT("SnowAmount")) > ThinCover);
+    if (auto* Actor = Precip.GetActor(); TestNotNull(TEXT("the blizzard field is active"), Actor))
+        TestEqual(TEXT("blizzard adds a fog volume to the field"), TInlineComponentArray<UStaticMeshComponent*>(Actor).Num(), 2);
+    Outdoors.SetWeather(*Snow, false);
+    if (auto* Actor = Precip.GetActor(); TestNotNull(TEXT("the light snow field is active"), Actor))
+        TestEqual(TEXT("light snow releases the blizzard fog volume"), TInlineComponentArray<UStaticMeshComponent*>(Actor).Num(), 1);
     Outdoors.SetWeather(ESCSkyWeather::Storm, false);
     Tick(Outdoors, 35.0);
     TestEqual(TEXT("snow stops when rain returns"), Amount(TEXT("SnowIntensity")), 0.f);

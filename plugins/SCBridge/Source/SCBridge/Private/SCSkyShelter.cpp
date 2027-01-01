@@ -255,6 +255,29 @@ struct SCWetUtil
         float sh = topOff - d;
         return smoothstep(-bias - 4.0, -bias + 2.0, h - sh);
     }
+
+    float hullOpen(Texture2D tex, SamplerState samp, float2 uv, float h, float3 face,
+                   float3 right, float3 forward, float3 up, float invWidth, float topOff, float bias)
+    {
+        float2 t = uv * 512.0 - 0.5;
+        float2 center = floor(t + 0.5);
+        float2 gradient = -float2(dot(face, right), dot(face, forward)) / max(0.30, dot(face, up));
+        float texelCm = rcp(512.0 * invWidth);
+        float open = 0.0, sum = 0.0;
+        [unroll] for (int y = -1; y <= 1; ++y)
+        {
+            [unroll] for (int x = -1; x <= 1; ++x)
+            {
+                float2 at = center + float2(x, y);
+                float2 delta = at - t;
+                float2 w = saturate(1.0 - abs(delta) / 1.5);
+                float slopeH = h + dot(delta * texelCm, gradient);
+                open += w.x * w.y * sampleOpen(tex, samp, (at + 0.5) / 512.0, slopeH, topOff, bias);
+                sum += w.x * w.y;
+            }
+        }
+        return open / sum;
+    }
     float2 rippleSlope(float2 xyCm, float cellCm, int period, float timeS, float seed)
     {
         float2 g = xyCm / cellCm;
@@ -339,17 +362,14 @@ if (Wetness > 0.001 && ShelterActive > 0.5)
         float effBias = ShelterBias + slopeTan * 12.5;
         if (Ship > 0.5)
         {
-            // On ship meshes, sample unwarped so closed holds and cockpits never leak across thin hull walls.
-            float centerOpen = U.sampleOpen(ShelterTex, ShelterTexSampler, uv, h, ShelterTopOffset, effBias);
-            float2 tc = uv * 512.0 - 0.5;
-            float2 i0 = floor(tc);
-            float2 f = frac(tc);
-            float o00 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(0.5, 0.5)) / 512.0, h, ShelterTopOffset, effBias);
-            float o10 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(1.5, 0.5)) / 512.0, h, ShelterTopOffset, effBias);
-            float o01 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(0.5, 1.5)) / 512.0, h, ShelterTopOffset, effBias);
-            float o11 = U.sampleOpen(ShelterTex, ShelterTexSampler, (i0 + float2(1.5, 1.5)) / 512.0, h, ShelterTopOffset, effBias);
-            float fineRaw = lerp(lerp(o00, o10, f.x), lerp(o01, o11, f.x), f.y);
-            fineOpen = upDot < -0.15 ? 0.0 : lerp(fineRaw, min(fineRaw, centerOpen), levelMask);
+            float3 face = normalize(Parameters.TangentToWorld[2]);
+            float3 shifted = RelPos + face * 2.0;
+            float2 faceUV = float2(dot(shifted, ShelterRight.xyz), dot(shifted, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
+            float faceH = dot(shifted, ShelterUp.xyz);
+            float softOpen = U.hullOpen(ShelterTex, ShelterTexSampler, faceUV, faceH, face,
+                                        ShelterRight.xyz, ShelterForward.xyz, ShelterUp.xyz,
+                                        ShelterInvWidth, ShelterTopOffset, effBias);
+            fineOpen = upDot < -0.15 ? 0.0 : smoothstep(0.12, 0.94, softOpen);
             dampOpen = fineOpen;
         }
         else
@@ -424,53 +444,75 @@ float snowR = Roughness;
 {
     float3 faceN = normalize(Parameters.TangentToWorld[2]);
     float slope = dot(faceN, ShelterUp.xyz);
-    float slopeCover = smoothstep(0.08, 0.92, slope);
+    float slopeCover = smoothstep(0.08, 0.71, slope);
     if (slopeCover > 0.001)
     {
-        float2 uv = float2(dot(RelPos, ShelterRight.xyz), dot(RelPos, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
-        // Blend the edge over a wider patch on the ground than on thin hull panels.
-        float grid = Ship > 0.5 ? 512.0 : 256.0;
-        float2 texel = uv * grid - 0.5;
-        float2 f = frac(texel);
-        float2 o = (floor(texel) + 0.5) / grid;
-        float h = dot(RelPos, ShelterUp.xyz);
-        float bias = ShelterBias + (1.0 - slope) * 10.0;
-        float o00 = U.sampleOpen(ShelterTex, ShelterTexSampler, o, h, ShelterTopOffset, bias);
-        float o10 = U.sampleOpen(ShelterTex, ShelterTexSampler, o + float2(1, 0) / grid, h, ShelterTopOffset, bias);
-        float o01 = U.sampleOpen(ShelterTex, ShelterTexSampler, o + float2(0, 1) / grid, h, ShelterTopOffset, bias);
-        float o11 = U.sampleOpen(ShelterTex, ShelterTexSampler, o + float2(1, 1) / grid, h, ShelterTopOffset, bias);
-        float open = lerp(lerp(o00, o10, f.x), lerp(o01, o11, f.x), f.y);
-        if (Ship > 0.5) open = smoothstep(0.25, 0.95, open);
+        float3 pos = RelPos + faceN * 3.0;
+        float2 uv = float2(dot(pos, ShelterRight.xyz), dot(pos, ShelterForward.xyz)) * ShelterInvWidth + 0.5;
+        float h = dot(pos, ShelterUp.xyz);
+        float2 wind = float2(dot(WeatherWind.xyz, ShelterRight.xyz), dot(WeatherWind.xyz, ShelterForward.xyz));
+        float2 along = normalize(wind + float2(0.001, 0.0));
+        float2 across = float2(-along.y, along.x);
+        float2 grainPos = pXY + float2(pH, -pH) * Ship;
+        float grainFade = 1.0 - smoothstep(0.48, 2.4, footMax);
+        float fine = grainFade > 0.001 ? (U.noise2(grainPos / 4.0, 16384) - 0.5) * grainFade : 0.0;
+        float powderFade = 1.0 - smoothstep(3.0, 14.0, footMax);
+        float powder = powderFade > 0.001 ? (U.noise2(grainPos / 16.0, 4096) - 0.5) * powderFade : 0.0;
+        float open;
+        if (Ship > 0.5)
+        {
+            float2 jitter = (float2(powder, fine) * 0.9) / 512.0;
+            open = U.hullOpen(ShelterTex, ShelterTexSampler, uv + jitter, h, faceN,
+                              ShelterRight.xyz, ShelterForward.xyz, ShelterUp.xyz,
+                              ShelterInvWidth, ShelterTopOffset, ShelterBias + 4.0);
+            open = smoothstep(0.14, 0.95, open);
+        }
+        else
+        {
+            // A tent filter across the roof boundary. Shift it upwind so the windward rim extends farther.
+            float2 spacing = float2(66.0, 58.0);
+            float2 shift = float2(-21.0, 0.0) + float2(powder, fine) * 28.0;
+            float2 grid = (float2(dot(pXY, along), dot(pXY, across)) + shift) / spacing;
+            float2 closest = floor(grid + 0.5);
+            float sum = 0.0;
+            open = 0.0;
+            [unroll] for (int y = -1; y <= 1; ++y)
+            {
+                [unroll] for (int x = -1; x <= 1; ++x)
+                {
+                    float2 delta = closest + float2(x, y) - grid;
+                    float2 w = saturate(1.0 - abs(delta) / 1.5);
+                    float2 cm = delta * spacing + shift;
+                    float2 sampleUV = uv + (along * cm.x + across * cm.y) * ShelterInvWidth;
+                    open += w.x * w.y * U.sampleOpen(ShelterTex, ShelterTexSampler, sampleUV, h, ShelterTopOffset, ShelterBias);
+                    sum += w.x * w.y;
+                }
+            }
+            open /= sum;
+            open = smoothstep(0.03, 0.97, open + 0.38 * (powder + fine * 0.38) * open * (1.0 - open));
+        }
         if (open > 0.001)
         {
-            float basin = lerp(0.5, U.noise2(pXY / 256.0, 256), 1.0 - smoothstep(110.0, 280.0, footMax));
-            float edge = lerp(0.5, U.noise2(pXY / 64.0, 1024), 1.0 - smoothstep(25.0, 70.0, footMax));
-            float powderFade = 1.0 - smoothstep(3.0, 13.0, footMax);
-            float powder = powderFade > 0.001 ? (U.noise2(pXY / 16.0, 4096) - 0.5) * powderFade : 0.0;
+            float basin = lerp(0.5, U.noise2(grainPos / 256.0, 256), 1.0 - smoothstep(110.0, 280.0, footMax));
+            float pocket = lerp(0.5, U.noise2(grainPos / 64.0, 1024), 1.0 - smoothstep(25.0, 70.0, footMax));
+            float deposit = lerp(basin, pocket, 0.34) + 0.24 * powder;
             float threshold = lerp(1.02, 0.10, smoothstep(0.0, 0.85, SnowAmount));
-            float fill = smoothstep(threshold - 0.12, threshold + 0.09, lerp(basin, edge, 0.28) + 0.20 * powder);
+            float edge = lerp(0.071, 0.108, smoothstep(3.0, 30.0, footMax));
+            float fill = smoothstep(threshold - edge, threshold + edge, deposit);
+            fill = lerp(fill, smoothstep(0.39, 0.59, fill + 0.61 * fine), 0.66 * grainFade);
             fill = lerp(fill, 1.0, smoothstep(0.65, 1.0, SnowAmount));
-            OutSnowBlend = fill * open * slopeCover * smoothstep(0.0, 0.43, SnowAmount);
+            OutSnowBlend = fill * open * slopeCover * smoothstep(0.0, 0.39, SnowAmount);
             if (OutSnowBlend > 0.001)
             {
-                float grain = 0.0;
-                float glint = 0.0;
-                float grainFade = 1.0 - smoothstep(0.55, 2.5, footMax);
-                float3 relief = faceN + 0.16 * (powder * ShelterRight.xyz + (edge - 0.5) * ShelterForward.xyz);
-                if (grainFade > 0.001)
-                {
-                    float2 g = pXY / 4.0;
-                    float a = U.noise2(g, 16384) - 0.5;
-                    float b = U.noise2(g + 11.7, 16384) - 0.5;
-                    grain += a * grainFade;
-                    relief += 0.13 * grainFade * (a * ShelterRight.xyz + b * ShelterForward.xyz);
-                    snowN = normalize(relief);
-                    float facing = dot(snowN, Parameters.CameraVector);
-                    glint = smoothstep(0.23, 0.43, b) * smoothstep(0.36, 0.82, facing) * grainFade;
-                }
-                else snowN = normalize(relief);
-                snowCol = float3(0.86, 0.88, 0.90) * (0.96 + 0.17 * powder + 0.07 * grain + 0.07 * (basin - 0.5) + 0.04 * glint);
-                snowR = 0.62 + 0.07 * grain + 0.06 * powder - 0.04 * glint;
+                float rippleFade = (1.0 - smoothstep(2.5, 14.0, footMax)) * smoothstep(0.30, 0.88, SnowAmount);
+                float2 wave = round(along * 2304.0) / 65536.0;
+                float ripple = sin(6.283185 * (dot(pXY, wave) + 0.44 * pocket + 0.33 * powder)) * rippleFade * lerp(1.0, 0.40, Ship);
+                float rim = 4.0 * OutSnowBlend * (1.0 - OutSnowBlend);
+                float2 relief = along * (0.075 * ripple) + float2(powder, fine) * (0.22 + 0.23 * rim);
+                snowN = normalize(faceN + ShelterRight.xyz * relief.x + ShelterForward.xyz * relief.y);
+                float glint = smoothstep(0.16, 0.42, fine) * smoothstep(0.38, 0.85, dot(snowN, Parameters.CameraVector));
+                snowCol = float3(0.85, 0.88, 0.92) * (0.98 + 0.11 * powder + 0.13 * fine + 0.033 * ripple + 0.04 * glint);
+                snowR = 0.62 + 0.06 * fine - 0.041 * glint;
             }
         }
     }
@@ -806,7 +848,7 @@ void BakeWeatherAssets()
     FnWire(TEXT("ShelterOriginLo"), FnOriginLo);
     for (const TCHAR* Name : {TEXT("ShelterActive"), TEXT("ShelterInvWidth"), TEXT("ShelterTopOffset"), TEXT("ShelterBias"),
                               TEXT("Wetness"), TEXT("Drying"), TEXT("RainIntensity"), TEXT("SnowAmount"), TEXT("WeatherTime"),
-                              TEXT("PuddleRoughnessFloor"), TEXT("ShelterRight"), TEXT("ShelterForward"), TEXT("ShelterUp")})
+                              TEXT("PuddleRoughnessFloor"), TEXT("ShelterRight"), TEXT("ShelterForward"), TEXT("ShelterUp"), TEXT("WeatherWind")})
         FnWire(Name, AddFnMpc(Name));
 
     FnCustom->AdditionalOutputs.Reset();

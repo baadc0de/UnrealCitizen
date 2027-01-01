@@ -19,9 +19,9 @@ namespace
 struct FSquare { double SizeM, BelowCm; };
 constexpr FSquare Squares[] = {{400, 0}, {4000, 3}, {40000, 15}, {300000, 80}};
 constexpr const TCHAR* Weathers[] = {TEXT("clear"), TEXT("broken"), TEXT("deck"), TEXT("storm"), TEXT("snow"), TEXT("blizzard")};
-constexpr float WeatherExposureBias[] = {0, 0, -0.65f, -1.65f, 0.90f, 0.75f};
+constexpr float WeatherExposureBias[] = {0, 0, -0.65f, -1.65f, 0.90f, 1.85f};
 constexpr float SnowCover[] = {0, 0, 0, 0, 0.32f, 1.f};
-constexpr float SnowFall[] = {0, 0, 0, 0, 0.30f, 1.f};
+constexpr float SnowFall[] = {0, 0, 0, 0, 0.77f, 1.f};
 constexpr float SnowBuildSec = 40.f;
 constexpr float SnowMeltSec = 120.f;
 }
@@ -169,7 +169,7 @@ void FSCOutdoors::AdvanceWeather(double DeltaSec, bool bInstant)
     const bool bRaining = Weather == ESCSkyWeather::Storm;
     const float Target = SnowCover[uint8(Weather)];
     Surface.SnowIntensity = SnowFall[uint8(Weather)];
-    Surface.WindCmS = StormWindCmS * (Weather == ESCSkyWeather::Blizzard ? 2.4 : (Target > 0.f ? 0.5 : 1.0));
+    Surface.WindCmS = StormWindCmS * (Weather == ESCSkyWeather::Blizzard ? 2.4 : (Target > 0.f ? 0.15 : 1.0));
     Surface.Wetness = bInstant ? float(bRaining) : AdvanceWetness(Surface.Wetness, bRaining, DeltaSec);
     Surface.Drying = bInstant ? float(!bRaining) : AdvanceDrying(Surface.Drying, bRaining, DeltaSec);
     Surface.RainIntensity = Target > 0.f ? 0.f :
