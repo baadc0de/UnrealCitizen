@@ -1944,7 +1944,7 @@ def ground_array(name, source, compression=None, srgb=None):
     return texture
 
 
-def planet_mid_ground(g, world, distance, up, world_normal, weights):
+def planet_mid_ground(g, world, distance, up, world_normal, weights, shore_wet):
     f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
     f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
     path = TEX + "/T_SC_GroundReliefDefault"
@@ -1965,7 +1965,7 @@ def planet_mid_ground(g, world, distance, up, world_normal, weights):
     return g.custom(MID_GROUND, f1, outputs=(("OutGradient", f3),
                                             ("OutWeights", unreal.CustomMaterialOutputType.CMOT_FLOAT4)),
                     Position=world, DX=dx, DY=dy, Distance=distance, Up=up, Normal=world_normal, Sun=sun,
-                    Weights=weights, Relief=relief, RockDetail=rock)
+                    Weights=weights, ShoreWet=shore_wet, Relief=relief, RockDetail=rock)
 
 
 def shore_primitive_vector(g, name, index):
@@ -2122,7 +2122,44 @@ def ground_master():
     colour = g.lerp(colour, cover, g.mul(g.mul(use_cover, part(g, mask, "r")), cover_fade))
     colour = g.mul(colour, g.lerp(g.const(1.0), g.const(0.65), forest_bed))
     climate = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=2), "")
-    mid = planet_mid_ground(g, world, distance, planet_up, world_normal, out_role_w)
+    shore_cpd = SEA_CONSTANTS["ground_shore_cpd"]
+    shore_x = shore_primitive_vector(g, "ShoreTileAxisX", shore_cpd + 7)
+    shore_y = shore_primitive_vector(g, "ShoreTileAxisY", shore_cpd + 10)
+    shore_uv = (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=3), "")
+    shore_wind = g.scalar("ShoreWindMps", 0.0, "Sea")
+    shore_film = g.custom("""
+        OutPosition = 0.0;
+        OutUp = 0.0;
+        [branch] if (ShoreOn <= 0.0 || Shore.x > 0.08 || Shore.x < -1.35 || Shore.y < 0.002 || Distance > 130000.0)
+            return 0.0;
+        float pixelM = max(length(Dx), length(Dy));
+        int3 origin = int3(round(TileCell));
+        float3 p = TileOffset + (Local.x * TileX + Local.y * TileY + Local.z * cross(TileX, TileY)) / 25600.0;
+        float3 up = normalize(float3(origin) + p);
+        p += up * ((Shore.x - BiasM) / 256.0);
+        float3 fromPatch = 256.0 * (float3(origin - int3(round(ShorePatchCell))) + p - ShorePatchOffset);
+        float exposure = SCShoreExposure(ShoreChart, ShoreChartSampler, fromPatch, ShorePatchX, ShorePatchY,
+            ShorePatchSide, ShorePatchStep, ShoreInfluence);
+        float drive = SCShoreDrive(exposure);
+        OutPosition = SCShorePosition(origin, p);
+        OutUp = up;
+        FSCWetBeach s = SCShoreWetBeach(Shore.x, Shore.y, OutPosition,
+            Seconds, Wind * drive, Height * drive, pixelM, BiasM);
+        float fade = 1.0 - smoothstep(450.0, 1300.0, Distance * 0.01);
+        float wet = s.Wet * fade;
+        float edge = wet * (1.0 - smoothstep(0.001, 0.008, s.FilmEdgeM));
+        float rim = s.Rim * fade * (1.0 - edge);
+        return float3(wet, edge, rim);
+        """, f3, outputs=(("OutPosition", f3), ("OutUp", f3)), Distance=distance,
+        Local=local, Dx=dx, Dy=dy, BiasM=g.const(SEA_CONSTANTS["surface_bias_m"]),
+        TileCell=shore_primitive_vector(g, "ShoreTileCell", shore_cpd + 1),
+        TileOffset=shore_primitive_vector(g, "ShoreTileOffset", shore_cpd + 4),
+        TileX=shore_x, TileY=shore_y, Shore=shore_uv,
+        ShoreOn=g.primitive_scalar("SeaShoreTile", shore_cpd, 0.0, "Sea"), Seconds=g.scalar("ShoreSeconds", 0.0, "Sea"),
+        Wind=shore_wind, Height=g.scalar("ShoreWaveHeightM", 0.0, "Sea"),
+        **shore_patch_inputs(g))
+    shore_film[0].set_editor_property("include_file_paths", [SEA_SHORE_INCLUDE])
+    mid = planet_mid_ground(g, world, distance, planet_up, world_normal, out_role_w, part(g, shore_film, "r"))
     palette = {name.replace("_", " ").title().replace(" ", ""): g.const3(PALETTE[name])
                for name in ("soil", "scree", "rock", "sand", "dry_cover", "wet_cover", "litter", "snow")}
     weights = ground_choice("GroundPaletteOnly", out_role_w, (mid[0], "OutWeights"))
@@ -2164,30 +2201,13 @@ def ground_master():
     rough = ground_choice("GroundPaletteOnly", g.const(0.76), rough)
     normal = ground_choice("GroundPaletteOnly", g.const3((0.0, 0.0, 1.0)), normal)
     albedo, rough, normal = g.weather(g.conserve(albedo, f0), rough, normal, exterior_gated=False)
-    shore_cpd = SEA_CONSTANTS["ground_shore_cpd"]
-
     shore = g.custom("""
         OutRough = Rough;
         OutNormal = Normal;
         OutLight = 0.0;
-        [branch] if (ShoreOn <= 0.0 || Shore.x > 0.08 || Shore.x < -1.35 || Shore.y < 0.002 || Distance > 130000.0)
-            return Dry;
+        float wet = Wet.x, edge = Wet.y, rim = Wet.z;
+        [branch] if (wet <= 0.0 && rim <= 0.0) return Dry;
         float pixelM = max(length(Dx), length(Dy));
-        int3 origin = int3(round(TileCell));
-        float3 p = TileOffset + (Local.x * TileX + Local.y * TileY + Local.z * cross(TileX, TileY)) / 25600.0;
-        float3 up = normalize(float3(origin) + p);
-        p += up * ((Shore.x - BiasM) / 256.0);
-        float3 fromPatch = 256.0 * (float3(origin - int3(round(ShorePatchCell))) + p - ShorePatchOffset);
-        float exposure = SCShoreExposure(ShoreChart, ShoreChartSampler, fromPatch, ShorePatchX, ShorePatchY,
-            ShorePatchSide, ShorePatchStep, ShoreInfluence);
-        float drive = SCShoreDrive(exposure);
-        float3 at = SCShorePosition(origin, p);
-        FSCWetBeach s = SCShoreWetBeach(Shore.x, Shore.y, at,
-            Seconds, Wind * drive, Height * drive, pixelM, BiasM);
-        float fade = 1.0 - smoothstep(450.0, 1300.0, Distance * 0.01);
-        float wet = s.Wet * fade;
-        float edge = wet * (1.0 - smoothstep(0.001, 0.008, s.FilmEdgeM));
-        float rim = s.Rim * fade * (1.0 - edge);
         OutRough = lerp(lerp(Rough, SCShoreWetRoughness, wet), 0.75, rim);
         OutNormal = normalize(lerp(Normal, float3(0, 0, 1), edge));
         float3 sediment = SCShoreSediment(Layers, Soil, Scree, Rock, Sand) * SCShoreWetTint * 0.96;
@@ -2213,19 +2233,12 @@ def ground_master():
         return lerp(sand, foamAlbedo, rim);
         """, f3, outputs=(("OutRough", f1), ("OutNormal", f3), ("OutLight", f3)),
         Dry=albedo, Rough=rough, Normal=normal, Distance=distance,
-        Local=local, Dx=dx, Dy=dy, Layers=vertex_weights, BiasM=g.const(SEA_CONSTANTS["surface_bias_m"]),
-        TileCell=shore_primitive_vector(g, "ShoreTileCell", shore_cpd + 1),
-        TileOffset=shore_primitive_vector(g, "ShoreTileOffset", shore_cpd + 4),
-        TileX=shore_primitive_vector(g, "ShoreTileAxisX", shore_cpd + 7),
-        TileY=shore_primitive_vector(g, "ShoreTileAxisY", shore_cpd + 10),
-        Shore=(g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=3), ""),
-        ShoreOn=g.primitive_scalar("SeaShoreTile", shore_cpd, 0.0, "Sea"), Seconds=g.scalar("ShoreSeconds", 0.0, "Sea"),
-        Wind=g.scalar("ShoreWindMps", 0.0, "Sea"), Height=g.scalar("ShoreWaveHeightM", 0.0, "Sea"),
+        Wet=shore_film, at=(shore_film[0], "OutPosition"), up=(shore_film[0], "OutUp"),
+        Dx=dx, Dy=dy, Layers=vertex_weights, TileX=shore_x, TileY=shore_y, Shore=shore_uv, Wind=shore_wind,
         ViewDir=(g.node(unreal.MaterialExpressionCameraVectorWS), ""),
         SunDir=g.vector("SunDirection", (0.0, 0.0, 1.0), "Sea"), SunLux=g.scalar("SunLux", 0.0, "Sea"),
         Sunlight=(g.node(unreal.MaterialExpressionSkyAtmosphereLightIlluminance, light_index=0), ""),
         Film=(g.node(unreal.MaterialExpressionTextureObject, texture=sea_foam_texture(shore=True), sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), ""),
-        **shore_patch_inputs(g),
         **{name.title(): g.const3(PALETTE[name]) for name in ("soil", "scree", "rock", "sand")})
     shore[0].set_editor_property("include_file_paths", [SEA_SHORE_LOOK_INCLUDE])
     albedo = planet_value(shore, albedo)
