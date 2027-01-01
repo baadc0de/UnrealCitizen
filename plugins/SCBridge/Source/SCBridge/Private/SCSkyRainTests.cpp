@@ -102,6 +102,12 @@ bool FSCSkyCanopyRainTest::RunTest(const FString&)
         Code.Find(TEXT("|| Active <= 0.5 || Axis < 0.5")) < Code.Find(TEXT("Shelter.SampleLevel")) &&
         Code.Contains(TEXT("if (depth - roof > Bias) return 0")));
     TestTrue(TEXT("saved shelter uses each pixel height"), Code.Contains(TEXT("float depth = Top - dot(Rel, Up)")));
+    const auto* ShelterInput = CanopyExpression->Inputs.FindByPredicate([](const FCustomInput& Input) {
+        return Input.InputName == TEXT("Shelter");
+    });
+    const auto* ShelterTexture = ShelterInput ? Cast<UMaterialExpressionTextureObject>(ShelterInput->Input.Expression) : nullptr;
+    TestTrue(TEXT("the saved glass reads the opaque canopy target"),
+        ShelterTexture && GetNameSafe(ShelterTexture->Texture) == TEXT("RT_SC_CanopyShelter"));
     const int32 Derivative = Code.Find(TEXT("ddx(Local)"));
     TestTrue(TEXT("instance derivatives precede divergent decisions and are projected afterwards"),
         Derivative != INDEX_NONE && Derivative < Code.Find(TEXT("if (Amount")) &&
