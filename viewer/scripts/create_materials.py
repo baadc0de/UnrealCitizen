@@ -1663,48 +1663,50 @@ TileNoise noise;
 float fine = noise.value(UV / 3.2, (int)round(Wrap / 3.2));
 float medium = noise.value((UV + 53) / 32, (int)round(Wrap / 32));
 float broad = noise.value(UV / Macro, (int)round(Wrap / Macro));
-return float3(0.84 + 0.16 * medium + 0.16 * broad,
-              0.17 * fine + 0.24 * medium + 0.18 * broad - 0.295, medium);"""
+return float4(0.84 + 0.16 * medium + 0.16 * broad,
+              0.17 * fine + 0.24 * medium + 0.18 * broad - 0.295, medium, broad);"""
 
 GROUND_CROWNS = """
 OutSlope = 0;
 if (Field <= 0.015 || Far <= 0.0) return 0;
 
-float Footprint = min(length(DX), length(DY));
+float Footprint = sqrt(length(DX) * length(DY));
 float Detail = 1.0 - smoothstep(3.0, 5.0, Footprint);
 float Density = smoothstep(0.015, 0.57, Field + (Groups - 0.5) * 0.24 * saturate(Field * 6.0));
-float2 Cell = UV * 0.1;
-int2 Origin = (int2)floor(Cell);
-float2 P = frac(Cell);
+float2 Warp = float2(Groups - 0.5, Land - 0.5) * 9.0;
+float2 Cell = mul(float2x2(0.8, 0.6, -0.6, 0.8), UV + Warp) * 0.1;
+int2 Origin = (int2)floor(Cell + 0.5);
+float2 P = Cell - Origin;
 float Best = -1e6;
 float2 Rim = 0;
 uint Chosen = 0;
 
 [branch] if (Detail > 0.0)
 {
-    [unroll] for (int I = 0; I < 4; ++I)
+    [unroll] for (int I = 0; I < 9; ++I)
     {
-        int2 Offset = int2(I & 1, I >> 1);
+        int2 Offset = int2(I % 3, I / 3) - 1;
         uint2 Coord = (uint2)(Origin + Offset);
         uint H = (Coord.x * 1597334677u) ^ (Coord.y * 3812015801u);
         H = (H ^ (H >> 16)) * 0x7feb352du;
         H = (H ^ (H >> 15)) * 0x846ca68bu;
         H ^= H >> 16;
-        float2 Jitter = float2(H & 255u, (H >> 8) & 255u) * (0.32 / 255.0) - 0.16;
+        float2 Jitter = float2(H & 255u, (H >> 8) & 255u) * (0.89 / 255.0) - 0.445;
         float Radius = lerp(0.42, 0.73, ((H >> 16) & 255u) / 255.0);
         float2 Delta = P - Offset - Jitter;
         float InvRadius2 = rcp(Radius * Radius);
-        float Cap = 1.0 - dot(Delta, Delta) * InvRadius2;
+        float2 Metric = (H & 65536u) != 0u ? float2(0.83, 1.20) : float2(1.20, 0.83);
+        float Cap = 1.0 - dot(Delta, Delta * Metric) * InvRadius2;
         if (Cap > Best)
         {
             Best = Cap;
-            Rim = Delta * InvRadius2;
+            Rim = Delta * Metric * InvRadius2;
             Chosen = H;
         }
     }
 
     // The derivative of the crown height supplies the facet that faces the light.
-    OutSlope = 0.86 * Rim * sqrt(saturate(Best)) * Detail;
+    OutSlope = mul(Rim, float2x2(0.8, 0.6, -0.6, 0.8)) * (0.64 * sqrt(saturate(Best)) * Detail);
 }
 
 float Rank = ((Chosen >> 24) + 0.5) / 256.0;
@@ -2033,7 +2035,7 @@ def ground_master():
     dx, dy = gradients(uv0)
     detail = g.custom("return 1.0 - smoothstep(5000.0, 30000.0, D);", f1, D=distance)
     grain = g.custom("return lerp(0.32, 1.0, 1.0 - smoothstep(4000.0, 35000.0, D));", f1, D=distance)
-    macro = g.custom(GROUND_MACRO, f3, UV=uv, Wrap=wrap, Macro=macro_length)
+    macro = g.custom(GROUND_MACRO, f4, UV=uv, Wrap=wrap, Macro=macro_length)
 
     planet_up = g.normalize(world)
     up = planet_value(planet_up, g.const3((0.0, 0.0, 1.0)))
@@ -2148,7 +2150,7 @@ def ground_master():
     mean_crown = g.lerp(cover, g.vector("MeanCrownColour", (0.0, 0.0, 0.0), "Ground"), has_palette)
     crown_dx, crown_dy = gradients(uv)
     crowns = g.custom(GROUND_CROWNS, f4, outputs=(("OutSlope", f2),), UV=uv, DX=crown_dx, DY=crown_dy,
-                      Field=canopy, Groups=part(g, macro, "b"), Far=far_ground, HasPalette=has_palette,
+                      Field=canopy, Groups=part(g, macro, "b"), Land=part(g, macro, "a"), Far=far_ground, HasPalette=has_palette,
                       Mean=mean_crown, Palette=(crown_palette, ""))
     canopy_mix = part(g, crowns, "a")
     albedo = g.lerp(albedo, g.op(unreal.MaterialExpressionComponentMask, crowns, names=("",), r=True, g=True, b=True, a=False), canopy_mix)

@@ -175,7 +175,33 @@ TArray<float> SmoothCanopy(const FGrid& Grid)
     return Smooth;
 }
 
-FLinearColor CrownColour(const FSCPackageSource& Source, FName Material)
+bool ReadCrownPixels(const FSCPackageSource& Source, const FSCTextureKey& Key, int32 MaxSide,
+    TArray<FColor>& Pixels, FIntPoint& Extent, bool& bSRGB)
+{
+    TArray<uint8> DDS;
+    FString Error;
+    sc_dds_info Info{};
+    if (!Source.ReadBytes(Key.Path, DDS, Error) || sc_dds_prepare(DDS.GetData(), DDS.Num(), false, &Info) != SC_STATUS_OK)
+        return false;
+    const uint8 Format = FSCTextureImporter::PixelFormatOf(Info.dxgi_format, bSRGB);
+    if (Format == PF_Unknown) return false;
+    int64 Offset = Info.data_offset;
+    for (uint32 Mip = 0; Mip < Info.mip_count; ++Mip)
+    {
+        Extent = {int32(FMath::Max(1u, Info.width >> Mip)), int32(FMath::Max(1u, Info.height >> Mip))};
+        const int64 Size = GPixelFormats[Format].Get2DTextureMipSizeInBytes(Info.width, Info.height, Mip);
+        if (Extent.GetMax() <= MaxSide)
+        {
+            Pixels.SetNumUninitialized(Extent.X * Extent.Y);
+            return sc_texels_decode_bgra8(DDS.GetData() + Offset, Size, Info.dxgi_format, Extent.X, Extent.Y,
+                reinterpret_cast<uint8*>(Pixels.GetData()), Pixels.Num() * sizeof(FColor)) == SC_STATUS_OK;
+        }
+        Offset += Size;
+    }
+    return false;
+}
+
+FLinearColor CrownColour(const FSCPackageSource& Source, FName Material, float Health, float Season)
 {
     FString Text, Error;
     TSharedPtr<FJsonObject> Sidecar;
@@ -192,12 +218,31 @@ FLinearColor CrownColour(const FSCPackageSource& Source, FName Material)
         const auto Writer = TJsonWriterFactory<>::Create(&Sub.Json);
         FJsonSerializer::Serialize(Slot.ToSharedRef(), Writer);
         const FSCMaterialDesc Desc = FSCMaterialBuilder::Describe(Sub, nullptr);
-        const auto* Diffuse = Desc.Textures.Find(TEXT("DiffuseMap"));
-        if (!Diffuse || Desc.bHidden || Desc.Scalars.FindRef(TEXT("UseColorLookup")) <= 0.f) continue;
-        FSCDecodedTexture Decoded;
-        FLinearColor Mean;
-        if (FSCTextureImporter::Decode(Source, *Diffuse, Decoded) && FSCTextureImporter::MeanColor(Decoded, Mean))
-            return Mean * Desc.Vectors.FindRef(TEXT("DiffuseColor"));
+        const auto* TableKey = Desc.Textures.Find(TEXT("DiffuseMap"));
+        const auto* IndexKey = Desc.Textures.Find(TEXT("ColorIndexMap"));
+        if (!TableKey || !IndexKey || Desc.bHidden || Desc.Scalars.FindRef(TEXT("UseColorLookup")) <= 0.f) continue;
+        TArray<FColor> Table, Indices;
+        FIntPoint Extent, IndexExtent;
+        bool bSRGB, bIndexSRGB;
+        if (!ReadCrownPixels(Source, *TableKey, 512, Table, Extent, bSRGB) || Extent.Y < 2
+            || !ReadCrownPixels(Source, *IndexKey, 256, Indices, IndexExtent, bIndexSRGB)) continue;
+        // The foliage material uses the index map's G for the row, B for brightness and A for coverage.
+        const int32 Column = FMath::Clamp(FMath::FloorToInt(Season * Extent.X), 0, Extent.X - 1);
+        const int32 Half = Extent.Y / 2;
+        const float Cutoff = Desc.Scalars.FindRef(TEXT("AlphaTest")) * 255.f;
+        const auto Linear = [bSRGB](FColor C) { return bSRGB ? FLinearColor(C) : C.ReinterpretAsLinear(); };
+        FLinearColor Sum(0, 0, 0);
+        int32 Count = 0;
+        for (const FColor Index : Indices)
+        {
+            if (Index.A <= Cutoff) continue;
+            const int32 Y = FMath::Min(Index.G * Half / 255, Half - 1);
+            const FLinearColor Healthy = Linear(Table[Y * Extent.X + Column]);
+            const FLinearColor Dying = Linear(Table[(Y + Half) * Extent.X + Column]);
+            Sum += FMath::Lerp(Dying, Healthy, Health) * (Index.B / 255.f);
+            ++Count;
+        }
+        if (Count) return (Sum / Count) * Desc.Vectors.FindRef(TEXT("DiffuseColor"));
     }
     return FLinearColor::Black;
 }
@@ -373,7 +418,8 @@ struct FBuild
 
     void PrepareCrownPalette(int32 StandingHeightMm)
     {
-        TMap<FName, double> Areas;
+        struct FCrownShare { double Area = 0., Health = 0., Season = 0.; };
+        TMap<FName, FCrownShare> Shares;
         const double ClearingCm = Grids[0].HalfMm() / 10.;
         for (const auto& [Key, Group] : Scatter)
         {
@@ -381,22 +427,28 @@ struct FBuild
             double Crown;
             if (Key.Y || !Living[Key.X] || Mesh.Parts.Material.IsNone()
                 || !Mesh.Record->TryGetNumberField(TEXT("crown_mm"), Crown) || Crown <= StandingHeightMm) continue;
-            double Area = 0.;
-            for (const auto& Transform : Group.Transforms)
-                if (Transform.GetLocation().SizeSquared2D() > FMath::Square(ClearingCm))
-                    Area += FMath::Square(Transform.GetScale3D().X * Crown);
-            if (Area > 0.) Areas.FindOrAdd(Mesh.Parts.Material) += Area;
+            auto& Share = Shares.FindOrAdd(Mesh.Parts.Material);
+            for (int32 I = 0; I < Group.Transforms.Num(); ++I)
+            {
+                const FTransform& Transform = Group.Transforms[I];
+                if (Transform.GetLocation().SizeSquared2D() <= FMath::Square(ClearingCm)) continue;
+                const double Area = FMath::Square(Transform.GetScale3D().X * Crown);
+                Share.Area += Area;
+                Share.Health += Area * Group.CustomData[I * 4];
+                Share.Season += Area * Group.CustomData[I * 4 + 1];
+            }
         }
-        Areas.KeySort(FNameLexicalLess());
+        Shares.KeySort(FNameLexicalLess());
         TArray<TPair<double, FLinearColor>> Colours;
         double Total = 0.;
         FLinearColor Sum(0, 0, 0);
-        for (const auto& [Material, Area] : Areas)
+        for (const auto& [Material, Share] : Shares)
         {
-            const FLinearColor Colour = CrownColour(*Source, Material);
+            if (Share.Area <= 0.) continue;
+            const FLinearColor Colour = CrownColour(*Source, Material, Share.Health / Share.Area, Share.Season / Share.Area);
             if (Colour.GetLuminance() <= 0.f) continue;
-            Total += Area;
-            Sum += Colour * Area;
+            Total += Share.Area;
+            Sum += Colour * Share.Area;
             Colours.Emplace(Total, Colour);
         }
         if (Colours.IsEmpty()) return;
