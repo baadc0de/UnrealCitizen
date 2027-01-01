@@ -1,5 +1,10 @@
 #pragma once
 
+float SCShoreLeadWeight(float mask, float depth)
+{
+    return clamp(mask, 0.0f, 1.0f) * (1.0f - smoothstep(0.13f, 0.65f, depth));
+}
+
 // Return the tangent-plane bed offset and the path length in metres.
 float3 SCShoreBedTrace(float3 ray, float2 slope, float depth)
 {

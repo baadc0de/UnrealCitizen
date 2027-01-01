@@ -16,7 +16,7 @@ mod tile;
 pub use tile::{SurfaceFields, TILE_SIDE, Tile};
 
 /// Version of the ground shape (WP-W9 §5.1). Surface paint and cache layout have their own versions.
-pub const GENERATOR_VERSION: u32 = 4;
+pub const GENERATOR_VERSION: u32 = 5;
 pub(crate) const CORPUS_RADIUS_M: u32 = 10_000;
 /// The corpus body's seed (WP-W9 §5.1 "A test door"): what `Planet::test_body()` bakes.
 pub const CORPUS_SEED: u64 = 0x7C3A_91E5_0000_0001;
@@ -28,9 +28,9 @@ const PATCH_LEVEL: u8 = 9;
 /// Maximum magnitude of a patch-local coordinate in millimetres.
 const FRAME_LIMIT_MM: f64 = (1 << 23) as f64;
 /// Millimetres omitted at each nominal detail, indexed from finest to coarsest.
-/// The margins include widened strata and the small sheets at coarser mips.
+/// The margins allow for fitted shores, widened strata and coarser sheet mips.
 pub(crate) const LEFT_OUT_MM: [i64; 12] = [
-    0, 16_000, 20_000, 32_000, 36_000, 45_000, 75_000, 115_000, 125_000, 180_000, 180_000, 180_000,
+    0, 16_000, 20_000, 32_000, 47_000, 52_000, 101_000, 115_000, 170_000, 180_000, 180_000, 180_000,
 ];
 pub(crate) const MAP_ONLY_LEFT_OUT_MM: i64 = 2_000_000;
 
@@ -147,7 +147,7 @@ impl Planet {
             seed,
             body,
             k,
-            ice: ice::Ice::new(seed),
+            ice: ice::Ice::new(seed, body.radius_m, k),
             ground: Ground::build_with_progress(seed, body, k, pieces, threads, progress)?,
         })
     }
@@ -165,7 +165,7 @@ impl Planet {
             seed,
             body,
             k,
-            ice: ice::Ice::new(seed),
+            ice: ice::Ice::new(seed, body.radius_m, k),
             ground: Ground::from_cached(seed, body, k, pieces, cached, threads, progress)?,
         })
     }
@@ -250,7 +250,7 @@ impl Planet {
         let (height, lake, marsh) = self.ground.water_post(place, REFERENCE_DETAIL);
         let [lake, marsh] =
             [lake, marsh].map(|level| level.map(|h| self.scale_height(i64::from(h))));
-        let height = self.frozen_surface::<false>(place, height).0;
+        let height = self.frozen_surface::<false>(place, height, 0).0;
         (height, self.standing_water(height, lake, marsh))
     }
 
@@ -285,13 +285,25 @@ impl Planet {
     fn post_at<const SNOW: bool>(&self, place: [i64; 3], detail: u8) -> (i32, Surface) {
         // Piece and map levels are relative to the texel grid.
         let h = self.ground.post(place, detail + REFERENCE_DETAIL - self.k);
-        self.frozen_surface::<SNOW>(place, h)
+        self.frozen_surface::<SNOW>(place, h, self.k - detail)
     }
 
-    fn frozen_surface<const SNOW: bool>(&self, place: [i64; 3], h: i64) -> (i32, Surface) {
+    fn frozen_surface<const SNOW: bool>(
+        &self,
+        place: [i64; 3],
+        h: i64,
+        coarser_by: u8,
+    ) -> (i32, Surface) {
         let height = self.scale_height(h);
         self.ice
-            .surface::<SNOW, false>(place, self.body.radius_m, height, self.body.sea_mm, height)
+            .surface::<SNOW, false>(
+                place,
+                self.body.radius_m,
+                height,
+                self.body.sea_mm,
+                height,
+                coarser_by,
+            )
             .0
     }
 
@@ -542,7 +554,7 @@ mod pin {
         let posts = hash.finalize();
         assert_eq!(
             posts.to_hex().as_str(),
-            "6fdec174837fa389b3d1352094769442083fedbca9a8c09ac28ce4d24f351e6f"
+            "a2ffe71375bc5abacb0819ec83116f8252f10c1ef9721a87465ce1f47895069a"
         );
     }
 }

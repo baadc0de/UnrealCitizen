@@ -236,7 +236,7 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
         Out.MaterialNames.Add(TEXT("Ground"));
     }
     auto UVs = Attributes.GetVertexInstanceUVs();
-    UVs.SetNumChannels(FMath::Max(3, UVs.GetNumChannels()));
+    UVs.SetNumChannels(FMath::Max(4, UVs.GetNumChannels()));
     Mesh.ReserveNewVertices(Side * Side + 4 * Quads);
     Mesh.ReserveNewVertexInstances(Side * Side + 4 * Quads);
     Mesh.ReserveNewTriangles(2 * Quads * Quads + 8 * Quads);
@@ -302,6 +302,8 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
             ? float(FMath::Clamp((double(SeaMm) - Post.height_mm) * 0.001, -1024.0, 1024.0))
             : Shore[PostIndex].X;
         UVs.Set(Corner, 1, FVector2f(float(Phase.Z), Depth));
+        // Extend the lead mask under the ice so it reaches the visible rim.
+        UVs.Set(Corner, 3, FVector2f(IsIce(Post) || Post.reserved[1] != 0 ? 1.f : 0.f, 0.f));
         Colours[Corner] = FVector4f(FLinearColor(FColor(Post.record[0], Post.record[1], Post.record[2], Post.record[3])));
         return Corner;
     };
