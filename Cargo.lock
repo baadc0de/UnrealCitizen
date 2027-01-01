@@ -2138,6 +2138,7 @@ dependencies = [
  "serde",
  "serde_json",
  "uc-pack",
+ "uc-planet",
  "uc-protocol",
  "uc-rules",
 ]

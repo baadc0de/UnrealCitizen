@@ -38,6 +38,10 @@ pub(crate) struct Mesh {
     pub id: String,
     pub stem_mm: i32,
     pub crown_mm: i32,
+    #[serde(default)]
+    pub min_mm: Point,
+    #[serde(default)]
+    pub max_mm: Point,
     pub points_mm: Vec<Point>,
     pub triangles: Vec<[usize; 3]>,
 }
@@ -98,6 +102,7 @@ pub(crate) struct Variant {
     pub stages: [u32; 2],
     pub cover: bool,
     pub canopy_mm: Option<i32>,
+    pub biome_tag: Option<u64>,
     #[serde(default)]
     pub litter: bool,
     pub scale_ppm: [i32; 2],
