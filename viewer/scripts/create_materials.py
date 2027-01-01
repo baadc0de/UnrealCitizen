@@ -932,9 +932,10 @@ float shift = Thickness * sqrt(sin2) * (1.0 - NoV / sqrt(max(n * n - sin2, 1e-4)
 float3 D = -(Ng - NoV * V);
 float lenD = length(D);
 if (lenD > 1e-4) a += TransformWorldVectorToView(D / lenD).xy * (shift / Zb);
-float2 O = a * float2(ResolvedView.ViewToClip[0][0], ResolvedView.ViewToClip[1][1]) * float2(0.5, -0.5) + LensOffset.xy;
+float2 O = a * float2(ResolvedView.ViewToClip[0][0], ResolvedView.ViewToClip[1][1]) * float2(0.5, -0.5);
+O += LensOffset.xy * smoothstep(25.0, 155.0, Zb - Zg);
 float s = clamp(Dispersion, 0.0, 0.95) * (2.0 - NoV);
-s *= 1 - LensOffset.z;
+s *= 1 - LensOffset.w;
 float2 uv = GetViewportUV(Parameters);
 float2 room = max(lerp(uv, 1.0 - uv, step(0.0, O)) - 0.002, 0.0);
 float2 reach = abs(O) * (1.0 + s) + 1e-6;
@@ -963,9 +964,15 @@ SCViewerRefractionDispersion = Offset.z;
 float Zg = PixelZ;
 float span = max(SceneZ - Zg, 1.0);
 float3 d = float3(D1, D2, D4);
-float3 w = saturate(((d - Zg) / span - 0.5) * 2.5);
-// A drop gathers a wide field of view behind the pane, including a nearer landscape against the sky.
-w = lerp(w, saturate((d - Zg - 5) * 0.05), LensOffset.z);
+float3 depthRatio = (d - Zg) / span;
+float3 w = saturate((depthRatio - 0.5) * 2.5);
+[branch] if (LensOffset.w > 0)
+{
+    // Keep pane distortion out of depth edges. A lens can collect the landscape and the sky behind the trim.
+    w *= lerp(1, 1 - smoothstep(1.13, 1.8, depthRatio), LensOffset.w);
+    float lens = LensOffset.z * smoothstep(25.0, 155.0, span);
+    w = lerp(w, saturate((d - Zg - 25) * 0.028), lens);
+}
 float t = max(w.x, max(0.5 * w.y, 0.25 * w.z));
 float2 O = Offset.xy * t;
 float k = ResolvedView.ViewSizeAndInvSize.x / max(ResolvedView.ViewResolutionFraction, 1e-3) * 0.00023 * ResolvedView.ViewToClip[0][0];
@@ -1039,6 +1046,7 @@ def glass_optics(g, uv):
 
 CANOPY_RAIN = """
 OutWater = 0;
+OutGlint = 0;
 #if FRONT_LAYER_TRANSLUCENCY_PASS
 // The reflection trace uses the pane normal. The main glass pass resolves the drops.
 return 0;
@@ -1110,19 +1118,29 @@ float3 beadData = bead.rga / max(bead.b, 0.008);
 float lower = saturate(0.54 + dot(Rel - PaneCentre, Up) / max(2 * dot(PaneExtent, abs(Up)), 1.0));
 float rank = saturate(beadData.z);
 float coverage = 0.91 * smoothstep(0.02, 0.96, Amount) * lerp(0.67, 1, lower);
-float beadMask = bead.b * smoothstep(rank - 0.038, rank + 0.038, coverage) * lerp(1, 0.38, fast);
+float beadMask = bead.b * smoothstep(rank - 0.038, rank + 0.038, coverage) * lerp(1, 0.18, fast);
 beadMask *= 1 - 0.91 * recovery * wake * sweep * smoothstep(0.06, 0.28, rank);
 
-float2 lens = -(beadData.x * 2 - 1) * cellY * beadMask + (beadData.y * 2 - 1) * cellX * beadMask;
-lens -= (side * headPos.x + dir * headPos.y) * head * runVisible;
+float2 beadRadial = (beadData.x * 2 - 1) * cellY - (beadData.y * 2 - 1) * cellX;
+float2 headRadial = side * headPos.x + dir * headPos.y;
+float2 lens = -beadRadial * beadMask - headRadial * head * runVisible;
 lens += side * clamp(-lane / headWidth, -1, 1) * trail * runVisible * lerp(0.075, 0.35, fast);
 float3 localLens = Axis < 1.5 ? float3(0, lens) : (Axis < 2.5 ? float3(lens.y, 0, lens.x) : float3(lens, 0));
 float3 viewLens = TransformWorldVectorToView(WSMultiplyVector(localLens, GetLocalToWorld(Parameters)));
 float2 clipScale = float2(1, -ResolvedView.ViewToClip[1][1] / ResolvedView.ViewToClip[0][0]);
 float lensWeight = saturate(max(beadMask, head * runVisible) * 2.7) * focus;
-// A little absorption where the drop gathers the darker part of its field of view.
-OutWater = 0.23 * focus * (beadMask + head * runVisible);
-return float3(viewLens.xy * clipScale * (0.041 * focus), lensWeight);
+// The lower half gathers the brighter sky. Keep this soft where there is no resolved detail to refract.
+if (dot(paneUp, paneUp) < 0.1)
+{
+    float3 viewUp = WSMultiplyVector(ResolvedView.ViewUp, GetWorldToLocal(Parameters));
+    paneUp = Axis < 1.5 ? viewUp.yz : (Axis < 2.5 ? viewUp.zx : viewUp.xy);
+}
+paneUp *= rsqrt(max(dot(paneUp, paneUp), 0.01));
+float2 litSide = 1 - smoothstep(-0.56, 0.27, float2(dot(beadRadial, paneUp), dot(headRadial, paneUp)));
+float2 body = focus * float2(beadMask, head * runVisible);
+OutWater = dot(body, lerp(0.05, 0.54, 1 - litSide));
+OutGlint = dot(body, 0.075 * litSide);
+return float4(viewLens.xy * clipScale * (0.041 * focus), lensWeight, smoothstep(0.001, 0.18, Amount));
 """
 
 
@@ -1173,15 +1191,15 @@ def canopy_rain(g):
         return g.collection(name, vector=vector, of=Graph.weather_collection)
 
     f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
-    f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
-    lens_offset = g.custom(CANOPY_RAIN, f3, outputs=(("OutWater", f1),),
+    f4 = unreal.CustomMaterialOutputType.CMOT_FLOAT4
+    lens_offset = g.custom(CANOPY_RAIN, f4, outputs=(("OutWater", f1), ("OutGlint", f1)),
                      Amount=weather("CanopyWetness"), Active=weather("ShelterActive"), Axis=g.primitive_scalar("CanopyAxis", 32, 0),
                      OriginHi=weather("ShelterOriginHi", True), OriginLo=weather("ShelterOriginLo", True),
                      Run=run, Clock=weather("WeatherTime"), Shelter=shelter,
                      Beads=atlas("T_SC_CanopyBeads", beads_png, True), Runs=atlas("T_SC_CanopyRuns", runs_png, False),
                      Right=weather("ShelterRight", True), Forward=weather("ShelterForward", True), Up=weather("ShelterUp", True),
                      Top=weather("ShelterTopOffset"), InvWidth=weather("ShelterInvWidth"), Bias=weather("ShelterBias"))
-    return (lens_offset[0], "OutWater"), lens_offset
+    return (lens_offset[0], "OutWater"), (lens_offset[0], "OutGlint"), lens_offset
 
 
 def glass_master():
@@ -1201,7 +1219,7 @@ def glass_master():
     uv = glass_uv(g)
     g.last_uv = uv
     normal = (g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB")
-    water, lens_offset = canopy_rain(g)
+    water, glint, lens_offset = canopy_rain(g)
     f1, f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT1, unreal.CustomMaterialOutputType.CMOT_FLOAT3
     height, transmittance, height_map, use_height_map = glass_optics(g, uv)
     # Fresnel: the game's lerp(Reflectance, 1, Schlick) (F0 = SpecularColor, F90 = 1); under %THIN_FILM (UseThinFilm)
@@ -1229,6 +1247,9 @@ def glass_master():
     front, back, image_alpha, fresnel, path = pane_image(g, base_uv, normal, raw_f0, raw_f0, height)
     transmission = g.custom("return pow(T, Path);", f3, T=transmittance, Path=path)
     emissive = g.add(front, g.mul(back, g.mul(transmission, g.one_minus(fresnel))))
+    sky = g.collection("WeatherSkyAmbient", vector=True, of=Graph.weather_collection)
+    sky_luma = g.op(unreal.MaterialExpressionDotProduct, sky, g.const3((0.2126, 0.7152, 0.0722)))
+    emissive = g.add(emissive, g.mul(sky_luma, glint))
     # EmissiveOpacity covers the background behind the glass. Convert the remaining fraction to normal incidence.
     remaining = g.one_minus(g.saturate(g.mul(image_alpha, g.scalar("ScreenImageOpacity", 0.0))))
     attenuation = g.custom("return pow(Remaining, rcp(Path));", f1, Remaining=remaining, Path=path)
@@ -3440,7 +3461,7 @@ float shaftOpacity = 0.76 * (1 - exp2(-1.35 * Rain * integral));
 float veilDistance = max(0, distance - 0.08);
 float extinction = 0.12 + 1.62 * pow(saturate(Rain), 1.36);
 float airOpacity = 1 - exp(-extinction * veilDistance * smoothstep(0.001, 0.15, Rain));
-float airLight = 0.10 * graySky;
+float airLight = 0.20 * graySky;
 float3 behindRain = lerp(SceneColor.rgb, airLight.xxx, airOpacity);
 return lerp(behindRain, grayRain.xxx, shaftOpacity);
 """
