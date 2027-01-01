@@ -94,9 +94,8 @@ Other published sizes on `main`, each the record's only size (`_V3_0`): `UcAdmis
 Planned: `UcLogEntry` (WP-F9 Part B, size with its PR).
 `UC_CAP_PLANET`'s records (WP-W9 PR F; sizes, offsets and alignment asserted in `lib.rs` and `ucsim.h`): `UcPlanetConfig` 72,
 `UcPlanetBody` 24, `UcPlanetStatus` 320, `UcPlanetBodyInfo` 40 (v3.0) / 72 (v3.1, adds `orbit_key`, WP-W9 J2) and `UcPlanetTile` 144 (records under the extension rule), and the
-plain array elements `UcPlanetPost` 32 and `UcPlanetTexel` 24, both 8-byte aligned. The planet generator's version, 2, is
-`crates/uc-planet/src/planet.rs` `GENERATOR_VERSION` (the stored maps' key, WP-W9 §5.1; bumped from 1 for the isotropic
-face-edge repair).
+plain array elements `UcPlanetPost` 32 and `UcPlanetTexel` 24, both 8-byte aligned. The planet generator's version, 3, is
+`crates/uc-planet/src/planet.rs` `GENERATOR_VERSION` (the stored maps' key, WP-W9 §5.1; version 2 repaired the face edges, and version 3 adds coastal and dry relief in WP-W10 PR 5a).
 
 Return codes (`records.rs`): `UC_OK` 0, `UC_INVALID` 1, `UC_UNSUPPORTED` 2, `UC_BUSY` 3, `UC_TOO_SMALL` 4, `UC_RESYNC` 5,
 `UC_NO_DATA` 6, `UC_STOPPED` 7, `UC_PANIC` 8, `UC_POISONED` 9, `UC_INCOMPATIBLE` 10, `UC_BAD_FP_MODE` 11 (#105), `UC_PLANET_CANCELLED`
