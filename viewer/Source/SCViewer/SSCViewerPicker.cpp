@@ -477,7 +477,8 @@ TArray<FSCCatalogEntry> SSCViewerPicker::OwnPlaces(bool bOutdoors)
     FSCCatalogEntry& Outdoors = Places.AddDefaulted_GetRef();
     Outdoors.Id = FSCOutdoors::Id;
     Outdoors.Label = LOCTEXT("Outdoors", "Outdoors").ToString();
-    Outdoors.Detail = LOCTEXT("OutdoorsDetail", "Choose the ground, weather and sun").ToString();
+    Outdoors.Detail = (FSCOutdoors::AreBiomesEnabled() ? LOCTEXT("BiomeOutdoorsDetail", "Choose the ground, weather and sun")
+        : LOCTEXT("OutdoorsDetail", "Open ground with sun and weather you can change, not from the game")).ToString();
     return Places;
 }
 
@@ -486,18 +487,20 @@ TSharedRef<SWidget> SSCViewerPicker::MakeWeatherRow(TFunction<void(ESCSkyWeather
     auto Rows = SNew(SVerticalBox);
     auto Top = SNew(SHorizontalBox);
     auto Bottom = SNew(SHorizontalBox);
+    const bool bCompact = FSCOutdoors::AreBiomesEnabled();
     Rows->AddSlot().AutoHeight()[Top];
-    Rows->AddSlot().AutoHeight().Padding(0, 3, 0, 0)[Bottom];
+    if (bCompact) Rows->AddSlot().AutoHeight().Padding(0, 3, 0, 0)[Bottom];
     const FText Labels[] = {LOCTEXT("Clear", "Clear"), LOCTEXT("Broken", "Broken"),
         LOCTEXT("Deck", "Deck"), LOCTEXT("Storm", "Storm")};
+    const FText FullLabels[] = {Labels[0], LOCTEXT("BrokenCloud", "Broken cloud"), LOCTEXT("ClosedDeck", "Closed deck"), Labels[3]};
     for (uint8 I = 0; I < UE_ARRAY_COUNT(Labels); ++I)
     {
         const auto Weather = ESCSkyWeather(I);
-        (I < 2 ? Top : Bottom)->AddSlot().FillWidth(1).Padding(2, 0)
+        (!bCompact || I < 2 ? Top : Bottom)->AddSlot().FillWidth(1).Padding(2, 0)
         [
             SNew(SButton).ButtonStyle(&FlatButton()).HAlign(HAlign_Center)
             .OnClicked_Lambda([Select, Weather] { Select(Weather); return FReply::Handled(); })
-            [Txt(Labels[I], Label(), TAttribute<FSlateColor>::CreateLambda([Weather] {
+            [Txt(bCompact ? Labels[I] : FullLabels[I], Label(), TAttribute<FSlateColor>::CreateLambda([Weather] {
                 return USCViewerSettings::Get()->OutdoorsWeather.Equals(FSCOutdoors::WeatherId(Weather))
                     ? FSlateColor(Accent()) : FSlateColor(Ink());
             }))]
@@ -639,9 +642,10 @@ TSharedRef<SWidget> SSCViewerPicker::MakeSunPanel()
             [SNew(SBox).WidthOverride(48).HAlign(HAlign_Right)[Txt(TAttribute<FText>::CreateLambda([Get, Say] { return Say(Get()); }), Label(), Ink2())]];
     };
     auto Degrees = [](float D) { return FText::FromString(FString::Printf(TEXT("%.0f°"), D)); };
-    return Panel(LOCTEXT("OutdoorsControls", "Outdoors"), FText(),
+    const bool bBiomes = FSCOutdoors::AreBiomesEnabled();
+    return Panel(bBiomes ? LOCTEXT("OutdoorsControls", "Outdoors") : LOCTEXT("Sun", "Sun"), FText(),
         SNew(SVerticalBox)
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, bBiomes ? 8 : 0)
         [MakeBiomeChoice()]
         + SVerticalBox::Slot().AutoHeight()
         [Line(LOCTEXT("SunHeight", "Time"), LOCTEXT("SunHeightTip", "From noon to sunset; the number is the sun's height above the horizon"),
