@@ -2140,7 +2140,7 @@ def ground_master():
         """, f3, N=out_normal, Boost=g.lerp(g.const(1.0), g.const(1.6), forest_bed))
     gradient = g.transform((mid[0], "OutGradient"), "WORLD", "TANGENT")
     albedo = planet_value(g.mul(albedo, mid), albedo)
-    normal = planet_value(g.custom("return normalize(N - float3(G.xy, 0));", f3, N=normal, G=gradient), normal)
+    normal = planet_value(g.custom("return N - float3(G.xy, 0);", f3, N=normal, G=gradient), normal)
 
     def orbit_map(parameter, fallback, sampler):
         node = g.node(unreal.MaterialExpressionTextureSampleParameter2DArray, parameter_name=parameter,
@@ -2158,7 +2158,8 @@ def ground_master():
     fade = g.custom("return smoothstep(Start, End, D * 0.01);", f1, D=distance,
                     Start=g.scalar("BodyFadeStartM", 150000.0, "Planet"), End=g.scalar("BodyFadeEndM", 300000.0, "Planet"))
     albedo = ground_choice("PlanetBody", g.lerp(albedo, body_albedo, fade), albedo)
-    normal = ground_choice("PlanetBody", g.normalize(g.lerp(normal, body_normal, fade)), normal)
+    normal = ground_choice("PlanetBody", g.normalize(g.lerp(normal, body_normal, fade)),
+                           planet_value(g.normalize(normal), normal))
     albedo = ground_choice("GroundPaletteOnly", g.mul(near, part(g, macro, "r")), albedo)
     rough = ground_choice("GroundPaletteOnly", g.const(0.76), rough)
     normal = ground_choice("GroundPaletteOnly", g.const3((0.0, 0.0, 1.0)), normal)
