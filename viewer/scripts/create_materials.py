@@ -1943,6 +1943,12 @@ def ground_array(name, source, compression=None, srgb=None):
     return texture
 
 
+def shore_primitive_vector(g, name, index):
+    parts = [g.primitive_scalar(name + channel, index + i, 0.0, "Sea") for i, channel in enumerate("XYZ")]
+    append = unreal.MaterialExpressionAppendVector
+    return g.op(append, g.op(append, parts[0], parts[1]), parts[2])
+
+
 def shore_patch_inputs(g):
     chart = g.node(unreal.MaterialExpressionTextureObjectParameter, parameter_name="ShoreExposure", texture=g.white_linear,
                    sampler_type=ST.SAMPLERTYPE_MASKS, group="Sea")
@@ -2128,10 +2134,6 @@ def ground_master():
     shore_layers = join((vertex, "RGB"), (vertex, "A"))
     shore_cpd = SEA_CONSTANTS["ground_shore_cpd"]
 
-    def shore_vector(name, index):
-        x, y, z = (g.primitive_scalar(name + channel, index + i, 0.0, "Sea") for i, channel in enumerate("XYZ"))
-        return join(join(x, y), z)
-
     shore = g.custom("""
         OutRough = Rough;
         OutNormal = Normal;
@@ -2159,8 +2161,10 @@ def ground_master():
         return lerp(lerp(saturatedSand, sediment, edge), 0.61, rim);
         """, f3, outputs=(("OutRough", f1), ("OutNormal", f3)), Dry=albedo, Rough=rough, Normal=normal, Distance=distance,
         Local=local, Dx=dx, Dy=dy, Layers=shore_layers, BiasM=g.const(SEA_CONSTANTS["surface_bias_m"]),
-        TileCell=shore_vector("ShoreTileCell", shore_cpd + 1), TileOffset=shore_vector("ShoreTileOffset", shore_cpd + 4),
-        TileX=shore_vector("ShoreTileAxisX", shore_cpd + 7), TileY=shore_vector("ShoreTileAxisY", shore_cpd + 10),
+        TileCell=shore_primitive_vector(g, "ShoreTileCell", shore_cpd + 1),
+        TileOffset=shore_primitive_vector(g, "ShoreTileOffset", shore_cpd + 4),
+        TileX=shore_primitive_vector(g, "ShoreTileAxisX", shore_cpd + 7),
+        TileY=shore_primitive_vector(g, "ShoreTileAxisY", shore_cpd + 10),
         Shore=(g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=3), ""),
         ShoreOn=g.primitive_scalar("SeaShoreTile", shore_cpd, 0.0, "Sea"), Seconds=g.scalar("ShoreSeconds", 0.0, "Sea"),
         Wind=g.scalar("ShoreWindMps", 0.0, "Sea"), Height=g.scalar("ShoreWaveHeightM", 0.0, "Sea"),
@@ -2208,8 +2212,6 @@ def sea_foam_texture():
 
 def planet_sea_master():
     g = Graph("M_SC_PlanetSea", unreal.BlendMode.BLEND_OPAQUE, two_sided=True, nanite=True)
-    # Planet water uses static tiles. Its shore gradient needs a fifth UV channel.
-    g.m.set_editor_property("used_with_skeletal_mesh", False)
     g.m.set_editor_property("max_world_position_offset_displacement", SEA_CONSTANTS["max_wpo_cm"])
     f1 = unreal.CustomMaterialOutputType.CMOT_FLOAT1
     f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT3
@@ -2223,7 +2225,9 @@ def planet_sea_master():
     metres = g.mul(distance, g.const(0.01))
     uv = lambda index: (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=index), "")
     uv0, uv1, uv2 = uv(0), uv(1), uv(2)
-    depth, shore_slope = part(g, uv(3), "r"), part(g, uv(3), "g")
+    depth = part(g, uv1, "g")
+    shore_slope = g.op(unreal.MaterialExpressionLength, uv2, names=("",))
+    wave_cell = shore_primitive_vector(g, "WaveCell", SEA_CONSTANTS["ground_shore_cpd"] + 1)
 
     wave_ready = g.scalar("WaveReady", 0.0, "Sea")
     wave_seed = (g.vector("WaveSeed", (0.0, 0.0, 0.0, 0.0), "Sea")[0], "RGBA")
@@ -2263,9 +2267,8 @@ def planet_sea_master():
     breaking = field("WaveBreaking")
     foam_map = field("WaveFoamMap")
     bubbles = field("WaveBubbles", sea_foam_texture())
-    body = dict(XY=uv0, ZCell=uv1, CellXY=uv2, Depth=depth, Metres=metres, WaveReady=wave_ready,
-                WaveSeed=wave_seed, ShoreSlope=shore_slope, LeafPostM=leaf_post,
-                ShoreGradient=(g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=4), ""),
+    body = dict(XY=uv0, PhaseZDepth=uv1, WaveCell=wave_cell, Depth=depth, Metres=metres, WaveReady=wave_ready,
+                WaveSeed=wave_seed, ShoreSlope=shore_slope, LeafPostM=leaf_post, ShoreGradient=uv2,
                 FadeStartM=fade_start, FadeEndM=fade_end, **shore_patch_inputs(g))
     wpo_inputs = dict(SeaWaveEnable=wave_enable,
                       VertexTangent=(g.node(unreal.MaterialExpressionVertexTangentWS), ""),

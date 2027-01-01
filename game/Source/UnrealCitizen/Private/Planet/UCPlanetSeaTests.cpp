@@ -7,6 +7,7 @@
 #include "SCSeaShore.h"
 #include "Materials/Material.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/MeshNaniteSettings.h"
 #if WITH_EDITOR
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionCustom.h"
@@ -168,7 +169,7 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     const auto Triangle = Mesh.Description.GetPolygonGroupTriangles(FPolygonGroupID(1))[0];
     const auto Corners = Mesh.Description.GetTriangleVertexInstances(Triangle);
     auto DepthM = [&](FVertexInstanceID Corner) {
-        return double(UVs.Get(Corner, 3).X);
+        return double(UVs.Get(Corner, 1).Y);
     };
     TestEqual(TEXT("depth at the wet post"), DepthM(Corners[0]), 0.25);
     TestEqual(TEXT("the dry post keeps its signed depth"), DepthM(Corners[2]), -0.25);
@@ -176,7 +177,7 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     const FVector Position = Placement.RelativeTransform.TransformPosition(FVector(Positions[Mesh.Description.GetVertexInstanceVertex(Corners[0])]));
     TestNearlyEqual(TEXT("sea lies on its body sphere within shoreline bias"), Position.Size(), 100000100.0, 3.0);
     UStaticMeshComponent* ShoreComponent = NewObject<UStaticMeshComponent>();
-    UCPlanetSea::ApplyGroundShore(*ShoreComponent, Placement);
+    UCPlanetSea::ApplyShoreCoordinates(*ShoreComponent, Placement, true);
     const auto& ShoreData = ShoreComponent->GetCustomPrimitiveData().Data;
     const int32 ShoreIndex = UCPlanetSea::GroundShoreCpd;
     if (!TestTrue(TEXT("the shore tile supplies its split frame to the ground material"),
@@ -229,6 +230,23 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     if (!TestTrue(TEXT("build Nanite shore tile: ") + Error,
                   FSCMeshes::BuildNaniteForGate(NaniteShore, TEXT("SeaDepthNaniteShore"), NaniteCheck, Error)))
         return false;
+
+    FMeshNaniteSettings NaniteSettings = FSCMeshes::NaniteSettings(NaniteShore);
+    // Read UVs from a fallback built from the Nanite clusters.
+    NaniteSettings.FallbackPercentTriangles = 0.8f;
+    FSCNaniteBuildCheck ReducedCheck;
+    if (!TestTrue(TEXT("build a fallback from the shore clusters: ") + Error,
+                  FSCMeshes::BuildNaniteForGate(NaniteShore, TEXT("SeaDepthReducedShore"), ReducedCheck, Error, &NaniteSettings)))
+        return false;
+    TestEqual(TEXT("the built Nanite shore retains four UV sets"), ReducedCheck.BuiltUvSets, 4);
+    TestEqual(TEXT("the Nanite clusters retain the shore UV layout"), ReducedCheck.BuiltUvSets, ReducedCheck.SourceUvSets);
+    FStaticMeshAttributes(NaniteShore.Description).GetVertexInstanceUVs().SetNumChannels(5);
+    FSCNaniteBuildCheck OversizedCheck;
+    AddExpectedMessage(TEXT("Nanite refused SeaDepthTooManyUVs with 5 UV sets"),
+        ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+    const bool bOversizedBuilt = FSCMeshes::BuildNaniteForGate(NaniteShore, TEXT("SeaDepthTooManyUVs"), OversizedCheck, Error);
+    TestFalse(TEXT("Nanite refuses a fifth UV set"), bOversizedBuilt);
+    TestTrue(TEXT("the refusal names the UV limit"), Error.Contains(TEXT("5 UV sets")));
     if (TestEqual(TEXT("Nanite shore keeps all 3 sections"), NaniteCheck.SectionCastShadows.Num(), 3))
     {
         TestTrue(TEXT("Nanite land section casts shadows"), NaniteCheck.SectionCastShadows[0]);
@@ -266,7 +284,7 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     const auto InlandUVs = FStaticMeshConstAttributes(Inland.Description).GetVertexInstanceUVs();
     TestEqual(TEXT("inland sand keeps the three-channel mesh"), InlandUVs.GetNumChannels(), 3);
     UStaticMeshComponent* InlandComponent = NewObject<UStaticMeshComponent>();
-    UCPlanetSea::ApplyGroundShore(*InlandComponent, Placement);
+    UCPlanetSea::ApplyShoreCoordinates(*InlandComponent, Placement, false);
     TestFalse(TEXT("inland sand sends no shore flag or frame"),
         InlandComponent->GetCustomPrimitiveData().Data.IsValidIndex(ShoreIndex));
 #if WITH_EDITOR
@@ -367,16 +385,23 @@ bool FUCPlanetSeaPhaseTest::RunTest(const FString&)
             const auto Positions = Attributes.GetVertexPositions();
             const auto UVs = Attributes.GetVertexInstanceUVs();
 
+            FUCPlanetTilePlacement TilePlacement;
+            TilePlacement.RelativeTransform = Placement;
+            UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>();
+            UCPlanetSea::ApplyShoreCoordinates(*Component, TilePlacement, true);
+            const auto& Data = Component->GetCustomPrimitiveData().Data;
+            const int32 CellIndex = UCPlanetSea::GroundShoreCpd + 1;
+            if (!TestTrue(TEXT("open water supplies the wave cell"), Data.IsValidIndex(CellIndex + 2))) return false;
+            const FVector Cell(Data[CellIndex], Data[CellIndex + 1], Data[CellIndex + 2]);
+            TestEqual(TEXT("open water needs only three UV sets"), UVs.GetNumChannels(), 3);
+
             bool bFound = false;
             bool bSkirtOverlaps = false;
             for (const FVertexInstanceID Corner : Mesh.Description.VertexInstances().GetElementIDs())
             {
                 const FVector Position = Placement.TransformPosition(FVector(Positions[Mesh.Description.GetVertexInstanceVertex(Corner)]));
                 const FVector2f LocalXY = UVs.Get(Corner, 0);
-                const FVector2f LocalZCellZ = UVs.Get(Corner, 1);
-                const FVector2f CellXY = UVs.Get(Corner, 2);
-                const FVector Local(LocalXY.X, LocalXY.Y, LocalZCellZ.X);
-                const FVector Cell(CellXY.X, CellXY.Y, LocalZCellZ.Y);
+                const FVector Local(LocalXY.X, LocalXY.Y, UVs.Get(Corner, 1).X);
                 const FVector WavePoint = (Cell + Local) * CellCm;
                 if (Position.Equals(SharedPoint, 0.1))
                 {
