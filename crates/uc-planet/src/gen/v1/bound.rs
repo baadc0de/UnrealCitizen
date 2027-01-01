@@ -1,8 +1,9 @@
 //! Height envelopes from map texels and piece ranges.
 use super::{
-    CHANNEL_SHIFT_M, CREST_HALF_MM, Ground, MAP_SHIFT_PER_MILLE, NONE, OCTAVE_MM, PIECE_SPACING, Q,
-    SHORE_WARP_MM, SMALL_CREST_HALF_MM, SMALL_SCALE_SHIFT, STARTS, big_strength, fine_strength,
-    octave_strength, relief::MAX_DRY_RELIEF_MM, rivers, small_amp, small_wall_strength,
+    CHANNEL_SHIFT, CHANNEL_SHIFT_M, CREST_HALF_MM, Ground, INLET_SHIFT_M,
+    MAP_SHIFT_PER_MILLE, NONE, PIECE_SPACING, Q, ROUGHNESS_MM, SMALL_CREST_HALF_MM, SMALL_SCALE_SHIFT,
+    STARTS, big_strength, fine_strength, octave_strength, relief::MAX_DRY_RELIEF_MM, rivers,
+    small_amp, small_wall_strength,
 };
 use crate::{Node, PostAddr};
 
@@ -26,7 +27,7 @@ impl Ground {
     pub(crate) fn bound(&self, node: Node, radius_m: u32) -> (i64, i64) {
         let (body, face, level, i, j) = node.parts();
         let middle = PostAddr::new(body, face, level + 1, i * 2 + 1, j * 2 + 1).place(radius_m);
-        let centre = self.shifted(middle);
+        let (centre, _, _) = self.map_place(middle);
         // The unit direction moves at most one unit per radian along either grid axis.
         // Sum the two angular half widths, allowing for rounding both positions.
         let divisor = (1 << level) * 1_000_000;
@@ -34,7 +35,7 @@ impl Ground {
         let amplitudes = [
             (MAP_SHIFT_PER_MILLE * 1229, 22),
             (MAP_SHIFT_PER_MILLE * 3072, 24),
-            (CHANNEL_SHIFT_M * 1024, 20),
+            (CHANNEL_SHIFT_M * 1024, CHANNEL_SHIFT),
         ];
         let full = amplitudes.iter().map(|(amp, _)| 2 * amp).sum::<i64>();
         // Each noise derivative is at most 7 per cell along each axis. A displacement
@@ -43,7 +44,8 @@ impl Ground {
             .iter()
             .map(|(amp, m)| (14 * radius * amp) >> m)
             .sum::<i64>();
-        let reach = radius + full.min(local + 128);
+        // A projected diagonal can move along any of the three axes.
+        let reach = radius + full.min(local + 128) + 6 * INLET_SHIFT_M * 1024;
 
         let n = self.texels as i64;
         let cells = self.texels / PIECE_SPACING;
@@ -132,9 +134,8 @@ impl Ground {
             (uneven * small_wall_strength(Q, Q) + Q - 1) / Q
         };
         let crest = |x: i64, half: i64| x * half / (half + x);
-        let octave =
-            OCTAVE_MM.iter().sum::<i64>() * octave_strength(amp_q8, fine_k) / (64 << 8) + 2;
-        let fine = octave + if amp > 40 { 7_400 } else { 0 } + MAX_DRY_RELIEF_MM;
+        let octave = ROUGHNESS_MM * octave_strength(amp_q8, fine_k) / (64 << 8) + 2;
+        let fine = octave + MAX_DRY_RELIEF_MM;
         let low = lo
             - (tangent + 7) / 8
             - MAP_ROUNDING_MM
@@ -148,12 +149,7 @@ impl Ground {
             + crest(big_mm(big[1]), CREST_HALF_MM)
             + crest(small_mm(small[1]), SMALL_CREST_HALF_MM)
             + fine;
-        let shore = if low <= 260_000 && high >= -260_000 {
-            SHORE_WARP_MM
-        } else {
-            0
-        };
-        (low - shore, high + shore)
+        (low, high)
     }
 }
 

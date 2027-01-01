@@ -7,6 +7,12 @@ use crate::{
 
 const COAST_LIMIT_M: usize = 25_000;
 
+/// A Q16 position in the land grid, between cell centres.
+pub(super) fn land_coord(t: i64, frac: i64) -> (i64, i64) {
+    let p = ((t * Q + frac) / RAIN_TILE as i64) - Q / 2;
+    (p >> 16, p & (Q - 1))
+}
+
 impl Ground {
     /// Multi-source flood from the sea in face-centre coarse-cell steps.
     pub(super) fn coast_distances(&mut self, progress: &dyn Progress) -> Result<(), BakeError> {
@@ -74,13 +80,56 @@ impl Ground {
         (f * (n as usize + 1) + j as usize) * (n as usize + 1) + i as usize
     }
 
+    pub(super) fn land_quad<const N: usize>(
+        &self,
+        face: usize,
+        i: i64,
+        j: i64,
+        read: impl Fn(usize) -> [i64; N],
+    ) -> [[i64; N]; 4] {
+        let side = self.texels / RAIN_TILE;
+        let end = side as i64 - 1;
+        if (0..end).contains(&i) && (0..end).contains(&j) {
+            let first = (face * side + j as usize) * side + i as usize;
+            [first, first + 1, first + side, first + side + 1].map(read)
+        } else {
+            let edge = |x: i64, y: i64| {
+                if !(0..=end).contains(&x) && !(0..=end).contains(&y) {
+                    let (i, j) = (x.clamp(0, end), y.clamp(0, end));
+                    let [a, b, c] = [(x, j), (i, y), (i, j)]
+                        .map(|(x, y)| read(self.land_index(face, x, y)));
+                    std::array::from_fn(|k| (a[k] + b[k] + c[k]) / 3)
+                } else {
+                    read(self.land_index(face, x, y))
+                }
+            };
+            [edge(i, j), edge(i + 1, j), edge(i, j + 1), edge(i + 1, j + 1)]
+        }
+    }
+
+    /// Coastal deformation dies out inland even in low river valleys.
+    pub(super) fn coast_envelope(&self, at: &Spot) -> i64 {
+        let (i, u) = land_coord(at.ti, at.x);
+        let (j, v) = land_coord(at.tj, at.y);
+        let [[a], [b], [c], [d]] =
+            self.land_quad(at.f, i, j, |k| [i64::from(self.land[3 * k + 2])]);
+        if a.max(b).max(c).max(d) <= 125 {
+            return Q;
+        }
+        if a.min(b).min(c).min(d) >= 157 {
+            return 0;
+        }
+        // The stored coast scale uses wider distance steps beyond four kilometres.
+        let u = crate::noise::smooth16(u, 0, Q);
+        let v = crate::noise::smooth16(v, 0, Q);
+        let coast = ((a * (Q - u) + b * u) * (Q - v) + (c * (Q - u) + d * u) * v) >> 16;
+        crate::noise::smooth16(157 * Q - coast, 0, 32 * Q)
+    }
+
     pub(super) fn sample_land(&self, at: &Spot, fields: &mut SurfaceFields) {
-        let coord = |t: i64, frac: i64| -> (i64, i64) {
-            let p = ((t * Q + frac) / RAIN_TILE as i64) - Q / 2;
-            (p >> 16, (p & (Q - 1)) >> 8)
-        };
-        let (i, u) = coord(at.ti, at.x);
-        let (j, v) = coord(at.tj, at.y);
+        let (i, u) = land_coord(at.ti, at.x);
+        let (j, v) = land_coord(at.tj, at.y);
+        let (u, v) = (u >> 8, v >> 8);
         let decode = |index: usize| {
             let [rock, sediment, coast] = self.land[3 * index..3 * index + 3].try_into().unwrap();
             let coast = i64::from(coast);
@@ -98,24 +147,7 @@ impl Ground {
                 [0, -50, 80][rock as usize],
             ]
         };
-        let n = (self.texels / RAIN_TILE - 1) as i64;
-        let read = |x: i64, y: i64| {
-            if !(0..=n).contains(&x) && !(0..=n).contains(&y) {
-                // At a cube corner the missing fourth cell is the mean of the three present.
-                let (a, b) = (x.clamp(0, n), y.clamp(0, n));
-                let cells =
-                    [(x, b), (a, y), (a, b)].map(|(x, y)| decode(self.land_index(at.f, x, y)));
-                std::array::from_fn(|k| (cells[0][k] + cells[1][k] + cells[2][k]) / 3)
-            } else {
-                decode(self.land_index(at.f, x, y))
-            }
-        };
-        let [a, b, c, d] = [
-            read(i, j),
-            read(i + 1, j),
-            read(i, j + 1),
-            read(i + 1, j + 1),
-        ];
+        let [a, b, c, d] = self.land_quad(at.f, i, j, decode);
         let [rain, sediment, coast, hardness] = std::array::from_fn(|k| {
             ((a[k] * (256i64 - u) + b[k] * u) * (256i64 - v)
                 + (c[k] * (256i64 - u) + d[k] * u) * v

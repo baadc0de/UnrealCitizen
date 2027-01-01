@@ -1,7 +1,7 @@
 //! Dry relief in the body frame, masked by the coarse sediment and geology fields.
 
 use super::{Ground, Q, Spot, rivers::Beds};
-use crate::{climate, noise::smooth16, paint::RockKind};
+use crate::{climate, hash::mix, noise::smooth16, paint::RockKind};
 
 const TURN: i64 = 1 << 30;
 const WAVELENGTH_M: i64 = 128;
@@ -121,6 +121,46 @@ fn strength(x: i64, lo: i64, hi: i64) -> i64 {
     smooth16(x, lo, hi)
 }
 
+/// One resistant bed in each irregular packet. The weaker beds weather to
+/// shallow steps, and the next few downslope are buried under the apron.
+fn strata(seed: u64, level: i64) -> [i64; 3] {
+    const PACKET: i64 = 96_000;
+    let key = |i: i64| mix(seed ^ i as u64);
+    let boundary = |i| i * PACKET + (key(i) & 32_767) as i64;
+    let mut i = level.div_euclid(PACKET);
+    if level < boundary(i) {
+        i -= 1;
+    }
+    let floor = boundary(i);
+    let height = boundary(i + 1) - floor;
+    let k = key(i);
+    let tail = ((k >> 32) & 255) as i64;
+    let cliff = 8_000 + (22_000 * tail * tail >> 16);
+    let room = height - cliff;
+    let shale = room * (80 + ((k >> 40) & 95) as i64) >> 8;
+    let z = level - floor;
+    let face = z - shale;
+    let apron = (strength(face, -26_000, -7_000) * (Q - strength(face, -6_000, 1_000)) >> 16)
+        * strength(z, 0, 5_000)
+        >> 16;
+    let (shift, bare) = if (0..cliff).contains(&face) {
+        let tread = face * Q / cliff;
+        let step = strength(tread, Q * 5 / 16, Q * 11 / 16);
+        let bare = strength(tread, Q * 5 / 16, Q * 7 / 16)
+            * (Q - strength(tread, Q * 9 / 16, Q * 11 / 16))
+            >> 16;
+        ((step * cliff >> 16) - face, bare)
+    } else {
+        let thin = if face < 0 { shale } else { room - shale };
+        let into = if face < 0 { z } else { face - cliff };
+        let count = (thin / (3_600 + ((k >> 48) & 4095) as i64)).max(1);
+        let tread = (into * count * Q / thin) & (Q - 1);
+        let tilt = strength(tread, Q / 4, Q * 3 / 4) - tread;
+        ((tilt * (Q - apron) >> 16) * 750 >> 16, 0)
+    };
+    [shift, bare, apron]
+}
+
 impl Ground {
     pub(super) fn init_sand(&mut self) {
         self.sand = self
@@ -137,14 +177,9 @@ impl Ground {
     }
 
     fn relief_controls(&self, at: &Spot, dune: bool, stone: bool) -> [i64; 3] {
-        let coord = |line: i64, within: i64| {
-            let t = ((line * Q + within) >> 2) - Q / 2;
-            (t >> 16, (t & (Q - 1)) >> 8)
-        };
-        let (i, x) = coord(at.ti, at.x);
-        let (j, y) = coord(at.tj, at.y);
-        let side = self.texels / crate::climate::RAIN_TILE;
-        let n = side as i64 - 1;
+        let (i, x) = super::surface::land_coord(at.ti, at.x);
+        let (j, y) = super::surface::land_coord(at.tj, at.y);
+        let (x, y) = (x >> 8, y >> 8);
         let decode = |index: usize| {
             let sand = if dune {
                 i64::from(self.sand[index]) << 8
@@ -152,33 +187,15 @@ impl Ground {
                 0
             };
             let rock = self.land[3 * index];
+            let sediment = i64::from(self.land[3 * index + 1]);
             [
                 sand,
-                Q * i64::from(stone && rock == RockKind::Limestone as u8),
+                (Q - ((sediment * sediment) >> 1))
+                    * i64::from(stone && rock == RockKind::Limestone as u8),
                 Q * i64::from(stone && rock == RockKind::Granite as u8),
             ]
         };
-        let [a, b, c, d] = if (0..n).contains(&i) && (0..n).contains(&j) {
-            let first = (at.f * side + j as usize) * side + i as usize;
-            [first, first + 1, first + side, first + side + 1].map(decode)
-        } else {
-            let read = |x: i64, y: i64| {
-                if !(0..=n).contains(&x) && !(0..=n).contains(&y) {
-                    let (i, j) = (x.clamp(0, n), y.clamp(0, n));
-                    let [a, b, c] =
-                        [(x, j), (i, y), (i, j)].map(|(i, j)| decode(self.land_index(at.f, i, j)));
-                    std::array::from_fn(|axis| (a[axis] + b[axis] + c[axis]) / 3)
-                } else {
-                    decode(self.land_index(at.f, x, y))
-                }
-            };
-            [
-                read(i, j),
-                read(i + 1, j),
-                read(i, j + 1),
-                read(i + 1, j + 1),
-            ]
-        };
+        let [a, b, c, d] = self.land_quad(at.f, i, j, decode);
         let w = [(256 - x) * (256 - y), x * (256 - y), (256 - x) * y, x * y];
         std::array::from_fn(|axis| {
             (a[axis] * w[0] + b[axis] * w[1] + c[axis] * w[2] + d[axis] * w[3]) >> 16
@@ -198,7 +215,7 @@ impl Ground {
             return DryRelief::default();
         }
         let [far, mid] = regional;
-        let extends = strength((mid + far / 2) >> 6, 3_000, 24_000);
+        let extends = strength((mid + far / 2) >> 6, -15_000, 28_000);
         let dune_gate = ((Q - strength(grade, 75, 215)) * strength(height, 18_000, 45_000) >> 16)
             * extends
             >> 16;
@@ -228,50 +245,39 @@ impl Ground {
                 let arc = longitude(place) + wind.meridian;
                 let downwind = if wind.east < 0 { -1 } else { 1 };
                 let phase = (arc * turns >> 14) * downwind;
-                let crest = dune_profile(phase + patch);
-                let fork_phase = ((arc + (lat >> 5)) * (turns + turns / 5) >> 14) * downwind;
-                let fork = dune_profile(fork_phase + (patch >> 1) + Q / 3);
-                let join = strength((far >> 7) + patch, -20_000, 24_000);
-                let wave = crest + ((fork - crest) * join >> 16);
-                // Leave room for both the ground grade and phase bending in
-                // the lee face's dry-sand repose budget.
+                let phase = phase + (patch * 3 >> 2) + (mid >> 3);
+                let crest = dune_profile(phase);
+                let tips = strength(patch + (mid >> 7), -12_000, 14_000);
+                let nested = dune_profile(2 * phase + Q / 3 - tips / 2);
+                let belt = strength(dry, 8_000, 25_000);
+                let fork = strength((far >> 6) + patch / 2, 6_000, 32_000);
+                let long = (belt * (Q - fork)) >> 16;
+                let wave = (nested * tips >> 16) * (Q - long) + crest * long;
+                // Shorter waves and isolated tips rise less than the longer crests.
                 let cap = WAVELENGTH_M * wind.cosine * (550 - grade).max(0) / (5 * Q);
-                let amplitude = cap * dry >> 16;
-                relief.height_mm += amplitude * wave >> 16;
-                relief.dune = (amplitude * 255 / 5_000).min(255) as u8;
+                let amplitude = (cap * dry >> 16) * (Q / 2 + long / 2) >> 16;
+                relief.height_mm += amplitude * wave >> 32;
+                let cover = long + (tips * (Q - long) >> 16);
+                relief.dune = ((amplitude * cover >> 16) * 255 / 5_000).min(255) as u8;
             }
         }
 
-        let shelf = (limestone * stone >> 16) * strength(mid >> 6, -12_000, 24_000) >> 16;
+        let shelf = (limestone * stone >> 16) * strength(grade, 410, 735) >> 16;
         let shoulders = (granite * stone >> 16) * strength(far >> 6, -23_000, 26_000) >> 16;
         if shelf > 0 || shoulders > 0 {
             let weathering = self.wobble.sample_at::<18>(place) >> 6;
             if shelf > 0 {
-                // Uneven beds dip, and fade where incision has opened a gully.
-                let level = height + (far * 21_000 >> 22) + (weathering * 5_000 >> 16);
-                let mut bed = level.rem_euclid(68_000);
-                let mut step = 8_000;
-                for layer in [9_000, 5_000, 11_000, 7_000, 12_000, 6_000, 10_000, 8_000] {
-                    if bed < layer {
-                        step = layer;
-                        break;
-                    }
-                    bed -= layer;
+                let exposure = strength(weathering + (mid >> 8), 3_000, 18_000);
+                let gully = strength(height - beds.base, -26_000, 2_000);
+                let shelf = (shelf * exposure >> 16) * gully >> 16;
+                if shelf > 0 {
+                    // The regional fields dip and fold the same stack across the hillside.
+                    let level = height + (far * 165_000 >> 22) + (mid * 28_000 >> 22);
+                    let [shift, bare, apron] = strata(self.seed, level);
+                    relief.height_mm += shift * shelf >> 16;
+                    relief.riser = (bare * shelf >> 24).min(255) as u8;
+                    relief.bench = (apron * shelf >> 24).min(255) as u8;
                 }
-                let tread = bed * Q / step;
-                let rise = strength(tread, Q * 3 / 10, Q * 7 / 10);
-                let offset = (rise * step >> 16) - bed;
-                let broken = strength(weathering, -42_000, 5_000);
-                let gully = strength(height - beds.base, -47_000, 8_000);
-                let shelf = (shelf * broken >> 16) * gully >> 16;
-                relief.height_mm += offset * shelf >> 16;
-                let face = strength(tread, Q * 3 / 10, Q * 5 / 12)
-                    * (Q - strength(tread, Q * 7 / 12, Q * 7 / 10))
-                    >> 16;
-                relief.riser = (face * shelf >> 24).min(255) as u8;
-                let foot =
-                    strength(tread, Q / 9, Q / 4) * (Q - strength(tread, Q / 3, Q / 2)) >> 16;
-                relief.bench = (foot * shelf >> 24).min(255) as u8;
             }
             if shoulders > 0 {
                 let lobe = strength(weathering, -31_000, 29_000);
