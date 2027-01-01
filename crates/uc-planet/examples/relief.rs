@@ -1,6 +1,6 @@
 //! Matched relief cuts and measurements for the seed-1, 1,000 km body.
 //! Modes: sites <cuts>, pictures <cuts> <suffix>, landing <posts> <record|compare>,
-//! coast <cuts> <record|check>, cost.
+//! lake-sites <cuts>, coast <cuts> <record|check>, cost.
 
 #[path = "relief/measure.rs"]
 mod measure;
@@ -14,8 +14,8 @@ use std::{
     sync::Arc,
 };
 use uc_planet::{
-    Body, Pieces, Planet, PostAddr,
-    paint::{Painter, colour, water},
+    Body, Pieces, Planet, PostAddr, WaterLevel,
+    paint::{Painter, colour},
 };
 
 const BODY: Body = Body {
@@ -25,6 +25,7 @@ const BODY: Body = Body {
     relief_q16: 65_536,
 };
 const PIXELS: usize = 1024;
+const WATER: [u8; 3] = [32, 90, 122];
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -42,8 +43,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         match (mode.as_str(), rest) {
             ("sites", [cuts]) => sites(&planet, &painter, Path::new(cuts))?,
+            ("lake-sites", [cuts]) => lake_sites(&planet, Path::new(cuts))?,
             ("pictures", [cuts, suffix]) => {
-                fs::create_dir_all("out/relief")?;
+                fs::create_dir_all("out/wet-relief")?;
                 for line in fs::read_to_string(cuts)?.lines() {
                     let v: Vec<_> = line.split_whitespace().collect();
                     let [name, lat, lon, width] = v.as_slice() else {
@@ -147,6 +149,72 @@ fn direction(lat: f64, lon: f64) -> [f64; 3] {
     [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()]
 }
 
+fn lake_sites(planet: &Planet, cuts: &Path) -> Result<(), Box<dyn Error>> {
+    let mut lakes = std::collections::BTreeMap::new();
+    for q in 0..180_000 {
+        let at = random_post(mix(q + 829), planet.k());
+        if let Some(WaterLevel::Lake(level)) = planet.water_at(at.direction()) {
+            let (count, _) = lakes.entry(level).or_insert((0, at));
+            *count += 1;
+        }
+    }
+    let m_per_deg = std::f64::consts::PI * f64::from(BODY.radius_m) / 180.0;
+    let offset = |[lat, lon]: [f64; 2], east: f64, north: f64| {
+        [
+            lat + north / m_per_deg,
+            lon + east / (m_per_deg * lat.to_radians().cos()),
+        ]
+    };
+    let water =
+        |[lat, lon]: [f64; 2]| planet.water_at(direction(lat.to_radians(), lon.to_radians()));
+    let directions = [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)];
+    let extents = |site, level| {
+        directions.map(|(x, y)| {
+            (1..=280)
+                .map(|i| f64::from(i) * 125.0)
+                .find(|&r| water(offset(site, x * r, y * r)) != Some(WaterLevel::Lake(level)))
+                .unwrap_or(35_000.0)
+        })
+    };
+    let mut spans = Vec::new();
+    for (&level, &(samples, center)) in &lakes {
+        let site = position(center);
+        let ends = extents(site, level);
+        let long = (ends[0] + ends[1]).max(ends[2] + ends[3]);
+        spans.push((long as u32, samples, site, ends));
+    }
+    spans.sort_unstable_by_key(|&(length, samples, ..)| (length, samples));
+    let &(longest, _, site, ends) = spans.last().ok_or("no lake sampled")?;
+    let [lat, lon] = site;
+    let mut file = File::create(cuts)?;
+    writeln!(file, "lake-district {lat} {lon} 20000")?;
+    let mut outlet = None;
+    for ((x, y), r) in directions.into_iter().zip(ends) {
+        let [lat, lon] = offset(site, x * r, y * r);
+        let d = direction(lat.to_radians(), lon.to_radians());
+        let p = address(d, planet.k()).place(BODY.radius_m);
+        let river = planet.climate_sample(p).river;
+        if outlet.is_none_or(|(most, _, _)| river > most) {
+            outlet = Some((river, lat, lon));
+        }
+    }
+    let (_, lat, lon) = outlet.unwrap();
+    writeln!(file, "lake-shore {lat} {lon} 2000")?;
+    writeln!(
+        file,
+        "lake-rivers {} {} {}",
+        site[0],
+        site[1],
+        (longest * 2).clamp(8000, 60_000)
+    )?;
+    println!(
+        "lake levels={} over20km={} longest sampled span={longest}m",
+        lakes.len(),
+        spans.iter().filter(|(span, ..)| *span >= 20_000).count(),
+    );
+    Ok(())
+}
+
 fn address(d: [f64; 3], k: u8) -> PostAddr {
     let axis = (0..3)
         .max_by(|&a, &b| d[a].abs().total_cmp(&d[b].abs()))
@@ -193,13 +261,14 @@ fn picture(
                     let at = address(d, planet.k());
                     let p = planet.paint_post(at, painter).unwrap();
                     let length = d.iter().map(|x| x * x).sum::<f64>().sqrt();
-                    *h = planet.height_at(d.map(|x| x / length));
-                    let rgb = if *h < BODY.sea_mm {
-                        water(f64::from(BODY.sea_mm - *h) * 0.001)
+                    let (height, water) = planet.height_and_water_at(d.map(|x| x / length));
+                    *h = water.map_or(height, WaterLevel::level_mm);
+                    let rgb = if water.is_some() {
+                        WATER
                     } else {
-                        colour(p, false)
+                        colour(p, false).map(|c| c.round().clamp(0.0, 255.0) as u8)
                     };
-                    dst.copy_from_slice(&rgb.map(|c| c.round().clamp(0.0, 255.0) as u8));
+                    dst.copy_from_slice(&rgb);
                 }
             });
         }
@@ -208,7 +277,7 @@ fn picture(
     let reach = (5.0 / metres).ceil().max(1.0) as usize;
     let at = |x, y| f64::from(heights[y * PIXELS + x]) / 1000.0;
     for (i, dst) in rgb.chunks_exact_mut(3).enumerate() {
-        if heights[i] < BODY.sea_mm {
+        if dst == WATER {
             continue;
         }
         let (x, y) = (i % PIXELS, i / PIXELS);
@@ -223,7 +292,7 @@ fn picture(
                 .clamp(0.0, 255.0) as u8;
         }
     }
-    let file = File::create(format!("out/relief/{name}-{suffix}.png"))?;
+    let file = File::create(format!("out/wet-relief/{name}-{suffix}.png"))?;
     let mut png = png::Encoder::new(file, PIXELS as u32, PIXELS as u32);
     png.set_color(png::ColorType::Rgb);
     png.write_header()?.write_image_data(&rgb)?;

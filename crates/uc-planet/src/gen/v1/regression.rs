@@ -92,6 +92,7 @@ fn coastal_lookup_crosses_all_edges_and_corners_smoothly() {
                 klass: vec![[0; 8]; count],
                 amp: vec![0; count],
                 cut: vec![0; count],
+                lakes: Vec::new(),
             },
             1,
             1,

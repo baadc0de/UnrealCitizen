@@ -1,4 +1,5 @@
 //! Plate uplift, climate and drainage on six connected faces.
+mod lakes;
 use crate::{
     BakeError, Progress,
     climate::{RAIN_TILE, UNIT, UNITS_PER_RAIN_STEP, winds},
@@ -13,6 +14,8 @@ use std::sync::atomic::{
 
 const HU: i64 = 64_000; // height units a metre: 2^-6 mm
 const NODONE: i32 = i32::MIN;
+const FLOODED: u8 = 8;
+const BASIN: u8 = 64;
 
 /// Number of erosion steps, from the coarsest grid to the finest.
 pub(super) const STEP_COUNTS: [usize; 5] = [120, 60, 30, 14, 7];
@@ -203,7 +206,7 @@ struct Cause {
     pub rain: u16,
     pub talus: u8,
     pub f: [u8; 6],
-    /// Low bits: rock kind. High bit: land in a filled basin.
+    /// Low bits: rock kind. Bits 6 and 7: topographic and crust depressions.
     geology: u8,
 }
 
@@ -214,6 +217,10 @@ impl Cause {
 
     fn rock_kind(self) -> usize {
         usize::from(self.geology & 3)
+    }
+
+    fn lake_basin(self) -> bool {
+        self.geology & (128 | BASIN) != 0
     }
 }
 
@@ -1871,15 +1878,17 @@ fn shores(
                                 let t = pg.owner_of(pg.id(f, i, j) as usize);
                                 if pg.kind[t] == 2 {
                                     SEA
-                                } else if ps.cause[ps.ix[t] as usize].filled() {
-                                    FILL
                                 } else {
-                                    0
+                                    let old = ps.cause[ps.ix[t] as usize];
+                                    u8::from(old.filled()) * FILL
+                                        | u8::from(old.geology & BASIN != 0) * FLOODED
                                 }
                             };
                             let (a, b, x, y) = (i >> 1, j >> 1, i & 1, j & 1);
                             if x + y == 0 {
-                                return if of(a, b) == 0 { 1 } else { of(a, b) << 4 };
+                                let old = of(a, b);
+                                let shore = old & (SEA | FILL);
+                                return (if shore == 0 { 1 } else { shore << 4 }) | (old & FLOODED);
                             }
                             of(a, b) | of(a + x, b + y) | of(a + x, b) | of(a, b + y)
                         }
@@ -1892,7 +1901,7 @@ fn shores(
                             }
                         }
                     };
-                    if !low {
+                    let shore = if !low {
                         1
                     } else if around & SEA != 0 {
                         SEA << 4
@@ -1900,7 +1909,8 @@ fn shores(
                         FILL << 4
                     } else {
                         OPEN << 4
-                    }
+                    };
+                    shore | (around & FLOODED)
                 })
                 .collect()
         },
@@ -1910,7 +1920,7 @@ fn shores(
     // The open ones: from the sea, neighbour by neighbour. What is reached does not depend on the order.
     let mut reached: Vec<u32> = vec![];
     for c in 0..mark.len() {
-        if mark[c] == OPEN << 4 && (0..8).any(|d| mark[g.owner_of(g.target(c, d))] == SEA << 4) {
+        if mark[c] >> 4 == OPEN && (0..8).any(|d| mark[g.owner_of(g.target(c, d))] >> 4 == SEA) {
             reached.push(c as u32)
         }
     }
@@ -1920,13 +1930,13 @@ fn shores(
             check(progress)?;
         }
         pops = pops.wrapping_add(1);
-        if mark[c as usize] != OPEN << 4 {
+        if mark[c as usize] >> 4 != OPEN {
             continue;
         }
         mark[c as usize] = SEA << 4;
         for d in 0..8 {
             let t = g.owner_of(g.target(c as usize, d));
-            if mark[t] == OPEN << 4 {
+            if mark[t] >> 4 == OPEN {
                 reached.push(t as u32)
             }
         }
@@ -1934,8 +1944,13 @@ fn shores(
     for c in 0..mark.len() {
         if mark[c] >> 4 == SEA {
             g.kind[c] = 2
-        } else if mark[c] >> 4 != 0 {
-            cause[c].geology |= 128
+        } else {
+            if mark[c] >> 4 != 0 {
+                cause[c].geology |= 128;
+            }
+            if mark[c] & FLOODED != 0 {
+                cause[c].geology |= BASIN;
+            }
         }
     }
     if warped {
@@ -2155,9 +2170,10 @@ fn rec_of(g: &Grid, st: &State, c: usize) -> usize {
 
 /// A surface without pits: a flood from the sea (a heap keyed by height, then index); a land node gets its own height, or one unit
 /// more than the node the flood came from.
-fn flood<F: Fn(usize) -> i64>(
+fn flood<F: Fn(usize) -> (i64, bool)>(
     g: &Grid,
-    st: &State,
+    st: &mut State,
+    minimum_fill: i64,
     progress: &dyn Progress,
     own: F,
 ) -> Result<(), BakeError> {
@@ -2189,7 +2205,11 @@ fn flood<F: Fn(usize) -> i64>(
             if g.kind[t] != 1 || st.h[t].load(Relaxed) != i32::MAX {
                 continue;
             }
-            let nh = (h + 1).max(own(t));
+            let (original, inherited) = own(t);
+            let nh = (h + 1).max(original);
+            if inherited || nh - original >= minimum_fill {
+                st.cause[st.ix[t] as usize].geology |= BASIN;
+            }
             st.h[t].store(nh as i32, Relaxed);
             heap.push(std::cmp::Reverse((nh, t)));
         }
@@ -2341,6 +2361,7 @@ pub(super) struct Maps {
     pub amp: Vec<u16>,
     /// Per cell, at its corner (i, j): bit 0, a river runs through it from corner to corner along i = j; bit 1, along the other diagonal.
     pub cut: Vec<u8>,
+    pub lakes: Vec<lakes::LakeNode>,
 }
 
 /// The strength of the fine detail per landscape: the mean slope (Q16), the greatest factor (Q8), the strength (Q8).
@@ -2432,7 +2453,7 @@ pub(super) fn build_with_progress(
             })
             .collect();
         drop(cont);
-        let st = state(&g, cause, depth);
+        let mut st = state(&g, cause, depth);
         for c in 0..g.kind.len() {
             if g.kind[c] == 2 {
                 st.h[c].store(0, Relaxed)
@@ -2442,14 +2463,16 @@ pub(super) fn build_with_progress(
             // The first surface: a flood from the sea over random heights.
             // and over broad swells, which send the first rivers of the plains round about; over random heights alone they ran in
             // straight lines along the lattice, side by side.
-            None => flood(&g, &st, progress, |t| {
+            None => flood(&g, &mut st, 12 * HU, progress, |t| {
                 let y = g.place(
                     t / (g.w * g.w),
                     (t % g.w) as i64 - 1,
                     (t % (g.w * g.w) / g.w) as i64 - 1,
                 );
-                (((fbm(stream(seed, 50), y, 28, 25) + ONE) * PLAINS_SWELL_M) >> 22).max(0) * HU
-                    + (mix(erosion.seed ^ 77 ^ t as u64) >> 44) as i64 * 40
+                let z = (((fbm(stream(seed, 50), y, 28, 25) + ONE) * PLAINS_SWELL_M) >> 22).max(0)
+                    * HU
+                    + (mix(erosion.seed ^ 77 ^ t as u64) >> 44) as i64 * 40;
+                (z, false)
             })?,
             Some((pg, ps)) if warped && l == WARP_LEVEL => {
                 // The coarse ground read at shifted places, then flooded: the shift bends what the lattice made straight.
@@ -2469,10 +2492,21 @@ pub(super) fn build_with_progress(
                             + (at(ci, cj + 1) * (256 - a) + at(ci + 1, cj + 1) * a) * b)
                             >> 16;
                         let ran = (mix(erosion.seed ^ 99 ^ c as u64) >> 46) as i64;
-                        own[c].store((v + ran).clamp(1, 700_000_000) as i32, Relaxed);
+                        let old = pg.owner_of(pg.id(
+                            cf,
+                            ci as i64 + i64::from(a >= 128),
+                            cj as i64 + i64::from(b >= 128),
+                        ) as usize);
+                        let inherited =
+                            pg.kind[old] == 1 && ps.cause[ps.ix[old] as usize].geology & BASIN != 0;
+                        let raw = (v + ran).clamp(1, 700_000_000) as i32;
+                        own[c].store(raw | if inherited { i32::MIN } else { 0 }, Relaxed);
                     }
                 })?;
-                flood(&g, &st, progress, |t| own[t].load(Relaxed) as i64)?;
+                flood(&g, &mut st, 3 * HU, progress, |t| {
+                    let raw = own[t].load(Relaxed);
+                    (i64::from(raw & i32::MAX), raw < 0)
+                })?;
             }
             Some((pg, ps)) => {
                 // Twice as fine. A post between others stands above the lowest of them: so no pit arises, and nothing has to be filled.
@@ -2604,7 +2638,6 @@ pub(super) fn build_with_progress(
             }
         }
         drop(prev.take());
-        let mut st = st;
         refresh(&g, &st.h);
         tick(progress, u)?;
         for step_idx in 0..STEP_COUNTS[l as usize] {
@@ -2747,6 +2780,7 @@ pub(super) fn build_with_progress(
     coast(
         &g, &mut h, &mut water, &rocks, &erosion, u_top, q_top, progress,
     )?;
+    let lakes = lakes::retain(&g, &st, &mut h, &mut water, progress)?;
     let land = land_tiles(&g, &st, &h, &water, &rocks, threads, progress)?;
     let mut kl = vec![[0u8, 0, 0, 0, 0, 0, 0, 255]; len];
     for c in 0..len {
@@ -2851,6 +2885,7 @@ pub(super) fn build_with_progress(
         klass: kl,
         amp,
         cut,
+        lakes,
     })
 }
 
@@ -3058,15 +3093,28 @@ mod tests {
     fn water_runs_down() {
         let maps = build(CORPUS_SEED, 0, CORPUS_RADIUS_M, TEXELS, 1);
         let grid = Grid::new(TEXELS, i64::from(CORPUS_RADIUS_M));
+        let sinks: std::collections::BTreeMap<_, _> = maps
+            .lakes
+            .iter()
+            .map(|lake| (lake.index as usize, lake.level_mm))
+            .collect();
         let mut rivers = 0;
         for (c, &h) in maps.h.iter().enumerate() {
             if grid.kind[c] == 0 || h <= 0 {
                 continue;
             }
             let water = maps.water[c];
+            if let Some(&level) = sinks.get(&c) {
+                assert!(if level == 0 { water == 0 } else { h < level });
+                continue;
+            }
             let has_lower = (0..8).any(|d| {
                 let t = grid.owner_of(grid.target(c, d));
-                maps.h[t] < h && (water < 3 || maps.h[t] <= 0 || maps.water[t] >= water)
+                maps.h[t] < h
+                    && (water < 3
+                        || maps.h[t] <= 0
+                        || maps.water[t] >= water
+                        || sinks.contains_key(&t))
             });
             assert!(has_lower, "texel {c}, {h} mm, flow {water}");
             rivers += usize::from(water >= 3);

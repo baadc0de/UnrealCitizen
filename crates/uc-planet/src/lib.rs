@@ -18,8 +18,8 @@ pub use lattice::{Node, PatchFrame, PostAddr, owner, step};
 pub use pieces::Pieces;
 pub use planet::paint;
 pub use planet::{
-    Body, Chunk, ClimateSample, CORPUS_SEED, GENERATOR_VERSION, Planet, Post, SurfaceFields,
-    TILE_SIDE, Tile, witness,
+    Body, CORPUS_SEED, Chunk, ClimateSample, GENERATOR_VERSION, Planet, Post, SurfaceFields,
+    TILE_SIDE, Tile, WaterLevel, witness,
 };
 pub use progress::{BakeError, BakeProgress, Progress};
 

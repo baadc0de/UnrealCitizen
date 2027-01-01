@@ -1,9 +1,9 @@
 //! Height envelopes from map texels and piece ranges.
 use super::{
-    CHANNEL_SHIFT, CHANNEL_SHIFT_M, CREST_HALF_MM, Ground, INLET_SHIFT_M,
-    MAP_SHIFT_PER_MILLE, NONE, PIECE_SPACING, Q, ROUGHNESS_MM, SMALL_CREST_HALF_MM, SMALL_SCALE_SHIFT,
-    STARTS, big_strength, fine_strength, octave_strength, relief::MAX_DRY_RELIEF_MM, rivers,
-    small_amp, small_wall_strength,
+    CHANNEL_SHIFT, CHANNEL_SHIFT_M, CREST_HALF_MM, Ground, INLET_SHIFT_M, MAP_SHIFT_PER_MILLE,
+    NONE, PIECE_SPACING, Q, ROUGHNESS_MM, SMALL_CREST_HALF_MM, SMALL_SCALE_SHIFT, STARTS,
+    big_strength, fine_strength, octave_strength, relief::MAX_DRY_RELIEF_MM, rivers, small_amp,
+    small_wall_strength,
 };
 use crate::{Node, PostAddr};
 
@@ -95,7 +95,7 @@ impl Ground {
                     let texel = self.map[k];
                     lo = lo.min(texel.h.into());
                     hi = hi.max(texel.h.into());
-                    amp = amp.max(texel.amp);
+                    amp = amp.max(texel.amplitude());
                     tilt = tilt.max(self.tilt[k]);
                 }
             }

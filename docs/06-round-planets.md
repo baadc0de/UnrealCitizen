@@ -36,7 +36,7 @@ From the project [P docs/04:96-98, 352-359]: servers without Unreal or archive; 
 | # | Layer | Content | Who, when | Canonical |
 |---|---|---|---|---|
 | 0 | Manifest | seed, generator version, bodies (R, spin, sea level, k, climate, relief range), kit and map digests, probe hash, error table, site reach (horizontal H, vertical), key root | operator | digested |
-| 1 | Body maps | per face 2^(k−10) + 1 texels a side, on lattice lines 1,024 cells apart (430 to 920 m [C]), edge rows shared, read with a ring of the neighbours: height, drainage, relief and piece choices. At 4×4 texels: rain, rock kind, sediment and coast distance | everybody, at episode start | bit-equal, checked |
+| 1 | Body maps | per face 2^(k−10) + 1 texels a side, on lattice lines 1,024 cells apart (430 to 920 m [C]), edge rows shared, read with a ring of the neighbours: height, drainage, lake depth, relief and piece choices. At 4×4 texels: rain, rock kind, sediment and coast distance | everybody, at episode start | bit-equal, checked |
 | 2 | Relief, below a texel | eroded pieces of our own making, 36 sheets, 100 MB [M]; the beds of the maps' rivers; one octave of noise. Behind `post()` (WP-W7 sections 4 and 4a) | on demand | bit-equal |
 | 3 | Site stamps | level, hole, exclusion | key holders | bit-equal |
 | 4 | Edits | stamps, removed blockers | arbiter orders, all apply | state |
@@ -52,9 +52,11 @@ The four coarse grids use one byte each per four by four texels, 6.3 MB at k = 2
 beaches and bars. The coastal pass keeps the profile around river outlets. A cubic spline reads the resulting heights. The shore, streams and surface fields share
 a body-frame lookup that bends more near sea level. Near the ground, dune crests shorten and lower at sediment margins. Limestone
 has thick risers separated by thin beds, with scree covering the feet and gullies breaking the benches.
-Granite makes rounded shoulders. Paint 4 uses the local relief with the existing atlas layers.
+Granite makes rounded shoulders. Paint 5 uses the local relief and the lake's shore with the existing atlas layers.
 The dune-supply grid is rebuilt from the stored fields and uses 1.6 MB of memory at k = 21.
 The eroded pieces supply the finest relief. The remaining generic roughness has a 32 m wavelength.
+
+**Lakes.** The floods remember crust and terrain depressions while eroding a downhill surface. Rain and catchment flow fill eligible basins to their lowest rim. A drier basin may keep a dry pan. Lakebed texels carry the depth in place of their unused river room and stamp amplitude, so the body file stays the same size. `water_at()` and tiles give the standing water surface in millimetres.
 
 **Face edges.** A face reads its own map and a ring beyond each edge. Each face continues its line into its neighbour and averages both slopes at the edge. Past a corner the ghost texel extrapolates the edge line. A post shifts its place on the sphere and samples the face that holds the shifted point. Both addresses of an edge post therefore produce the same height. Erosion uses 3D Delaunay cotangent creep weights (with an isotropic 9-point interior blend) and Voronoi-flux receiver routing from true neighbour distances and dual areas, and pieces and wall slope use the face's spherical metric at each piece centre, so ridge directions do not flip across slanted face edges. The largest single-cell step across an edge stays below the ground's own change beside it [M].
 

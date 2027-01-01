@@ -80,6 +80,10 @@ fn big_edges(planet: &Planet) {
                 "{address:?}"
             );
         }
+        assert_eq!(
+            planet.water_at(address.direction()),
+            planet.water_at(shared.direction())
+        );
         across = across.max(full(address).abs_diff(full(step(address, di, dj))));
         let t = 2 + ((z >> 32) as u32 % (side - 3)) as i32;
         let sample = |d| {

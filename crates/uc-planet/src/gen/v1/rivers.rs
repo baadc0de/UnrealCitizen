@@ -612,8 +612,9 @@ impl Ground {
                     let tj = row as i64;
                     let mut found = Vec::new();
                     for ti in 0..=n {
-                        let (w, h) = (raw(f, ti, tj), self.map[self.index(f, ti, tj)].h);
-                        if w < least || h <= 0 {
+                        let texel = self.map[self.index(f, ti, tj)];
+                        let (w, h) = (raw(f, ti, tj), texel.h);
+                        if w < least || h <= 0 || texel.link & super::LAKE != 0 {
                             continue;
                         }
                         let held = self.holders(f, ti, tj);
@@ -642,8 +643,9 @@ impl Ground {
                                 let tilt = ((drop.min(h.into()) * 256)
                                     / (len as u128).isqrt().max(1) as i128)
                                     as i64;
+                                let to = self.map[self.index(g, a, b)];
                                 let carries =
-                                    raw(g, a, b) >= w || self.map[self.index(g, a, b)].h <= 0;
+                                    raw(g, a, b) >= w || to.h <= 0 || to.link & super::LAKE != 0;
                                 for (k, slot) in best.iter_mut().enumerate() {
                                     if (k == 1 || carries) && slot.is_none_or(|s| steep > s.0) {
                                         *slot = Some((steep, g, i, j, way, tilt))

@@ -13,6 +13,11 @@ const SKIRT_MARGIN_MM: f64 = 20.0;
 /// Surface inputs sampled at fixed generator details on every tile level.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SurfaceFields {
+    /// Standing water covering the tile post, if any.
+    pub water: Option<crate::WaterLevel>,
+    /// Nearby lake level, also present on its dry shore.
+    pub lake_level_mm: Option<i32>,
+    pub lake_shore: u8,
     /// Heights above the reference sphere at generator details 9, 13 and 16, in mm.
     pub heights_mm: [i32; 3],
     /// Height over the drainage receiver, capped at 60 m by the ground map.
@@ -259,7 +264,12 @@ impl Planet {
         fields.heights_mm = fixed.map(|h| self.scale_height(h));
         fields.over_river_mm =
             ((u64::from(fields.over_river_mm) * u64::from(self.body.relief_q16)) >> 16) as u32;
-        (self.scale_height(h), fields)
+        fields.lake_level_mm = fields
+            .lake_level_mm
+            .map(|h| self.scale_height(i64::from(h)));
+        let h = self.scale_height(h);
+        fields.water = self.standing_water(h, fields.lake_level_mm);
+        (h, fields)
     }
 
     pub(super) fn slope_arc(&self) -> (f64, f64) {

@@ -48,6 +48,21 @@ pub struct Post {
     pub height_mm: i32,
 }
 
+/// A standing water surface above the reference sphere, in millimetres.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WaterLevel {
+    Sea(i32),
+    Lake(i32),
+}
+
+impl WaterLevel {
+    pub fn level_mm(self) -> i32 {
+        match self {
+            Self::Sea(level) | Self::Lake(level) => level,
+        }
+    }
+}
+
 /// Climate and river information at body-map resolution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ClimateSample {
@@ -217,6 +232,29 @@ impl Planet {
     pub fn height_at(&self, direction: [f64; 3]) -> i32 {
         let place = lattice::place(direction, self.body.radius_m);
         self.height(place, self.k)
+    }
+
+    /// Standing water above the ground at a body-frame direction.
+    pub fn water_at(&self, direction: [f64; 3]) -> Option<WaterLevel> {
+        self.height_and_water_at(direction).1
+    }
+
+    /// Sample the ground and its standing water at the finest detail.
+    pub fn height_and_water_at(&self, direction: [f64; 3]) -> (i32, Option<WaterLevel>) {
+        let place = lattice::place(direction, self.body.radius_m);
+        let height = self.height(place, self.k);
+        let lake = self.ground.lake_level(place).map(|h| self.scale_height(h));
+        (height, self.standing_water(height, lake))
+    }
+
+    fn standing_water(&self, height: i32, lake: Option<i32>) -> Option<WaterLevel> {
+        if let Some(level) = lake.filter(|&level| height < level) {
+            Some(WaterLevel::Lake(level))
+        } else if height < self.body.sea_mm {
+            Some(WaterLevel::Sea(self.body.sea_mm))
+        } else {
+            None
+        }
     }
 
     /// Shift the post's sphere position and evaluate on the face that contains it.

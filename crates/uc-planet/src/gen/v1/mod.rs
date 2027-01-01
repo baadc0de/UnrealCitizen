@@ -73,6 +73,7 @@ const SHORE_FADE_MM: i64 = 30_000;
 /// Each position in a four-by-four patch selects one of four ordered groups of pieces.
 const CHOICE_GROUP_MASK: u64 = 3;
 pub(crate) const NONE: u32 = u32::MAX;
+pub(crate) const LAKE: u8 = 0x40;
 pub(crate) const STARTS: usize = NODES - 6;
 /// Low-amplitude roughness beneath the eroded pieces, at a wavelength of 32 m.
 const ROUGHNESS_MM: i64 = 1_300;
@@ -88,8 +89,61 @@ pub(crate) struct Texel {
     pub(crate) amp: u8,
     /// Eighths of a power of two of the texels drained.
     pub(crate) water: u8,
-    /// Bits 0..=3: the river's way out of the texel (rivers.rs); bits 4 and 5: the maps' cut of the cell at this corner.
+    /// Bits 0..=3: river direction, 4 and 5: diagonal cuts, 6: lakebed.
     pub(crate) link: u8,
+}
+
+impl Texel {
+    fn lake_level(self) -> Option<i64> {
+        (self.link & LAKE != 0).then(|| {
+            // A lakebed has no river room or eroded pieces of its own.
+            i64::from(self.h) + i64::from(u16::from_le_bytes([self.over, self.amp]))
+        })
+    }
+
+    fn river_room(self) -> u8 {
+        if self.link & LAKE == 0 { self.over } else { 0 }
+    }
+
+    fn amplitude(self) -> u8 {
+        if self.link & LAKE == 0 { self.amp } else { 4 }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LakeAt {
+    level: i64,
+    weight: i64,
+}
+
+#[inline]
+fn lake_at(near: [Texel; 4], x: i64, y: i64) -> Option<LakeAt> {
+    let mask = near[0].link | near[1].link | near[2].link | near[3].link;
+    if mask & LAKE == 0 {
+        return None;
+    }
+    let (a, b) = (corner(x), corner(y));
+    let weights = [(Q - a) * (Q - b), a * (Q - b), (Q - a) * b, a * b];
+    let levels = near.map(Texel::lake_level);
+    let level = levels
+        .into_iter()
+        .zip(weights)
+        .filter_map(|(level, weight)| level.filter(|_| weight > 0).map(|level| (weight, level)))
+        .max()?
+        .1;
+    let mut support = 0;
+    let mut beyond = 0;
+    for (i, weight) in weights.into_iter().enumerate() {
+        if levels[i] == Some(level) {
+            support += weight;
+        } else if i64::from(near[i].h) < level {
+            beyond += weight;
+        }
+    }
+    // At a spill the downhill bank can lie below the water plane too.
+    // The lake stops at the sill instead of claiming the far side.
+    let weight = (support - beyond).max(0) >> 16;
+    (weight > 0).then_some(LakeAt { level, weight })
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -582,6 +636,7 @@ impl Ground {
             amp,
             cut,
             klass,
+            lakes,
             ..
         } = baked;
         self.rain = rain;
@@ -671,6 +726,9 @@ impl Ground {
                     map[self.index(f, ti, tj)].h = h;
                 }
             }
+        }
+        for lake in lakes.iter().filter(|lake| lake.level_mm != 0) {
+            map[lake.index as usize].link |= LAKE;
         }
         self.map = map;
         tick(progress, unit)?;
@@ -777,6 +835,11 @@ impl Ground {
                     }
                 }
             }
+        }
+        for lake in lakes.into_iter().filter(|lake| lake.level_mm != 0) {
+            let t = &mut self.map[lake.index as usize];
+            let depth = (lake.level_mm - t.h) as u16;
+            [t.over, t.amp] = depth.to_le_bytes();
         }
         Ok(klass)
     }
@@ -1475,7 +1538,7 @@ impl Ground {
         // change in the width of a channel cannot pinch off its sides.
         let w = |i: usize| {
             let t = self.map[i];
-            (i64::from(t.water) + i64::from((255 - t.over) >> 2)) * Q
+            (i64::from(t.water) + i64::from((255 - t.river_room()) >> 2)) * Q
         };
         let flow = mix(mix(w(i), w(i + 1), x), mix(w(j), w(j + 1), x), y);
         let floodplain = Q - noise::smooth16(flow, 10 * Q, 55 * Q) * 2 / 3;
@@ -1496,6 +1559,18 @@ impl Ground {
             &self.rows(&at),
             &mut crate::SurfaceFields::default(),
         )
+    }
+
+    pub(crate) fn lake_level(&self, p: [i64; 3]) -> Option<i64> {
+        let (_, at, _) = self.map_place(p);
+        let i = self.index(at.f, at.ti, at.tj);
+        let j = i + self.stride;
+        lake_at(
+            [self.map[i], self.map[i + 1], self.map[j], self.map[j + 1]],
+            at.x,
+            at.y,
+        )
+        .map(|lake| lake.level)
     }
 
     pub(crate) fn tile_post(
@@ -1549,7 +1624,7 @@ impl Ground {
         }
         // Where a river of our own runs through the cell its bed does the same.
         let runs = |b: usize, a: usize, way: u8| beds && rows[b][a].link & 15 == rivers::LINK | way;
-        let cuts = (rows[1][1].link >> 4)
+        let cuts = ((rows[1][1].link >> 4) & 3)
             & !((runs(1, 1, 4) || runs(2, 2, 6)) as u8)
             & !(((runs(1, 2, 5) || runs(2, 1, 7)) as u8) << 1);
         if cuts != 0 {
@@ -1664,6 +1739,16 @@ impl Ground {
         let beds = self.rivers::<FIELDS>(at, p, rows, base, Q + v / 4, Q - coast);
         let base = beds.base;
         let near = [rows[1][1], rows[1][2], rows[2][1], rows[2][2]];
+        let lake = lake_at(near, qi, qj);
+        let near = if near.iter().any(|t| t.link & LAKE != 0) {
+            near.map(|t| Texel {
+                over: t.river_room(),
+                amp: t.amplitude(),
+                ..t
+            })
+        } else {
+            near
+        };
         // Smooth from texel to texel: these scale tens of metres of relief, and a straight mix bends on every line of the lattice.
         let [si, sj] = [qi, qj].map(|t| (t * t * (3 * Q - 2 * t)) >> 32);
         let mix = |get: fn(&Texel) -> u8| {
@@ -1756,6 +1841,10 @@ impl Ground {
             fields.flow = (mix(|t| t.water) >> 8) as u8;
             fields.meso = ((far + mid) >> 17) as i8;
             fields.over_river_mm = (over * 60_000 / (255 << 8)) as u32;
+            if let Some(lake) = lake {
+                fields.lake_level_mm = Some(lake.level as i32);
+                fields.lake_shore = (noise::smooth16(lake.weight, 0, Q / 3) * 255 >> 16) as u8;
+            }
             fields.bed_distance_mm = beds.distance_mm;
             fields.wall_q16 = steep_here as u32;
             fields.relief_q16 = strength as u32;
@@ -1782,13 +1871,22 @@ impl Ground {
                 fields.granite = dry.granite;
             }
         }
-        // Keep fine relief from crossing sea level on low shores.
-        if base.abs() >= SHORE_FADE_MM {
-            base + d + fine - beds.cut
+        // Keep fine relief from crossing the waterline on low shores.
+        let share = if base.abs() >= SHORE_FADE_MM {
+            Q
         } else {
-            let share = noise::smooth16(base.abs(), 0, SHORE_FADE_MM);
-            base + ((d + fine) * share >> 16) - beds.cut
-        }
+            noise::smooth16(base.abs(), 0, SHORE_FADE_MM)
+        };
+        let mut shore = 0;
+        let share = lake.map_or(share, |lake| {
+            let near_water = Q - noise::smooth16((base - lake.level).abs(), 0, SHORE_FADE_MM);
+            let bank = noise::smooth16(lake.weight, 0, Q / 3) * near_water >> 16;
+            let bank_noise = Noise::new(self.channel_seed ^ 0xb270, 17).sample_at::<17>(body_place);
+            let shelves = (bank_noise * 2100 + mid * 1450) >> 22;
+            shore = (shelves * bank >> 16) * beds.share(10_000) >> 16;
+            share.min(Q - bank)
+        });
+        base + ((d + fine) * share >> 16) + shore - beds.cut
     }
 }
 
@@ -1912,7 +2010,7 @@ impl Ground {
 
     pub(crate) fn map_amplitude(&self, place: [i64; 3]) -> u8 {
         let (_, at, _) = self.map_place(place);
-        self.map[self.index(at.f, at.ti, at.tj)].amp
+        self.map[self.index(at.f, at.ti, at.tj)].amplitude()
     }
 
     pub(crate) fn climate_texel(&self, place: [i64; 3]) -> (i32, u8, u8) {

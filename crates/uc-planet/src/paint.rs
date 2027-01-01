@@ -16,7 +16,7 @@ use crate::{
 use std::sync::LazyLock;
 
 /// Version of the surface paint rule (`WP-W9` §5.1, stored orbit maps' key). Moves whenever painted records move.
-pub const PAINT_VERSION: u32 = 4;
+pub const PAINT_VERSION: u32 = 5;
 
 const SHORE_MM: i64 = 6_000;
 const BANK_MM: i64 = 65_000;
@@ -100,11 +100,18 @@ fn paint_layers(fields: &super::SurfaceFields, local: &Local) -> SurfaceRecord {
     let beach = (255 - ramp(local.altitude(), 0, SHORE_MM))
         * (255 - ramp(fields.coast_m.into(), 2_500, 7_000))
         / 255;
+    let shore = fields.lake_level_mm.map_or(0, |level| {
+        let rise = i64::from(fields.heights_mm[2]) - i64::from(level);
+        let sand = 255 - ramp(i64::from(local.land.waterlogging), 120, 225);
+        (255 - ramp(rise, 400, 4000)) * sand * i64::from(fields.lake_shore) / (255 * 255)
+    });
     let dry_sand = (255 - ramp(moisture, 32, 99)) * ramp(temp, 550, 1700) / 255
         * (255 - ramp(slope, 160, 620))
         / 255;
     let dune = i64::from(fields.dune) * (210 + (255 - ramp(slope, 160, 620)) * 45 / 255) / 255;
-    let sand = beach.max(dune.max(dry_sand * (255 - local.bank) / 255));
+    let sand = beach
+        .max(shore)
+        .max(dune.max(dry_sand * (255 - local.bank) / 255));
     let bedrock = fields
         .landscape
         .and_then(|id| BEDROCK.get(usize::from(id)))
