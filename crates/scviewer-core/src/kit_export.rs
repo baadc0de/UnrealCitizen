@@ -49,6 +49,8 @@ pub(crate) struct Mesh {
     max_mm: [i32; 3],
     stem_mm: i32,
     crown_mm: i32,
+    #[serde(skip)]
+    pub(crate) render_triangles: usize,
     points_mm: Vec<[i32; 3]>,
     triangles: Vec<[u32; 3]>,
 }
@@ -241,6 +243,9 @@ impl Session {
             .map(|f| (f.relative_path.to_ascii_lowercase(), f.bytes.as_slice()))
             .collect();
         complete_meshes(&mut kit, &files, &actor.stances[uc_pack::actor::STAND])?;
+        if patch {
+            kit.omit_billboard_plants();
+        }
 
         let mut textures = LooseTextures::new(p4k, &options);
         let projection = kit.body.iter_mut().flat_map(|body| &mut body.projection);

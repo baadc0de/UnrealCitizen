@@ -252,7 +252,7 @@ public:
         : World(&InWorld), FloorZ(InFloorZ), Cache(MoveTemp(InCache)), BuildId(ArchiveBuild)
     {
         StartTime = FPlatformTime::Seconds();
-        const FString Key = FSCProcessedCache::Key(TEXT("biome-kit-v2-patch-v1-lod2-mip1|") + BuildId, KeyJson);
+        const FString Key = FSCProcessedCache::Key(TEXT("biome-kit-v2-patch-v1-lod2-mip1-shapes|") + BuildId, KeyJson);
         Prepare = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Archive, KeyJson, Key, Cache = Cache, Progress = Progress]() -> TSharedPtr<FBuild> {
             auto Data = MakeShared<FBuild>();
             TArray<uint8> Bytes;

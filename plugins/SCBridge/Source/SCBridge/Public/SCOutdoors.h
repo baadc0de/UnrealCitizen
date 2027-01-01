@@ -2,6 +2,7 @@
 // under the sky (FSCSky). A viewer choice, not game data.
 #pragma once
 #include "CoreMinimal.h"
+#include "UObject/WeakObjectPtr.h"
 #include "SCSky.h"
 class ISCArchive;
 class ISCBiomePatch;

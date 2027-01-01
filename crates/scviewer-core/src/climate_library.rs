@@ -157,6 +157,14 @@ impl Kit {
         Ok(())
     }
 
+    /// The viewer's static plant materials cannot draw an authored far-distance impostor.
+    pub(crate) fn omit_billboard_plants(&mut self) {
+        self.species.retain_mut(|plant| {
+            plant.variants.retain(|variant| variant.cover || self.meshes[variant.mesh].render_triangles > 2);
+            !plant.variants.is_empty()
+        });
+    }
+
     /// Add a resolved sand layer for planet prep, outside the valley's climate selection.
     pub(crate) fn add_sand(&mut self, body: &Value) -> Result<()> {
         let sand = |surface: &str| {

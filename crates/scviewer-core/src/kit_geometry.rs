@@ -171,6 +171,7 @@ pub(super) fn read(
     let surface =
         collision_surface.or_else(|| surfaces.into_iter().max_by_key(|(_, n)| *n).map(|(s, _)| s));
     let mut mesh = Mesh {
+        render_triangles: render.len(),
         id: id.into(),
         glb: path.into(),
         material: None,
