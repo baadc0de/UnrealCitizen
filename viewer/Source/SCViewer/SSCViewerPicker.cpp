@@ -656,7 +656,7 @@ TSharedRef<SWidget> SSCViewerPicker::MakeSunPanel()
         + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, bBiomes ? 8 : 0)
         [MakeBiomeChoice()]
         + SVerticalBox::Slot().AutoHeight()
-        [Line(LOCTEXT("SunHeight", "Sun height"), LOCTEXT("SunHeightTip", "From noon to night. Negative degrees put the sun below the horizon."),
+        [Line(LOCTEXT("SunHeight", "Time"), LOCTEXT("SunHeightTip", "From noon to night; the number is the sun's height, below zero it has set"),
               HeightRange.X, HeightRange.Y, true, Degrees)]
         + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
         [Line(LOCTEXT("SunHeading", "Heading"), LOCTEXT("SunHeadingTip", "Where the sun stands, clockwise from the ship's nose"),
