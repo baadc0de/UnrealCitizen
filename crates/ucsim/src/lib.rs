@@ -20,7 +20,7 @@ pub use planet::UcPlanet;
 /// UC_CAP_PLANET: the nine slots' own entry points (tests and the header name them directly).
 pub use planet::{
     uc_planet_body, uc_planet_bound, uc_planet_cancel, uc_planet_close, uc_planet_height, uc_planet_map,
-    uc_planet_open, uc_planet_status, uc_planet_tile,
+    uc_planet_open, uc_planet_render_height, uc_planet_status, uc_planet_tile,
 };
 /// Rust-only cache counters and test hooks for planet integration tests; not part of the C ABI.
 ///
@@ -461,6 +461,12 @@ pub struct UcApi {
         capacity: u32,
         required: *mut u32,
     ) -> u32,
+    pub planet_render_height: unsafe extern "C" fn(
+        planet: *mut UcPlanet,
+        body: u32,
+        direction: *const f64,
+        out: *mut i32,
+    ) -> u32,
 }
 
 /// Negotiate UC_ABI_VERSION. Supply space for at least 16 bytes of metadata. Only complete slots are copied.
@@ -553,6 +559,7 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
             planet_bound: planet::uc_planet_bound,
             planet_height: planet::uc_planet_height,
             planet_map: planet::uc_planet_map,
+            planet_render_height: planet::uc_planet_render_height,
         };
         unsafe {
             ptr::copy_nonoverlapping((&raw const api).cast::<u8>(), out.cast::<u8>(), size);
@@ -1470,7 +1477,8 @@ const _: () = {
     assert!(offset_of!(UcApi, planet_bound) == 432);
     assert!(offset_of!(UcApi, planet_height) == 440);
     assert!(offset_of!(UcApi, planet_map) == 448);
-    assert!(size_of::<UcApi>() == 456);
+    assert!(offset_of!(UcApi, planet_render_height) == 456);
+    assert!(size_of::<UcApi>() == 464);
     assert!(size_of::<UcPlanetConfig>() == UC_PLANET_CONFIG_SIZE_V3_0 as usize && align_of::<UcPlanetConfig>() == 8);
     assert!(offset_of!(UcPlanetConfig, bodies) == 16 && offset_of!(UcPlanetConfig, pieces) == 40);
     assert!(offset_of!(UcPlanetConfig, cache) == 56);

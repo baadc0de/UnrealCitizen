@@ -16,7 +16,7 @@ use crate::{
 use std::sync::LazyLock;
 
 /// Version of the surface paint rule (`WP-W9` §5.1, stored orbit maps' key). Moves whenever painted records move.
-pub const PAINT_VERSION: u32 = 4;
+pub const PAINT_VERSION: u32 = 5;
 
 const SHORE_MM: i64 = 6_000;
 const BANK_MM: i64 = 65_000;
@@ -92,6 +92,15 @@ pub fn record(fields: &super::SurfaceFields, input: PaintInput) -> SurfaceRecord
 }
 
 fn paint_layers(fields: &super::SurfaceFields, local: &Local) -> SurfaceRecord {
+    if fields.surface == crate::Surface::Ice {
+        return SurfaceRecord {
+            layers: [255, 0, 0, 0],
+            cover: 0,
+            litter: 0,
+            moisture: 255,
+            warmth: FROST_RAMP[255],
+        };
+    }
     let (hollow, crest, slope) = (local.hollow, local.crest, local.slope);
     let wall = i64::from(fields.wall_q16.min(65_536)) * 255 / 65_536;
     let moisture = local.moisture();
@@ -100,11 +109,20 @@ fn paint_layers(fields: &super::SurfaceFields, local: &Local) -> SurfaceRecord {
     let beach = (255 - ramp(local.altitude(), 0, SHORE_MM))
         * (255 - ramp(fields.coast_m.into(), 2_500, 7_000))
         / 255;
+    let shore = fields.lake_level_mm.map_or(0, |level| {
+        let rise = i64::from(fields.heights_mm[2]) - i64::from(level);
+        let sand = 255 - ramp(i64::from(local.land.waterlogging), 120, 225);
+        (255 - ramp(rise, 400, 4000)) * sand * i64::from(fields.lake_shore) / (255 * 255)
+    });
     let dry_sand = (255 - ramp(moisture, 32, 99)) * ramp(temp, 550, 1700) / 255
         * (255 - ramp(slope, 160, 620))
         / 255;
     let dune = i64::from(fields.dune) * (210 + (255 - ramp(slope, 160, 620)) * 45 / 255) / 255;
-    let sand = beach.max(dune.max(dry_sand * (255 - local.bank) / 255));
+    let sand = beach
+        .max(shore)
+        .max(dune.max(dry_sand * (255 - local.bank) / 255))
+        * (255 - i64::from(fields.marsh) * 4 / 5)
+        / 255;
     let bedrock = fields
         .landscape
         .and_then(|id| BEDROCK.get(usize::from(id)))
@@ -173,6 +191,7 @@ const FROST_RAMP: [u8; 256] = {
 
 /// The sun's latitude and the position-stable dry and wet patches for a painting.
 pub struct Painter {
+    sun_lat_q22: i32,
     sun: [f64; 2],
     incidence: [i32; 257],
     patches: [Noise; 2],
@@ -181,10 +200,14 @@ pub struct Painter {
 
 impl Painter {
     pub fn new(sun_latitude_rad: f64) -> Self {
-        let sun = [
-            libm::cos(sun_latitude_rad).abs(),
+        const Q22: f64 = (1u32 << 22) as f64;
+        let latitude = libm::atan2(
             libm::sin(sun_latitude_rad),
-        ];
+            libm::cos(sun_latitude_rad).abs(),
+        );
+        let sun_lat_q22 = libm::round(latitude * Q22) as i32;
+        let latitude = f64::from(sun_lat_q22) / Q22;
+        let sun = [libm::cos(latitude).abs(), libm::sin(latitude)];
         let incidence = std::array::from_fn(|i| {
             let z = i as f64 / 128.0 - 1.0;
             let a = libm::sqrt(1.0 - z * z) * sun[0];
@@ -200,6 +223,7 @@ impl Painter {
             libm::round(mean * 510.0 * 256.0) as i32
         });
         Self {
+            sun_lat_q22,
             sun,
             incidence,
             patches: [
@@ -218,7 +242,7 @@ impl Painter {
     /// Star latitude quantized to the C ABI's Q22 fixed-point radians (`sun_lat_q22`), so `ground_maps`
     /// (`Painter::new(0.18)`) and `ucsim` (`sun_lat_q22`) derive the exact same orbit identity digest.
     pub(crate) fn sun_lat_q22(&self) -> i32 {
-        libm::round(libm::atan2(self.sun[1], self.sun[0]) * (1u32 << 22) as f64) as i32
+        self.sun_lat_q22
     }
 
     /// Fine albedo variation for the example, faded out as the pixel grows.
@@ -334,7 +358,8 @@ impl Planet {
         if body != self.body.id || face >= 6 || level > self.k || i > 1 << level || j > 1 << level {
             return None;
         }
-        Some(self.paint_at(at, painter, self.slope_arc()))
+        let (texel, land, _) = self.paint_at(at, painter, self.slope_arc());
+        Some((texel, land))
     }
 
     fn paint_at(
@@ -342,7 +367,7 @@ impl Planet {
         at: PostAddr,
         painter: &Painter,
         arc: (f64, f64),
-    ) -> (PaintTexel, LandFields) {
+    ) -> (PaintTexel, LandFields, crate::Surface) {
         let direction = at.direction();
         let fields = self.surface_at(at, direction, arc);
         let (record, land) = painter.surface(self, direction, &fields);
@@ -354,6 +379,7 @@ impl Planet {
                 rock_tint: rock_tint(fields.landscape),
             },
             land,
+            fields.surface,
         )
     }
 
@@ -402,9 +428,10 @@ impl Planet {
                                     4 * i as u32 + x,
                                     4 * j as u32 + y,
                                 );
-                                self.paint_at(at, painter, arc).0
+                                let (paint, _, surface) = self.paint_at(at, painter, arc);
+                                (paint, surface)
                             });
-                            average(samples)
+                            average_orbit(samples, self.body.sea_mm)
                         })
                         .collect::<Vec<_>>()
                 },
@@ -430,9 +457,19 @@ pub fn rock_tint(landscape: Option<u8>) -> i8 {
 
 fn average(samples: [PaintTexel; 4]) -> PaintTexel {
     let bytes = samples.map(|p| p.record.bytes());
-    let [_, scree, rock, sand, cover, litter, moisture, warmth] =
-        std::array::from_fn(|i| (bytes.iter().map(|p| u16::from(p[i])).sum::<u16>() / 4) as u8);
-    let soil = 255 - scree - rock - sand;
+    let sums: [u16; 8] = std::array::from_fn(|i| bytes.iter().map(|p| u16::from(p[i])).sum());
+    let [_, _, _, _, cover, litter, moisture, warmth] = sums.map(|v| ((v + 2) / 4) as u8);
+    let mut layers = std::array::from_fn(|i| (sums[i] / 4) as u8);
+    let mut order = [0, 1, 2, 3];
+    // Give the residual units to the largest remainders so the shares sum to 255.
+    order.sort_unstable_by_key(|&i| (std::cmp::Reverse(sums[i] % 4), i));
+    let residual = 255 - layers.iter().sum::<u8>();
+    for i in order.into_iter().take(usize::from(residual)) {
+        layers[i] += 1;
+    }
+    let cover = cover.min(layers[0]);
+    let litter = litter.min(layers[0] - cover);
+    let rounded = |sum: i64| (sum + 2 - i64::from(sum < 0)).div_euclid(4);
     let normal = std::array::from_fn(|i| {
         samples
             .iter()
@@ -441,19 +478,128 @@ fn average(samples: [PaintTexel; 4]) -> PaintTexel {
     });
     PaintTexel {
         record: SurfaceRecord {
-            layers: [soil, scree, rock, sand],
+            layers,
             cover,
             litter,
             moisture,
             warmth,
         },
         normal_q15: super::tile::unit_q15(normal),
-        height_mm: (samples.iter().map(|p| i64::from(p.height_mm)).sum::<i64>() / 4) as i32,
-        rock_tint: (samples.iter().map(|p| i16::from(p.rock_tint)).sum::<i16>() / 4) as i8,
+        height_mm: rounded(samples.iter().map(|p| i64::from(p.height_mm)).sum()) as i32,
+        rock_tint: rounded(samples.iter().map(|p| i64::from(p.rock_tint)).sum()) as i8,
     }
 }
 
+fn average_orbit(samples: [(PaintTexel, crate::Surface); 4], sea_mm: i32) -> PaintTexel {
+    let ice = |(_, tag): &&(PaintTexel, crate::Surface)| *tag == crate::Surface::Ice;
+    let mut frozen = samples.iter().filter(ice);
+    let Some(&(sheet, _)) = frozen.next() else {
+        return average(samples.map(|(p, _)| p));
+    };
+    let wet = samples.iter().filter(|(p, _)| p.height_mm < sea_mm).count();
+    let cover = 1 + frozen.count() >= wet;
+    average(samples.map(|(mut p, _)| {
+        // A lead in an ice-covered texel contributes its visible water plane.
+        // Its seabed must not pull the entire texel under the sea.
+        if cover && p.height_mm < sea_mm {
+            p.height_mm = sea_mm;
+            p.normal_q15 = sheet.normal_q15;
+        }
+        p
+    }))
+}
+
 const PALETTE_JSON: &str = include_str!("../planet_palette.json");
+
+#[cfg(test)]
+mod rounding_tests {
+    //! The orbit key and the painted texels use the same rounded inputs.
+    use super::*;
+
+    #[test]
+    fn an_open_lead_does_not_sink_an_orbit_texel_covered_by_ice() {
+        let planet = Planet::test_body();
+        let painter = Painter::new(0.18);
+        let arc = planet.slope_arc();
+        let level = 6;
+        let side = 1 << level;
+        for face in [4, 5] {
+            let map = planet.map(face, level, &painter, 1).unwrap();
+            for j in 0..side {
+                for i in 0..side {
+                    let mut frozen = 0;
+                    let mut open = 0;
+                    for (x, y) in [(1, 1), (3, 1), (1, 3), (3, 3)] {
+                        let at = PostAddr::new(0, face, level + 2, 4 * i + x, 4 * j + y);
+                        let fields = planet.surface_at(at, at.direction(), arc);
+                        let ice = fields.surface == crate::Surface::Ice;
+                        frozen += usize::from(ice);
+                        open += usize::from(!ice && fields.heights_mm[2] < -1000);
+                    }
+                    if frozen >= 2 && frozen + open == 4 && open > 0 {
+                        assert!(map.texels[(j * side + i) as usize].height_mm >= 0);
+                        return;
+                    }
+                }
+            }
+        }
+        panic!("no mixed ice and lead texel");
+    }
+
+    #[test]
+    fn orbit_average_rounds_four_samples() {
+        let sample = PaintTexel {
+            record: SurfaceRecord {
+                layers: [254, 1, 0, 0],
+                moisture: 3,
+                ..SurfaceRecord::default()
+            },
+            normal_q15: [0, 0, 32767],
+            height_mm: -3,
+            rock_tint: -3,
+        };
+        let single = PaintTexel {
+            record: SurfaceRecord {
+                layers: [251, 4, 0, 0],
+                moisture: 6,
+                ..sample.record
+            },
+            height_mm: -6,
+            rock_tint: -6,
+            ..sample
+        };
+        let averaged = average([sample, sample, sample, single]);
+        assert_eq!(averaged.record.layers, [253, 2, 0, 0]);
+        assert_eq!(averaged.record.moisture, 4);
+        assert_eq!(averaged.height_mm, -4);
+        assert_eq!(averaged.rock_tint, -4);
+
+        let a = PaintTexel {
+            record: SurfaceRecord {
+                layers: [0, 127, 127, 1],
+                ..sample.record
+            },
+            ..sample
+        };
+        let b = PaintTexel {
+            record: SurfaceRecord {
+                layers: [0, 128, 128, 0],
+                ..sample.record
+            },
+            ..sample
+        };
+        assert_eq!(average([a, a, b, b]).record.layers, [0, 128, 127, 0]);
+    }
+
+    #[test]
+    fn painters_with_the_same_orbit_key_use_the_same_sun() {
+        let painter = Painter::new(0.18);
+        let rounded = Painter::new(f64::from(painter.sun_lat_q22()) / f64::from(1u32 << 22));
+        assert_eq!(painter.sun_lat_q22(), rounded.sun_lat_q22());
+        assert_eq!(painter.sun_bits(), rounded.sun_bits());
+        assert_eq!(painter.incidence, rounded.incidence);
+    }
+}
 
 /// BLAKE3 digest of the shared planet colour table (`crates/uc-planet/planet_palette.json`).
 pub fn palette_digest() -> [u8; 32] {

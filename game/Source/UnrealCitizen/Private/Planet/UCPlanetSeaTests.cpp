@@ -352,6 +352,50 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
         TestFalse(TEXT("open water stays out of shadow maps"), OceanSections[0].bCastShadow);
         TestFalse(TEXT("its skirts remain out of shadow maps"), OceanSections[1].bCastShadow);
     }
+
+    // A wide lead runs beside a floating sheet. The sheet uses radial normals
+    // even at the edge, and the water grid ends inside its silhouette.
+    Tile.height_range_mm[0] = 880;
+    Tile.height_range_mm[1] = 1500;
+    for (int32 Y = 0; Y < UC_PLANET_TILE_SIDE; ++Y)
+        for (int32 X = 0; X < UC_PLANET_TILE_SIDE; ++X)
+        {
+            UcPlanetPost& Post = Posts[Y * UC_PLANET_TILE_SIDE + X];
+            const bool bIce = X <= Quads / 2;
+            Post.height_mm = bIce ? 1500 : 880;
+            Post.reserved[0] = bIce ? 1 : 0;
+            const FVector Dir = SCPlanetLattice::PostDirection(Tile.face, Tile.level + 6, Tile.i * Quads + X - 1, Tile.j * Quads + Y - 1);
+            const FVector IceLocal = PostFrame.InverseTransformPositionNoScale(Dir * (RadiusM * 1000.0 + Post.height_mm));
+            for (int32 I = 0; I < 3; ++I) Post.position_mm[I] = float(IceLocal[I]);
+        }
+    if (!TestTrue(TEXT("build a polar sheet beside a lead"),
+        UCPlanetTileMesh::Describe(Tile, Posts, RadiusM, Mesh, Placement, Error, 1000))) return false;
+    TestEqual(TEXT("water triangles stop at the ice"), Mesh.Description.GetPolygonGroupTriangles(FPolygonGroupID(1)).Num(),
+        2 * Quads * (Quads / 2 + 1));
+    const FStaticMeshConstAttributes IceAttributes(Mesh.Description);
+    const FTriangleID EdgeTriangle = Mesh.Description.GetPolygonGroupTriangles(FPolygonGroupID(0))[Quads - 2];
+    const FVertexInstanceID IceCorner = Mesh.Description.GetTriangleVertexInstances(EdgeTriangle)[0];
+    const FVector IcePosition(IceAttributes.GetVertexPositions()[Mesh.Description.GetVertexInstanceVertex(IceCorner)]);
+    const FVector IceNormal(IceAttributes.GetVertexInstanceNormals()[IceCorner]);
+    const FVector RadialUp = Placement.RelativeTransform.TransformPosition(IcePosition).GetSafeNormal();
+    TestTrue(TEXT("the ice edge stays radial beside an open lead"),
+        FVector::DotProduct(RadialUp, Placement.RelativeTransform.TransformVectorNoScale(IceNormal)) > 0.99999);
+
+    Tile.height_range_mm[0] = 45;
+    Tile.height_range_mm[1] = 1530;
+    for (int32 Y = 0; Y < UC_PLANET_TILE_SIDE; ++Y)
+        for (int32 X = 0; X < UC_PLANET_TILE_SIDE; ++X)
+        {
+            UcPlanetPost& Post = Posts[Y * UC_PLANET_TILE_SIDE + X];
+            const int32 HeightMm = X <= 32 ? 400 : (X - 32) * 45;
+            Post.position_mm[2] += HeightMm - Post.height_mm;
+            Post.height_mm = HeightMm;
+            Post.reserved[0] = X <= 32 ? 1 : 0;
+        }
+    if (!TestTrue(TEXT("build the beach against solid ice"),
+        UCPlanetTileMesh::Describe(Tile, Posts, RadiusM, Mesh, Placement, Error, 0))) return false;
+    TestEqual(TEXT("an ice-backed dry beach has no liquid mesh"), Mesh.MaterialNames.Num(), 1);
+    TestFalse(TEXT("an ice-backed dry beach has no wet sand or run-up"), Placement.bGroundHasShore);
     return true;
 }
 

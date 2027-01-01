@@ -95,6 +95,14 @@ fn biome_fields() {
 
     let area: f64 = shares.iter().sum();
     let pct = shares.map(|a| 100.0 * a / area);
+    for sample in planet.map(0, 5, &painter, 1).unwrap().texels {
+        hash.update(&sample.record.bytes());
+        for component in sample.normal_q15 {
+            hash.update(&component.to_le_bytes());
+        }
+        hash.update(&sample.height_mm.to_le_bytes());
+        hash.update(&sample.rock_tint.to_le_bytes());
+    }
     let digest = hash.finalize().to_hex();
     println!("biome digest {digest}");
 
@@ -109,6 +117,6 @@ fn biome_fields() {
     assert!(pct[Biome::Desert as usize].max(pct[Biome::Arctic as usize]) <= 100.0 / 3.0);
     assert_eq!(
         digest.as_str(),
-        "0439f656deba71d7b9d48fe387c9d8786f92815e2556b5eaeb34ce29e87936c3"
+        "1f267796e954cf3052249e4d790e5e9820fefed2c2cfc44c14acb7c65ee84035"
     );
 }

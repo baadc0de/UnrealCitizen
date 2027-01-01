@@ -36,7 +36,7 @@ From the project [P docs/04:96-98, 352-359]: servers without Unreal or archive; 
 | # | Layer | Content | Who, when | Canonical |
 |---|---|---|---|---|
 | 0 | Manifest | seed, generator version, bodies (R, spin, sea level, k, climate, relief range), kit and map digests, probe hash, error table, site reach (horizontal H, vertical), key root | operator | digested |
-| 1 | Body maps | per face 2^(k−10) + 1 texels a side, on lattice lines 1,024 cells apart (430 to 920 m [C]), edge rows shared, read with a ring of the neighbours: height, drainage, relief and piece choices. At 4×4 texels: rain, rock kind, sediment and coast distance | everybody, at episode start | bit-equal, checked |
+| 1 | Body maps | per face 2^(k−10) + 1 texels a side, on lattice lines 1,024 cells apart (430 to 920 m [C]), edge rows shared, read with a ring of the neighbours: height, drainage, lake depth, relief and piece choices. At 4×4 texels: rain, rock kind, sediment and coast distance | everybody, at episode start | bit-equal, checked |
 | 2 | Relief, below a texel | eroded pieces of our own making, 36 sheets, 100 MB [M]; the beds of the maps' rivers; one octave of noise. Behind `post()` (WP-W7 sections 4 and 4a) | on demand | bit-equal |
 | 3 | Site stamps | level, hole, exclusion | key holders | bit-equal |
 | 4 | Edits | stamps, removed blockers | arbiter orders, all apply | state |
@@ -48,12 +48,21 @@ The four coarse grids use one byte each per four by four texels, 6.3 MB at k = 2
 
 **One post.** 16 texels of layer 1 through a curve that stays between its two nearest texels, the pieces over them, the rivers within reach, one octave of 3D integer noise at the post's place on the reference sphere; then stamps, then edits. A coarse post leaves out what is finer than its spacing; the manifest gives the greatest difference per level.
 
-**Low shores and dry relief.** Generator 3 reads low coastal heights through a cubic spline. The shore, streams and surface fields share
-a body-frame lookup that bends more near sea level. Near the ground, dune crests shorten and lower at sediment margins. Limestone
+**Low shores and dry relief.** Generator 4 shapes the shore at several scales. The rock and sediment fields control the smaller headlands,
+beaches and bars. The coastal pass keeps the profile around river outlets. A radial cubic fit reads the shore heights. Offshore grades vary at broader scales
+than coves. The shore, streams and surface fields share an irregular body-frame lookup. Resistant outcrops survive in patches off exposed headlands,
+with shoals around them. Near the ground, dune crests shorten and lower at sediment margins. Limestone
 has thick risers separated by thin beds, with scree covering the feet and gullies breaking the benches.
-Granite makes rounded shoulders. Paint 4 uses the local relief with the existing atlas layers.
+Risers and dune lee faces widen with the tile's post spacing. Unresolved thin beds and crests fade out, and eroded pieces use smoothed sheets on coarser tiles.
+Granite makes rounded shoulders. Paint 5 uses the local relief and the lake's shore with the existing atlas layers.
 The dune-supply grid is rebuilt from the stored fields and uses 1.6 MB of memory at k = 21.
 The eroded pieces supply the finest relief. The remaining generic roughness has a 32 m wavelength.
+
+**Lakes.** The floods remember crust and terrain depressions while eroding a downhill surface. Rain and catchment flow fill eligible basins to their lowest rim. A drier basin may keep a dry pan. Lakebed texels carry the depth in place of their unused river room and stamp amplitude, so the body file stays the same size. `water_at()` and tiles give the standing water surface in millimetres.
+
+**Marshes.** On wet, gentle banks the water stage anchors a low surface with branching creeks, pools and hummocks. Marsh strength fades with the slope, rain and sediment. The same strength wets the existing paint layers.
+
+**Sea ice.** Cold ocean patches carry ice 0.3 to 2 m above sea level. Leads widen towards the patch margin, and pressure ridges rise along them. Tiles sample cover and standing water at fixed detail 16. Orbit maps use the height and normal of the ice. The ground mesh lifts submerged lead edges to within 120 mm of the water where the ice meets the lead. Ground height queries give the seabed in open water. Ships riding the sea and the shore chart use the drawn bed for wave depth. The painter uses the existing snow layer.
 
 **Face edges.** A face reads its own map and a ring beyond each edge. Each face continues its line into its neighbour and averages both slopes at the edge. Past a corner the ghost texel extrapolates the edge line. A post shifts its place on the sphere and samples the face that holds the shifted point. Both addresses of an edge post therefore produce the same height. Erosion uses 3D Delaunay cotangent creep weights (with an isotropic 9-point interior blend) and Voronoi-flux receiver routing from true neighbour distances and dual areas, and pieces and wall slope use the face's spherical metric at each piece centre, so ridge directions do not flip across slanted face edges. The largest single-cell step across an edge stays below the ground's own change beside it [M].
 
@@ -118,7 +127,7 @@ pub trait Ground: Send + Sync {
 
 - `Overlay`: the session's edit tile heads, known stamps and held keys, from step 3 on.
 - `bound` adds edit reach only where the node has edits or a tile whose head the peer lacks, and vertical site reach only where it has known stamps or lacks a key (section 8).
-- A ship or a ray goes down `bound`, then coarse posts ± their level's error, then single posts and `blockers`. Only walkers build chunks.
+- A ship or a ray goes down `bound`, then coarse posts ± their level's error, then single posts and `blockers`. Only walkers build chunks. The nominal omission envelope from finest to coarsest is 0, 16, 20, 32, 36, 45, 75, 115, 125, 180, 180 and 180 m, then 2 km at map-only levels. Scale it by body relief and allow another 2 m for ice at coarser details. The ground pin checks the envelope on steep limestone at every detail.
 - **Who caches:** the implementation, by (world identity, body, kind, patch frame, chunk, heads of the edit tiles it touches, digest of the known site stamps it touches). A key without a site changes no content; authority is asked of the held keys, never of the cache. The rules cache nothing.
 
 | Asker | Path | Gate [A] |

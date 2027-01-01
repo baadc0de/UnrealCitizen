@@ -229,9 +229,15 @@ impl Header {
         out
     }
 
-    fn verify_bytes(&self, raw: &[u8; HEADER_SIZE], file_len: u64) -> Result<[u8; 32], CacheRefusal> {
+    fn verify_bytes(
+        &self,
+        raw: &[u8; HEADER_SIZE],
+        file_len: u64,
+    ) -> Result<[u8; 32], CacheRefusal> {
         if &raw[0..7] != MAGIC_PREFIX {
-            return Err(CacheRefusal::Foreign("not a planet cache file (bad magic)".into()));
+            return Err(CacheRefusal::Foreign(
+                "not a planet cache file (bad magic)".into(),
+            ));
         }
         if raw[7] != MAGIC_VERSION_BYTE {
             return Err(CacheRefusal::Version(format!(
@@ -264,7 +270,9 @@ impl Header {
             )));
         }
         if u32_at(20) != 0 || raw[47] != 0 {
-            return Err(CacheRefusal::Corrupt("nonzero reserved header bytes".into()));
+            return Err(CacheRefusal::Corrupt(
+                "nonzero reserved header bytes".into(),
+            ));
         }
         let seed = u64_at(24);
         if seed != self.seed {
@@ -302,14 +310,18 @@ impl Header {
             return Err(CacheRefusal::KeyMismatch("sun latitude differs".into()));
         }
         if raw[64..96] != self.pieces_digest {
-            return Err(CacheRefusal::KeyMismatch("piece library digest differs".into()));
+            return Err(CacheRefusal::KeyMismatch(
+                "piece library digest differs".into(),
+            ));
         }
         if u64_at(96) != self.counts.map_texels as u64
             || u64_at(104) != self.counts.rain_len as u64
             || u64_at(112) != self.counts.choice_len as u64
             || u64_at(120) != self.counts.orbit_texels as u64
         {
-            return Err(CacheRefusal::Corrupt("header section lengths do not match body".into()));
+            return Err(CacheRefusal::Corrupt(
+                "header section lengths do not match body".into(),
+            ));
         }
         if file_len < self.counts.file_bytes {
             return Err(CacheRefusal::Short(format!(
@@ -434,7 +446,9 @@ pub fn load(
         .metadata()
         .map_err(|err| CacheRefusal::Io(format!("stat {}: {err}", path.display())))?;
     if !meta.is_file() {
-        return Err(CacheRefusal::Foreign("cache path is not a regular file".into()));
+        return Err(CacheRefusal::Foreign(
+            "cache path is not a regular file".into(),
+        ));
     }
     let file_len = meta.len();
     if file_len < HEADER_SIZE as u64 {
@@ -467,11 +481,18 @@ pub fn load(
         let bytes = &mut buf[..take * TEXEL_BYTES as usize];
         read_chunk(&mut file, bytes, &mut hasher, progress)?;
         for entry in bytes.as_chunks::<{ TEXEL_BYTES as usize }>().0 {
-            if entry[7] & 0xC0 != 0 {
+            let h = i32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
+            if entry[7] & 0x80 != 0 {
                 return Err(CacheRefusal::Corrupt("invalid texel link bits".into()));
             }
+            if entry[7] & crate::r#gen::v1::LAKE != 0 {
+                let depth = i32::from(u16::from_le_bytes([entry[4], entry[5]]));
+                if h <= 0 || depth == 0 || h.checked_add(depth).is_none() {
+                    return Err(CacheRefusal::Corrupt("invalid lakebed depth".into()));
+                }
+            }
             map.push(Texel {
-                h: i32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]),
+                h,
                 over: entry[4],
                 amp: entry[5],
                 water: entry[6],
@@ -502,7 +523,9 @@ pub fn load(
                 let sy = ((value >> 10) & 63) as usize;
                 let sx = ((value >> 4) & 63) as usize;
                 if sheet >= sheet_count || sy >= STARTS || sx >= STARTS || (value & 8) != 0 {
-                    return Err(CacheRefusal::Corrupt("piece choice out of library bounds".into()));
+                    return Err(CacheRefusal::Corrupt(
+                        "piece choice out of library bounds".into(),
+                    ));
                 }
             }
             choice.push(value);
@@ -528,7 +551,9 @@ pub fn load(
                     + u16::from(layers[3])
                     != 255
                 {
-                    return Err(CacheRefusal::Corrupt("orbit texel layers do not sum to 255".into()));
+                    return Err(CacheRefusal::Corrupt(
+                        "orbit texel layers do not sum to 255".into(),
+                    ));
                 }
                 texels.push(PaintTexel {
                     record: SurfaceRecord {
@@ -559,7 +584,11 @@ pub fn load(
     let mut extra = [0u8; 1];
     match file.read(&mut extra) {
         Ok(0) => {}
-        Ok(_) => return Err(CacheRefusal::Corrupt("trailing bytes after cache payload".into())),
+        Ok(_) => {
+            return Err(CacheRefusal::Corrupt(
+                "trailing bytes after cache payload".into(),
+            ));
+        }
         Err(err) => return Err(CacheRefusal::Io(format!("cache read error: {err}"))),
     }
 
@@ -569,7 +598,9 @@ pub fn load(
     }
 
     if land.iter().step_by(3).any(|&rock| rock > 2) {
-        return Err(CacheRefusal::Corrupt("invalid rock kind in land map".into()));
+        return Err(CacheRefusal::Corrupt(
+            "invalid rock kind in land map".into(),
+        ));
     }
 
     let orbit: [PaintMap; 6] = orbit_vec.try_into().ok().expect("six orbit faces");
@@ -580,12 +611,13 @@ pub fn load(
         land,
         choice,
     };
-    let planet = Planet::from_cached(seed, body, k, pieces, cached, threads, progress).map_err(
-        |err| match err {
-            BakeError::Cancelled => CacheRefusal::Cancelled,
-            BakeError::Invalid(msg) => CacheRefusal::Corrupt(msg),
-        },
-    )?;
+    let planet =
+        Planet::from_cached(seed, body, k, pieces, cached, threads, progress).map_err(|err| {
+            match err {
+                BakeError::Cancelled => CacheRefusal::Cancelled,
+                BakeError::Invalid(msg) => CacheRefusal::Corrupt(msg),
+            }
+        })?;
     Ok((planet, orbit))
 }
 
@@ -608,9 +640,9 @@ pub fn save(
         || rain.len() != counts.rain_len
         || land.len() != counts.rain_len * 3
         || choice.len() != counts.choice_len
-        || orbit
-            .iter()
-            .any(|face| face.side != counts.orbit_side || face.texels.len() != counts.orbit_face_texels)
+        || orbit.iter().any(|face| {
+            face.side != counts.orbit_side || face.texels.len() != counts.orbit_face_texels
+        })
     {
         return Err(CacheRefusal::Corrupt(
             "in-memory map sizes do not match body dimensions".into(),
@@ -734,9 +766,11 @@ fn create_temp_file(folder: &Path, body_id: u8) -> Result<(PathBuf, File), Cache
             }
         }
     }
-    Err(CacheRefusal::Io(io::Error::new(
-        ErrorKind::AlreadyExists,
-        "could not allocate unique temp cache file",
-    )
-    .to_string()))
+    Err(CacheRefusal::Io(
+        io::Error::new(
+            ErrorKind::AlreadyExists,
+            "could not allocate unique temp cache file",
+        )
+        .to_string(),
+    ))
 }

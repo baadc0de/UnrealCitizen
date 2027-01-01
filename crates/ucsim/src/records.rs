@@ -1124,7 +1124,8 @@ pub struct UcPlanetTile {
 /// radial frame, binary32, centred at the middle post. `height_mm`: above the reference sphere. `record`: the
 /// painted surface shares — soil, scree, rock, sand, cover, litter, moisture, warmth, each 0..255 of the post (the
 /// four layers sum to 255). `rock_tint`: the landscape's warm tint in sRGB steps of the rock's red channel. All
-/// millimetres. Row-major in the tile; the four border corners stay zero.
+/// millimetres. `reserved[0]`: 0 for ground, 1 for sea ice, 2 for lasting snow.
+/// Row-major in the tile; the four border corners stay zero.
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UcPlanetPost {
