@@ -380,6 +380,22 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     const FVector RadialUp = Placement.RelativeTransform.TransformPosition(IcePosition).GetSafeNormal();
     TestTrue(TEXT("the ice edge stays radial beside an open lead"),
         FVector::DotProduct(RadialUp, Placement.RelativeTransform.TransformVectorNoScale(IceNormal)) > 0.99999);
+
+    Tile.height_range_mm[0] = 45;
+    Tile.height_range_mm[1] = 1530;
+    for (int32 Y = 0; Y < UC_PLANET_TILE_SIDE; ++Y)
+        for (int32 X = 0; X < UC_PLANET_TILE_SIDE; ++X)
+        {
+            UcPlanetPost& Post = Posts[Y * UC_PLANET_TILE_SIDE + X];
+            const int32 HeightMm = X <= 32 ? 400 : (X - 32) * 45;
+            Post.position_mm[2] += HeightMm - Post.height_mm;
+            Post.height_mm = HeightMm;
+            Post.reserved[0] = X <= 32 ? 1 : 0;
+        }
+    if (!TestTrue(TEXT("build the beach against solid ice"),
+        UCPlanetTileMesh::Describe(Tile, Posts, RadiusM, Mesh, Placement, Error, 0))) return false;
+    TestEqual(TEXT("an ice-backed dry beach has no liquid mesh"), Mesh.MaterialNames.Num(), 1);
+    TestFalse(TEXT("an ice-backed dry beach has no wet sand or run-up"), Placement.bGroundHasShore);
     return true;
 }
 

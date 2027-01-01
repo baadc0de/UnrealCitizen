@@ -207,7 +207,7 @@ fn the_corpus_body_through_the_abi_equals_the_crate() {
     );
     let api = unsafe { storage.assume_init() };
     assert_eq!(api.capabilities & UC_CAP_PLANET, 1 << 25);
-    assert_eq!(api.size, 456);
+    assert_eq!(api.size, 464);
 
     let planet = open_corpus(&[[0, 10_000, 0, 65_536]]);
     let out = wait_ready(planet, 60);
@@ -310,6 +310,11 @@ fn the_corpus_body_through_the_abi_equals_the_crate() {
         UC_OK
     );
     assert_eq!(height, ground.post(at, ground.k()).height_mm);
+    assert_eq!(
+        unsafe { (api.planet_render_height)(planet, 0, at.direction().as_ptr(), &mut height) },
+        UC_OK
+    );
+    assert_eq!(height, ground.render_height_at(at.direction()));
 
     // The baked orbit map, and one the bake did not paint, bit for bit.
     let baked_level = 10u32.min(u32::from(ground.k()) - 6);

@@ -358,6 +358,9 @@ mod tests {
         for height in [geometry.heights_mm[index], tile.heights_mm[index]] {
             assert!((-120..0).contains(&height), "lead bottom {height} mm");
         }
+        let direction = PostAddr::new(0, face, k, i, j).direction();
+        assert!(planet.height_at(direction) < -1000);
+        assert_eq!(planet.render_height_at(direction), tile.heights_mm[index]);
         assert!(tile.skirt_mm < 4_000, "lead skirt {} mm", tile.skirt_mm);
     }
 }

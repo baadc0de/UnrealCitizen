@@ -1286,6 +1286,9 @@ fn mouths(
 }
 /// Shape the coast in the baked heights. Keep resistant outcrops and the profile
 /// around strong outflows. Land share and sediment set beaches, bars and shoals.
+// Coastal shaping and outlet cuts stop at the inland shoulder.
+const COAST_LOW_MM: i32 = 80_000;
+
 fn coast(
     g: &Grid,
     h: &mut [i32],
@@ -1329,7 +1332,7 @@ fn coast(
         let sunk = list(&|c| {
             let z = old[c];
             if z <= 0
-                || z >= 80_000
+                || z >= COAST_LOW_MM
                 || near(c).filter(|&t| old[t] > 0).count() > 3
                 || stacks.contains(&c)
             {
@@ -1432,7 +1435,9 @@ fn coast(
     let old = &*h;
     let new = list(&|c| {
         let z = i64::from(old[c]);
-        if share[c] == 0 || z > 0 && (z >= 80_000 || near(c).all(|t| old[t] > 0)) {
+        if share[c] == 0
+            || z > 0 && (z >= i64::from(COAST_LOW_MM) || near(c).all(|t| old[t] > 0))
+        {
             return None;
         }
         if z > 0 && stacks.contains(&c) {
@@ -1523,7 +1528,36 @@ fn coast(
 const RECEIVER_SHIFT: u8 = 2;
 const RETAINED_BASIN: u8 = 1 << 5;
 
-/// Reopen the original receiver wherever the coastal pass interrupted drainage.
+// Find a real sea outlet through the low coastal band before cutting any ground.
+fn coastal_outlet(g: &Grid, h: &[i32], start: usize) -> Option<Vec<usize>> {
+    let mut previous = HashMap::from([(start, start)]);
+    let mut queue = vec![start];
+    let mut i = 0;
+    while let Some(&c) = queue.get(i) {
+        i += 1;
+        for way in 0..8 {
+            let t = g.owner_of(g.target(c, way));
+            if g.kind[t] == 0 || h[t] >= COAST_LOW_MM || previous.contains_key(&t) {
+                continue;
+            }
+            if h[t] <= 0 {
+                let mut path = vec![];
+                let mut c = c;
+                while c != start {
+                    path.push(c);
+                    c = previous[&c];
+                }
+                path.reverse();
+                return Some(path);
+            }
+            previous.insert(t, c);
+            queue.push(t);
+        }
+    }
+    None
+}
+
+/// Restore flow on lower receivers and reopen low sea cells raised by the coastal pass.
 fn restore_outfalls(
     g: &Grid,
     h: &mut [i32],
@@ -1533,6 +1567,8 @@ fn restore_outfalls(
     progress: &dyn Progress,
 ) -> Result<(), BakeError> {
     let adjacent = |c, way| g.owner_of(g.target(c, way));
+    #[cfg(test)]
+    let before = (g.n >= 2048).then(|| h.to_vec());
     for (start, &kind) in g.kind.iter().enumerate() {
         if start & 65_535 == 0 {
             check(progress)?;
@@ -1541,7 +1577,6 @@ fn restore_outfalls(
             continue;
         }
         let mut c = start;
-        let mut previous_without_exit = None;
         while h[c] > 0 {
             let flow = water[c];
             let lake = |t: usize| {
@@ -1565,51 +1600,52 @@ fn restore_outfalls(
             if (0..8).any(|way| falls(adjacent(c, way))) {
                 break;
             }
-            if g.kind[c] == 2 {
+            if lakes.is_empty() && g.kind[c] == 2 && h[c] < COAST_LOW_MM {
+                // Reopen a shallow sea cell at still water level.
                 h[c] = 0;
                 water[c] = 0;
                 break;
             }
             let t = adjacent(c, usize::from((routes[c] >> RECEIVER_SHIFT) & 7));
-            let lower_neighbour = (0..8)
+            let Some(t) = (0..8)
                 .map(|way| adjacent(c, way))
                 .filter(|&t| lower(t))
-                .min_by_key(|&next| (t != next, h[next], next));
-            let dry = |t: usize| t != c && g.kind[t] != 0 && routes[t] & RETAINED_BASIN == 0;
-            let next = lower_neighbour
-                .or_else(|| dry(t).then_some(t))
-                .or_else(|| {
-                    (0..8)
-                        .map(|way| adjacent(c, way))
-                        .filter(|&t| dry(t))
-                        .min_by_key(|&t| (h[t], t))
-                });
-            let Some(t) = next else {
-                // A dry island surrounded by a lake drains at its lowest bank.
-                if let Some(stage) = (0..8)
-                    .map(|way| adjacent(c, way))
-                    .filter_map(|t| lake(t).map(|level| level.max(h[t])))
-                    .min()
+                .min_by_key(|&next| (t != next, h[next], next))
+            else {
+                // After lake retention the sill is a terminal if it has no
+                // lower exit. The coastal pass can reopen a path to the sea.
+                if lakes.is_empty()
+                    && h[c] < COAST_LOW_MM
+                    && let Some(path) = coastal_outlet(g, h, c)
                 {
-                    h[c] = h[c].max(stage.saturating_add(1));
+                    let mut ceiling = h[c] - 1;
+                    for t in path {
+                        h[t] = h[t].min(ceiling);
+                        if h[t] == 0 {
+                            water[t] = 0;
+                            break;
+                        }
+                        water[t] = water[t].max(flow);
+                        ceiling = h[t] - 1;
+                    }
                 }
                 break;
             };
-            if lower_neighbour.is_none() && previous_without_exit == Some(t) {
-                // With no lower exit on either side, the two cells alternate
-                // until one reaches sea level. Parity gives the same final bed.
-                let [sea, bank] = if h[c] & 1 == 0 { [c, t] } else { [t, c] };
-                h[sea] = 0;
-                h[bank] = 1;
-                water[sea] = 0;
-                water[bank] = flow;
-                break;
-            }
-            previous_without_exit = lower_neighbour.is_none().then_some(c);
-            h[t] = h[t].min(h[c] - 1);
-            water[t] = if h[t] <= 0 { 0 } else { water[t].max(flow) };
+            // Every continuation strictly descends through the existing bed.
+            water[t] = water[t].max(flow);
             c = t;
         }
+    }
+    #[cfg(test)]
+    if let Some(before) = before {
+        let deepest_cut = before
+            .into_iter()
+            .zip(h)
+            .map(|(old, now)| old - *now)
+            .max()
+            .unwrap_or(0);
+        assert!(deepest_cut < COAST_LOW_MM);
+        eprintln!("outfall walk maximum cut {deepest_cut} mm");
     }
     Ok(())
 }
@@ -3152,33 +3188,67 @@ mod tests {
     }
 
     #[test]
-    fn a_dry_pair_without_a_lower_exit_keeps_its_final_bank_and_flow() {
+    fn a_lake_without_a_lower_outlet_keeps_its_rim() {
         let mut grid = Grid::new(TEXELS, 10_000);
-        let [a, b] = [8, 9].map(|i| grid.id(0, i, 8) as usize);
+        let [bank, outlet, uphill] = [7, 8, 9].map(|i| grid.id(0, i, 8) as usize);
         let len = grid.kind.len();
         grid.kind.fill(0);
-        grid.kind[a] = 1;
-        grid.kind[b] = 1;
-        let mut routes = vec![0; len];
-        routes[b] = 4 << RECEIVER_SHIFT;
-        for (start, sea, bank) in [(6, a, b), (7, b, a)] {
-            let (mut h, mut water) = (vec![0; len], vec![0; len]);
-            h[a] = start;
-            h[b] = start;
-            water[a] = 12;
-            water[b] = 9;
-            restore_outfalls(
-                &grid,
-                &mut h,
-                &mut water,
-                &routes,
-                &[],
-                &crate::progress::NoProgress,
-            )
-            .unwrap();
-            assert_eq!((h[sea], water[sea]), (0, 0));
-            assert_eq!((h[bank], water[bank]), (1, 12));
+        let heights = [(bank, 899_000), (outlet, 900_000), (uphill, 905_000)];
+        let mut h = vec![0; len];
+        for (c, height) in heights {
+            grid.kind[c] = 1;
+            h[c] = height;
         }
+        let mut water = vec![0; len];
+        water[outlet] = 60;
+        let mut routes = vec![0; len];
+        routes[bank] = RETAINED_BASIN;
+        routes[outlet] = 4 << RECEIVER_SHIFT;
+        routes[uphill] = 4 << RECEIVER_SHIFT;
+        let lake = lakes::LakeNode {
+            index: bank as u32,
+            level_mm: 900_000,
+        };
+        restore_outfalls(
+            &grid,
+            &mut h,
+            &mut water,
+            &routes,
+            &[lake],
+            &crate::progress::NoProgress,
+        )
+        .unwrap();
+        for (c, height) in heights {
+            assert_eq!(h[c], height, "texel {c}");
+        }
+        assert_eq!(water[outlet], 60);
+    }
+
+    #[test]
+    fn a_low_coastal_saddle_reopens_to_the_sea() {
+        let mut grid = Grid::new(TEXELS, 10_000);
+        let [pool, saddle, sea] = [8, 9, 10].map(|i| grid.id(0, i, 8) as usize);
+        let len = grid.kind.len();
+        grid.kind.fill(0);
+        grid.kind[pool] = 1;
+        grid.kind[saddle] = 1;
+        grid.kind[sea] = 2;
+        let (mut h, mut water) = (vec![0; len], vec![0; len]);
+        h[pool] = 1443;
+        h[saddle] = 1693;
+        h[sea] = -1500;
+        water[pool] = 24;
+        restore_outfalls(
+            &grid,
+            &mut h,
+            &mut water,
+            &vec![0; len],
+            &[],
+            &crate::progress::NoProgress,
+        )
+        .unwrap();
+        assert_eq!((h[saddle], water[saddle]), (1442, 24));
+        assert_eq!(h[sea], -1500);
     }
 
     #[test]
@@ -3344,18 +3414,18 @@ mod tests {
                 assert!(if level == 0 { water == 0 } else { h < level });
                 continue;
             }
-            let has_lower = (0..8).any(|d| {
-                let t = grid.owner_of(grid.target(c, d));
-                grid.kind[t] != 0
-                    && maps.h[t] < h
-                    && (water < 3
-                        || maps.h[t] <= 0
-                        || maps.water[t] >= water
-                        || sinks.contains_key(&t))
-                    && sinks.get(&t).is_none_or(|&level| level < h)
-            });
+            let mut lower = (0..8)
+                .map(|d| grid.owner_of(grid.target(c, d)))
+                .filter(|&t| {
+                    grid.kind[t] != 0
+                        && maps.h[t] < h
+                        && sinks.get(&t).is_none_or(|&level| level < h)
+                });
+            let has_lower = lower.clone().next().is_some();
             assert!(
-                has_lower,
+                !has_lower || lower.any(|t| {
+                    water < 3 || maps.h[t] <= 0 || maps.water[t] >= water || sinks.contains_key(&t)
+                }),
                 "seed {seed:x}, texel {c}, {h} mm, flow {water}; neighbours {:?}",
                 std::array::from_fn::<_, 8, _>(|d| {
                     let t = grid.owner_of(grid.target(c, d));

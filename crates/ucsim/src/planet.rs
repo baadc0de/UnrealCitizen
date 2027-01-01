@@ -875,6 +875,30 @@ pub unsafe extern "C" fn uc_planet_height(
     direction: *const f64,
     out: *mut i32,
 ) -> u32 {
+    unsafe { planet_height(planet, body, direction, out, Planet::height_at) }
+}
+
+/// UC_CAP_PLANET: the finest drawn ground height, in mm. Sea depths use this height at ice leads.
+///
+/// # Safety
+/// Same arguments and storage requirements as `uc_planet_height`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_planet_render_height(
+    planet: *mut UcPlanet,
+    body: u32,
+    direction: *const f64,
+    out: *mut i32,
+) -> u32 {
+    unsafe { planet_height(planet, body, direction, out, Planet::render_height_at) }
+}
+
+unsafe fn planet_height(
+    planet: *mut UcPlanet,
+    body: u32,
+    direction: *const f64,
+    out: *mut i32,
+    height: fn(&Planet, [f64; 3]) -> i32,
+) -> u32 {
     planet_call(planet, |shared| unsafe {
         aligned(out)?;
         aligned(direction.cast_mut())?;
@@ -884,7 +908,7 @@ pub unsafe extern "C" fn uc_planet_height(
             return Err(UC_INVALID);
         }
         let baked = shared.baked(body)?;
-        write(out, baked.planet.height_at(d))
+        write(out, height(&baked.planet, d))
     })
 }
 

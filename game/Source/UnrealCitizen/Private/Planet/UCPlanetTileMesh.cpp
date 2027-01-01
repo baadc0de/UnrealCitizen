@@ -68,11 +68,25 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
                 if (!UCPlanetSea::IsIce(Posts[Y * UC_PLANET_TILE_SIDE + X])) return false;
         return true;
     };
+    const auto IceBlocksBeach = [&] {
+        bool bIce = false;
+        bool bLand = false;
+        // Include the halo so a lead just outside the tile can feed the beach.
+        for (const UcPlanetPost& Post : Posts)
+        {
+            if (UCPlanetSea::IsIce(Post)) bIce = true;
+            else if (Post.height_mm < *SeaMm) return false;
+            else bLand = true;
+        }
+        return bIce && bLand;
+    };
+    const bool bNearShore = SeaMm.IsSet() && int64(UcTile.height_range_mm[0]) < int64(*SeaMm) + 1450 &&
+        int64(UcTile.height_range_mm[1]) > int64(*SeaMm) - 16000;
+    const bool bIceBlockedBeach = bNearShore && UcTile.height_range_mm[0] >= *SeaMm && IceBlocksBeach();
     const bool bSea = SeaMm.IsSet() && int64(UcTile.height_range_mm[0]) < int64(*SeaMm) + SCSeaShore::RunupLimitM * 1000.0 &&
-        BodyRadiusM + *SeaMm * 0.001 > 1.0 && !CoversSea();
+        BodyRadiusM + *SeaMm * 0.001 > 1.0 && !bIceBlockedBeach && !CoversSea();
     TArray<FVector2f> Shore;
-    if (SeaMm.IsSet() && int64(UcTile.height_range_mm[0]) < int64(*SeaMm) + 1450 &&
-        int64(UcTile.height_range_mm[1]) > int64(*SeaMm) - 16000)
+    if (bNearShore && !bIceBlockedBeach)
         UCPlanetSea::DescribeShore(Posts, *SeaMm, Shore);
     if (bSea && int64(UcTile.height_range_mm[1]) < int64(*SeaMm) - 1000)
     {
