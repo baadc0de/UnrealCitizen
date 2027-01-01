@@ -488,11 +488,6 @@ void FSCSky::ApplyClouds(const FSCSkyState& State)
     ShownClouds = Next;
 }
 
-float FSCSky::RainShaftCloudWeight(float Cover, float Thickness)
-{
-    return FMath::SmoothStep(0.68f, 0.88f, Cover) * FMath::SmoothStep(0.12f, 0.45f, Thickness);
-}
-
 void FSCSky::ApplyRainShafts(const FSCSkyState& State)
 {
     if (!Cloud.IsValid() || ShownClouds.Weather != ESCSkyWeather::Storm || ShownClouds.bLow)
@@ -542,6 +537,9 @@ void FSCSky::ApplyRainShafts(const FSCSkyState& State)
     Material->SetVectorParameterValue(TEXT("CloudAltitude"),
         FLinearColor(State.AltitudeM * 0.001, State.GroundAboveBottomM * 0.001, 0.5f / RadiusKm, 0.f));
     Material->SetVectorParameterValue(TEXT("ShaftLight"), CachedSkyAmbient);
+    const float SunElevation = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(State.ToSun | CloudUp, -1.0, 1.0)));
+    Material->SetScalarParameterValue(TEXT("RainDaylight"), FMath::SmoothStep(-4.f, 2.5f, SunElevation));
+    Material->SetScalarParameterValue(TEXT("RainNightExtinction"), 0.45f);
     UpdateRainShafts(State.Weather);
 }
 

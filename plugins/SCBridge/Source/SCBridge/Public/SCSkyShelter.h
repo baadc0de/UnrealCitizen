@@ -140,7 +140,6 @@ public:
     /** Evaluates the surface weather eligibility and shelter-height gate (matching MF_SC_WeatherSurface). */
     static float EvaluateSurfaceOpenness(float Exterior, float Ship, bool bShelterActive, bool bInMap,
                                          float HeightBelowRoofCm, float UpDot, float BiasCm = DefaultBiasCm);
-    static bool CanopyIsOpen(bool bOuterPane, bool bShelterActive, float DepthBelowRoofCm);
     static FVector CanopyRunDirection(const FVector& Up, const FVector& AirCmS);
     /** Resets all MPC_SCWeather scalars and vectors to zero for World. */
     static void ZeroParameters(UWorld* World);

@@ -417,6 +417,14 @@ void FSCSky::ApplyBodyWeather(const FVector& CameraCm, const FVector& Up, const 
         State.bOn = true;
         State.Up = Up.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
         State.Weather = Weather;
+        State.Clouds.Weather = Weather.RainIntensity > 0.001f ? ESCSkyWeather::Storm : ESCSkyWeather::Clear;
+        if (const ADirectionalLight* SunActor = Sun.Get())
+        {
+            State.ToSun = -SunActor->GetActorForwardVector();
+            const USkyLightComponent* Light = SkyLight.IsValid() ? SkyLight->GetLightComponent() : nullptr;
+            State.Weather.SkyAmbient = ComputeSkyAmbient(State, SunActor->GetLightComponent()->Intensity,
+                Light ? Light->Intensity : 0.f, Light ? Light->GetLightColor() : FLinearColor::White);
+        }
         Shelter.Apply(*World, State);
         if (Weather.bNeedsShelter) Shelter.UpdateView(CameraCm);
     }

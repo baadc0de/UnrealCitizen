@@ -1051,16 +1051,14 @@ OutGlint = 0;
 // The reflection trace uses the pane normal. The main glass pass resolves the drops.
 return 0;
 #endif
+float3 Local = WSMultiplyDemote(GetWorldPosition(Parameters), GetWorldToInstance(Parameters));
+float3 localDx = ddx(Local), localDy = ddy(Local);
 [branch] if (Amount <= 0.001 || Active <= 0.5 || Axis < 0.5) return 0;
 
 float3 Rel = WSSubtractDemote(GetWorldPosition(Parameters), WSPromote(OriginHi)) - OriginLo;
 float2 uv = float2(dot(Rel, Right), dot(Rel, Forward)) * InvWidth + 0.5;
 [branch] if (any(uv <= 0) || any(uv >= 1)) return 0;
-// Sloping glass can sit below its own proxy depth in an adjacent texel.
-float3 PaneCentre = WSSubtractDemote(GetObjectWorldPosition(Parameters), WSPromote(OriginHi)) - OriginLo;
-FPrimitiveSceneData Primitive = GetPrimitiveData(Parameters);
-float3 PaneExtent = float3(Primitive.ObjectBoundsX, Primitive.ObjectBoundsY, Primitive.ObjectBoundsZ);
-float depth = Top - dot(PaneCentre, Up) - dot(PaneExtent, abs(Up));
+float depth = Top - dot(Rel, Up);
 float roof = Shelter.SampleLevel(ShelterSampler, uv, 0).r;
 [branch] if (depth - roof > Bias) return 0;
 // Some panes overlap the trim. Keep the drops off it but still suppress pane dispersion there.
@@ -1068,23 +1066,25 @@ float clearance = SceneZ - PixelZ;
 float paneWet = smoothstep(0.001, 0.18, Amount);
 [branch] if (clearance < 25) return float4(0, 0, 0, paneWet);
 
-float3 Local = WSMultiplyDemote(GetWorldPosition(Parameters), GetWorldToLocal(Parameters));
-float3 LocalNormal = normalize(WSMultiplyVector(Parameters.TangentToWorld[2], GetWorldToLocal(Parameters)));
+float3 LocalNormal = normalize(WSMultiplyVector(Parameters.TangentToWorld[2], GetWorldToInstance(Parameters)));
 // Keep the pane's projection where possible. Curved ends can turn nearly perpendicular to it.
 float3 n = abs(LocalNormal);
 if ((Axis < 1.5 ? n.x : (Axis < 2.5 ? n.y : n.z)) < 0.44)
     Axis = n.x > max(n.y, n.z) ? 1 : (n.y > n.z ? 2 : 3);
 float2 p = Axis < 1.5 ? Local.yz : (Axis < 2.5 ? Local.zx : Local.xy);
-float3 planar = Run.xyz - LocalNormal * dot(Run.xyz, LocalNormal);
+float3 localRun = WSMultiplyVector(Run.xyz, GetWorldToInstance(Parameters));
+float3 planar = localRun - LocalNormal * dot(localRun, LocalNormal);
 float2 run = Axis < 1.5 ? planar.yz : (Axis < 2.5 ? planar.zx : planar.xy);
 float2 dir = run * rsqrt(max(dot(run, run), 1e-4));
 float2 side = float2(-dir.y, dir.x);
 float flow = smoothstep(0.01, 0.30, length(run));
 float moving = smoothstep(20, 60, Run.w);
 float fast = smoothstep(90, 160, Run.w);
-float3 localUp = WSMultiplyVector(Up, GetWorldToLocal(Parameters));
+float3 localUp = WSMultiplyVector(Up, GetWorldToInstance(Parameters));
 float2 paneUp = Axis < 1.5 ? localUp.yz : (Axis < 2.5 ? localUp.zx : localUp.xy);
-float pixel = max(length(ddx(p)), length(ddy(p)));
+float2 paneDx = Axis < 1.5 ? localDx.yz : (Axis < 2.5 ? localDx.zx : localDx.xy);
+float2 paneDy = Axis < 1.5 ? localDy.yz : (Axis < 2.5 ? localDy.zx : localDy.xy);
+float pixel = max(length(paneDx), length(paneDy));
 float focus = (1 - smoothstep(0.14, 0.65, pixel)) * smoothstep(25, 78, clearance);
 
 // Rotate the run cells away from the pane axes. Seeds keep each path and release time distinct.
@@ -1130,13 +1130,13 @@ float2 headRadial = side * headPos.x + dir * headPos.y;
 float2 lens = -beadRadial * beadMask - headRadial * head * runVisible;
 lens += side * clamp(-lane / headWidth, -1, 1) * trail * runVisible * lerp(0.14, 0.49, fast);
 float3 localLens = Axis < 1.5 ? float3(0, lens) : (Axis < 2.5 ? float3(lens.y, 0, lens.x) : float3(lens, 0));
-float3 viewLens = TransformWorldVectorToView(WSMultiplyVector(localLens, GetLocalToWorld(Parameters)));
+float3 viewLens = TransformWorldVectorToView(WSMultiplyVector(localLens, GetInstanceToWorld(Parameters)));
 float2 clipScale = float2(1, -ResolvedView.ViewToClip[1][1] / ResolvedView.ViewToClip[0][0]);
 float lensWeight = saturate(max(beadMask, head * runVisible) * 2.7) * focus;
 // The lower half gathers the brighter sky. Keep this soft where there is no resolved detail to refract.
 if (dot(paneUp, paneUp) < 0.1)
 {
-    float3 viewUp = WSMultiplyVector(ResolvedView.ViewUp, GetWorldToLocal(Parameters));
+    float3 viewUp = WSMultiplyVector(ResolvedView.ViewUp, GetWorldToInstance(Parameters));
     paneUp = Axis < 1.5 ? viewUp.yz : (Axis < 2.5 ? viewUp.zx : viewUp.xy);
 }
 paneUp *= rsqrt(max(dot(paneUp, paneUp), 0.01));
@@ -3409,15 +3409,32 @@ RAIN_SHAFTS = """
 float2 ndc = GetViewportUV(Parameters) * float2(2, -2) + float2(-1, 1);
 float2 screen = ndc / float2(ResolvedView.ViewToClip[0][0], ResolvedView.ViewToClip[1][1]);
 float3 dir = normalize(ResolvedView.ViewForward + screen.x * ResolvedView.ViewRight + screen.y * ResolvedView.ViewUp);
-float distance = min(DepthCm * 0.00001 * sqrt(1 + dot(screen, screen)), 15);
-[branch] if (distance <= 0.08) return SceneColor.rgb;
+float sceneDistance = DepthCm * 0.00001 * sqrt(1 + dot(screen, screen));
+float distance = min(sceneDistance, 15);
+[branch] if (distance <= 0.10) return SceneColor.rgb;
 float3 eye = EyeCm * 0.00001;
 float3 start = float3(dot(eye, East), dot(eye, North), dot(eye, Up));
 float3 ray = float3(dot(dir, East), dot(dir, North), dot(dir, Up));
 float2 offset = WindKm.xy + WindKm.z * Clock * float2(0.014, 0.005);
+float eyeHeight = start.z + Altitude.x + Altitude.y + dot(start.xy, start.xy) * Altitude.z;
+float ceiling = LayerBase;
+float underDeck = 1;
+[branch] if (eyeHeight > LayerBase - 0.18)
+{
+    float2 xy = start.xy - offset;
+    float3 contour = CloudNoise.SampleLevel(CloudNoiseSampler,
+        float3(xy, (LayerBase + 0.1) * 1.35) / 5.7 + float3(0.17, 0.53, 0.31), 0).rgb;
+    float3 localWeather = Cover.SampleLevel(CoverSampler, (xy + 2 * (contour.gb - 0.48)) / Tile + 0.5, 0).rgb;
+    float base = LayerBase + LayerHeight * localWeather.g + 0.27 * (contour.b - 0.5);
+    // Cloud colour is already composited and does not write scene depth. Suppress rain behind the visible deck.
+    float deck = smoothstep(0.38, 0.72, localWeather.r);
+    underDeck = 1 - deck * smoothstep(base - 0.14, base + 0.04, eyeHeight);
+    ceiling = lerp(LayerBase, base, smoothstep(LayerBase - 0.18, LayerBase + 0.15, eyeHeight));
+    [branch] if (underDeck < 0.001) return SceneColor.rgb;
+}
 float integral = 0;
 float illumination = 0;
-const float edges[9] = {0.08, 1.2, 2.4, 3.9, 5.7, 7.8, 10.1, 12.5, 15.0};
+const float edges[9] = {0.1, 1.2, 2.4, 3.9, 5.7, 7.8, 10.1, 12.5, 15.0};
 [unroll] for (int i = 0; i < 8; ++i)
 {
     float width = max(0, min(distance, edges[i + 1]) - edges[i]);
@@ -3437,8 +3454,8 @@ const float edges[9] = {0.08, 1.2, 2.4, 3.9, 5.7, 7.8, 10.1, 12.5, 15.0};
             float feed = 0.68 * contour.r + 0.32 * contour.g;
             float3 strands = CloudNoise.SampleLevel(CloudNoiseSampler,
                 float3(xy / 1.26, height / 7.2) + float3(0.41, 0.27, 0.82), 0).rgb;
-            float column = cloud * smoothstep(0.56, 0.73, feed + 0.12 * (strands.r - 0.5));
-            column *= lerp(0.32, 1, smoothstep(0.37, 0.73, strands.g));
+            float column = cloud * smoothstep(0.47, 0.74, feed + 0.09 * (strands.r - 0.5));
+            column *= lerp(0.63, 1, smoothstep(0.31, 0.76, strands.g));
             float base = LayerBase + LayerHeight * w.g + 0.27 * (contour.b - 0.5);
             // Integrate the fade across this ray interval so adjacent altitude bands do not reveal the steps.
             float dh = width * (ray.z + 2 * Altitude.z * dot(p.xy, ray.xy));
@@ -3447,8 +3464,9 @@ const float edges[9] = {0.08, 1.2, 2.4, 3.9, 5.7, 7.8, 10.1, 12.5, 15.0};
             float2 area = s * s * s * (1 - 0.5 * s) + max(0, t - 1);
             float top = abs(dh) > 0.005 ? saturate(1 - (area.y - area.x) * (0.36 / dh))
                                        : 1 - smoothstep(base - 0.05, base + 0.31, height);
-            float bottom = smoothstep(-0.26, 0.25, height - Altitude.y - (contour.g - 0.66) * 1.75
-                                      - (strands.b - 0.5) * 0.75);
+            // Keep the ragged end without round holes made by a second threshold in the three-dimensional noise.
+            float bottom = smoothstep(-0.22, 0.42, height - Altitude.y - (contour.g - 0.66) * 1.2
+                                      - (strands.r - 0.5) * 0.22);
             float nearEdge = lerp(1.15, 0.39, smoothstep(0.31, 0.84, column));
             float range = smoothstep(0.10, nearEdge, travel) * (1 - smoothstep(12, 15, travel));
             float density = width * column * top * bottom * range;
@@ -3457,24 +3475,27 @@ const float edges[9] = {0.08, 1.2, 2.4, 3.9, 5.7, 7.8, 10.1, 12.5, 15.0};
         }
     }
 }
-// The sky behind a column is attenuated. The rain scatters only the subdued light below the cloud.
-float graySky = dot(ShaftLight, float3(0.2126, 0.7152, 0.0722));
+// Air and its existing ground fog are already composited. Added rain extinction starts beyond that fog's 100 m.
+float farFade = 1 - smoothstep(75, 145, sceneDistance);
+float transitionToSky = smoothstep(80, 145, sceneDistance);
+float slope = ray.z + Altitude.z * (2 * dot(start.xy, ray.xy) + distance * dot(ray.xy, ray.xy));
+float crossing = (ceiling - eyeHeight) / (abs(slope) > 1e-5 ? slope : (slope >= 0 ? 1e-5 : -1e-5));
+float rainStart = slope < 0 ? max(0.10, crossing) : 0.10;
+float rainEnd = slope >= 0 ? min(distance, crossing) : distance;
+float veilDistance = max(0, rainEnd - rainStart) * farFade;
+float dayExtinction = 0.68 * pow(saturate(Rain), 1.36);
+float extinction = min(dayExtinction, NightExtinction + dayExtinction * Daylight);
 float background = dot(SceneColor.rgb, float3(0.2126, 0.7152, 0.0722));
-float grayRain = graySky * min(0.15, illumination / max(integral, 0.001));
-float shaftOpacity = 0.76 * (1 - exp2(-1.35 * Rain * integral));
-[branch] if (DepthCm > 1e7)
-{
-    float3 skyBehind = lerp(SceneColor.rgb, background.xxx, smoothstep(0.04, 0.35, shaftOpacity));
-    return lerp(skyBehind, min(grayRain, 0.59 * background).xxx, shaftOpacity);
-}
-
-// Unresolved rain between the shafts also reduces visibility along rays ending on terrain.
-float veilDistance = max(0, distance - 0.08);
-float extinction = 0.12 + 1.62 * pow(saturate(Rain), 1.36);
-float airOpacity = 1 - exp(-extinction * veilDistance * smoothstep(0.001, 0.15, Rain));
-float airLight = 0.20 * graySky;
-float3 behindRain = lerp(SceneColor.rgb, airLight.xxx, airOpacity);
-return lerp(behindRain, grayRain.xxx, shaftOpacity);
+float shaftDepth = 0.76 * 1.35 * 0.693147 * Rain * integral;
+// Night has no emissive rain. Cap the combined curtain and veil using the scene's existing illumination.
+float opacity = 1 - exp(-min(shaftDepth + extinction * veilDistance,
+    lerp(NightExtinction * Rain * max(0, distance - 0.10), 80, Daylight)) * underDeck);
+float shaftShare = shaftDepth / max(shaftDepth + extinction * veilDistance, 0.001);
+float3 airLight = ShaftLight.rgb * lerp(0.19, min(0.15, illumination / max(integral, 0.001)), shaftShare);
+float airLuma = dot(airLight, float3(0.2126, 0.7152, 0.0722));
+float skyCap = 0.59 * background;
+airLight *= lerp(1, min(1, skyCap / max(airLuma, 0.001)), transitionToSky);
+return lerp(SceneColor.rgb, airLight, opacity);
 """
 
 
@@ -3498,7 +3519,8 @@ def rain_shafts_master():
                       Clock=(g.node(unreal.MaterialExpressionTime), ""), Tile=g.scalar("TileKm", 96),
                       LayerBase=g.scalar("LayerBaseKm", 1.5), LayerHeight=g.scalar("LayerHeightKm", 5),
                       Cover=texture("Coverage", "T_SC_CloudStorm"), CloudNoise=texture("CloudNoise", "T_SC_CloudNoise"),
-                      Rain=g.scalar("Rain", 0))
+                      Rain=g.scalar("Rain", 0), Daylight=g.scalar("RainDaylight", 1),
+                      NightExtinction=g.scalar("RainNightExtinction", 0.45))
     out = g.node(unreal.MaterialExpressionSubstratePostProcess)
     g.link(*colour, out, "Color")
     g.out(out, "", MP.MP_FRONT_MATERIAL)
@@ -3685,11 +3707,59 @@ OutAlpha = SpriteOpacity * dropActive * nearFade * edgeFade * opacityVar * flake
 return quadPos;"""
 
 PRECIP_CABIN_CLIP = """
-[branch] if (abs(CabinX.w) <= 1.0)
+[branch] if (CabinSegments > 0)
 {
     float3 fromEye = GetTranslatedWorldPosition(Parameters) - ResolvedView.TranslatedWorldCameraOrigin;
-    float4 p = float4(fromEye, 1.0);
-    if (all(abs(float3(dot(p, CabinX), dot(p, CabinY), dot(p, CabinZ))) <= 1.0)) return 0.0;
+    float4 relative = float4(fromEye, 1);
+    float4 hull = float4(dot(relative, CabinX), dot(relative, CabinY), dot(relative, CabinZ), 1);
+    int cursor = 0;
+    [loop] for (int i = 0; i < (int)CabinSegments; ++i)
+    {
+        float4 header[5];
+        [unroll] for (int j = 0; j < 5; ++j)
+            header[j] = CabinGeometry.Load(int3((cursor + j) % 256, (cursor + j) / 256, 0));
+        cursor += 5;
+        int shape = (int)header[3].w;
+        int count = (int)header[4].w;
+        float3 p = float3(dot(hull, header[0]), dot(hull, header[1]), dot(hull, header[2]));
+        if (all(p >= header[3].xyz) && all(p <= header[4].xyz))
+        {
+            if (shape == 0) return 0;
+            bool inside = false;
+            if (shape == 1)
+            {
+                int prev = cursor + count - 1;
+                float2 a = CabinGeometry.Load(int3(prev % 256, prev / 256, 0)).xy - p.xy;
+                [loop] for (int j = cursor; j < cursor + count; ++j)
+                {
+                    float2 b = CabinGeometry.Load(int3(j % 256, j / 256, 0)).xy - p.xy;
+                    if ((a.y > 0) != (b.y > 0) && a.x - a.y * (b.x - a.x) / (b.y - a.y) > 0) inside = !inside;
+                    a = b;
+                }
+            }
+            else
+            {
+                [loop] for (int j = cursor; j < cursor + count; j += 3)
+                {
+                    float3 v[3];
+                    [unroll] for (int k = 0; k < 3; ++k)
+                        v[k] = CabinGeometry.Load(int3((j + k) % 256, (j + k) / 256, 0)).xyz - p;
+                    float3 e = float3(v[1].x * v[2].y - v[1].y * v[2].x,
+                                      v[2].x * v[0].y - v[2].y * v[0].x,
+                                      v[0].x * v[1].y - v[0].y * v[1].x);
+                    // Give a shared edge to one triangle only, including when a ray hits a vertex.
+                    float3 tie = float3(v[2].y - v[1].y, v[0].y - v[2].y, v[1].y - v[0].y);
+                    float3 tie2 = float3(v[1].x - v[2].x, v[2].x - v[0].x, v[0].x - v[1].x);
+                    bool3 side = (e > 0) | ((e == 0) & ((tie > 0) | ((tie == 0) & (tie2 > 0))));
+                    float area = e.x + e.y + e.z;
+                    if ((all(side) || !any(side)) && abs(area) > 1e-8 &&
+                        dot(e, float3(v[0].z, v[1].z, v[2].z)) * area > 0) inside = !inside;
+                }
+            }
+            if (inside) return 0;
+        }
+        cursor += count;
+    }
 }
 """
 
@@ -3855,9 +3925,12 @@ def _weather_rel_pos(g, exclude_wpo):
     return g.sub(g.sub(wp, hi), lo_rgb), lo
 
 
-def precip_cabin_planes(g):
-    return {name: (g.vector(name, (0, 0, 0, 2), "Weather")[0], "RGBA")
-            for name in ("CabinX", "CabinY", "CabinZ")}
+def precip_cabin_geometry(g):
+    planes = {name: (g.vector(name, (0, 0, 0, 0), "Weather")[0], "RGBA")
+              for name in ("CabinX", "CabinY", "CabinZ")}
+    texture = g.node(unreal.MaterialExpressionTextureObjectParameter, parameter_name="CabinGeometry",
+                     texture=Graph.grey_linear, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR)
+    return dict(planes, CabinSegments=g.scalar("CabinSegments", 0, "Weather"), CabinGeometry=(texture, ""))
 
 
 def weather_precip_master():
@@ -3906,7 +3979,7 @@ def weather_precip_master():
         ShelterTopOffset=mpc_s["ShelterTopOffset"],
         ShelterRight=mpc_v["ShelterRight"], ShelterForward=mpc_v["ShelterForward"], ShelterUp=mpc_v["ShelterUp"],
         WeatherCamVel=mpc_v["WeatherCamVel"],
-        **precip_cabin_planes(g),
+        **precip_cabin_geometry(g),
     )
     # Full volumetric lighting (including local night lamps) + physical sky ambient bounce (0 at night) so drops never darken bright sky.
     sky_amb = g.op(unreal.MaterialExpressionComponentMask,
@@ -3954,7 +4027,7 @@ def weather_splash_master():
         ShelterActive=mpc_s["ShelterActive"], ShelterInvWidth=mpc_s["ShelterInvWidth"],
         ShelterTopOffset=mpc_s["ShelterTopOffset"],
         ShelterRight=mpc_v["ShelterRight"], ShelterForward=mpc_v["ShelterForward"], ShelterUp=mpc_v["ShelterUp"],
-        **precip_cabin_planes(g),
+        **precip_cabin_geometry(g),
     )
     sky_amb = g.mul(g.op(unreal.MaterialExpressionComponentMask,
                          g.collection("WeatherSkyAmbient", vector=True, of=Graph.weather_collection),

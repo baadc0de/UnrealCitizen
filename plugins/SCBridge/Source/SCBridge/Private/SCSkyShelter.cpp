@@ -318,11 +318,6 @@ float FSCSkyShelter::EvaluateSurfaceOpenness(float Exterior, float Ship, bool bS
     return FMath::SmoothStep(-EffBias - 4.f, -EffBias + 2.f, -HeightBelowRoofCm);
 }
 
-bool FSCSkyShelter::CanopyIsOpen(bool bOuterPane, bool bShelterActive, float DepthBelowRoofCm)
-{
-    return bOuterPane && bShelterActive && DepthBelowRoofCm <= DefaultBiasCm;
-}
-
 FVector FSCSkyShelter::CanopyRunDirection(const FVector& Up, const FVector& AirCmS)
 {
     const double Stream = FMath::SmoothStep(2000.0, 6000.0, AirCmS.Size());
@@ -705,7 +700,7 @@ void FSCSkyShelter::UpdateCanopyAir()
             Motion.Time = WeatherState.WeatherTime;
         }
         const FVector Air = Override < 0.f ? Motion.Air : Ship->GetActorForwardVector() * (Override * 100.0);
-        const FVector Run = Pane->GetComponentTransform().InverseTransformVectorNoScale(CanopyRunDirection(WantedUp, Air));
+        const FVector Run = CanopyRunDirection(WantedUp, Air);
         const float Data[] = {float(Run.X), float(Run.Y), float(Run.Z), float(Air.Size() * 0.01)};
         Pane->SetCustomPrimitiveDataFloatArray(CanopyRunDataIndex, MakeArrayView(Data));
     }
@@ -869,6 +864,7 @@ void FSCSkyShelter::PushParameters(UWorld& World, bool bActive)
     Inst->SetVectorParameterValue(TEXT("ShelterRight"), FLinearColor(float(Basis.Right.X), float(Basis.Right.Y), float(Basis.Right.Z), 0.f));
     Inst->SetVectorParameterValue(TEXT("ShelterForward"), FLinearColor(float(Basis.Forward.X), float(Basis.Forward.Y), float(Basis.Forward.Z), 0.f));
     Inst->SetVectorParameterValue(TEXT("ShelterUp"), FLinearColor(float(Basis.Up.X), float(Basis.Up.Y), float(Basis.Up.Z), 0.f));
+    Inst->SetVectorParameterValue(TEXT("WeatherSkyAmbient"), WeatherState.SkyAmbient);
     Inst->SetVectorParameterValue(TEXT("WeatherWind"), FLinearColor(float(WeatherState.WindCmS.X), float(WeatherState.WindCmS.Y), float(WeatherState.WindCmS.Z), 0.f));
 }
 

@@ -119,7 +119,6 @@ public:
     float CoverAbove(const FVector& Position) const;
     /** 1 under the height where clouds can be, whether there are any or not, to 0 above it. */
     float BelowClouds(const FVector& Position) const;
-    static float RainShaftCloudWeight(float Cover, float Thickness);
     /** Physical scene-linear sky ambient radiance (cd/m2) from sun, sky light and cloud weather; strictly 0 at night. */
     static FLinearColor ComputeSkyAmbient(const FSCSkyState& State, float SunIntensityLux, float SkyLightIntensity,
                                           const FLinearColor& SkyLightColor);

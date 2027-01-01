@@ -12,6 +12,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInterface.h"
@@ -65,14 +66,23 @@ bool FSCWeatherMovingCabinTest::RunTest(const FString&)
     Anchor->RegisterComponent();
     FSCLightArea& Area = Ship->LightAreas.AddDefaulted_GetRef();
     Area.Anchor = Anchor;
-    FSCRoomVolume& Room = Area.Volumes.AddDefaulted_GetRef();
-    Room.Room = TEXT("test cabin");
-    Room.Min = FVector(-250, -90, -110);
-    Room.Max = FVector(170, 90, 110);
+    Area.AnchorToContainer = FScaleMatrix(0.01);
+    const auto AddRoom = [&](const TCHAR* Id, const FVector& Min, const FVector& Max) {
+        FSCRoomVolume& Room = Area.Volumes.AddDefaulted_GetRef();
+        Room.Room = Id;
+        Room.Min = Min;
+        Room.Max = Max;
+    };
+    AddRoom(TEXT("Hold"), FVector(-8, -3, -2), FVector(0, 3, 2));
+    AddRoom(TEXT("Bridge"), FVector(0.15, -2, -1), FVector(4, 2, 2));
+    Ship->Doors.AddDefaulted_GetRef().OpenTag = TEXT("Open");
+    Ship->Doors[0].CloseTag = TEXT("Close");
+    Ship->Doors[0].Fragment = TEXT("bulkhead");
+    Ship->ShipDoors.AddDefaulted_GetRef().Aperture = FBox(FVector(0, -60, -70), FVector(15, 60, 70));
+    Ship->RecordDoorState(0, false);
     auto* Trim = NewObject<UBoxComponent>(Ship);
     Trim->SetupAttachment(Ship->GetRootComponent());
-    Trim->SetRelativeLocation(FVector(205, 0, 0));
-    Trim->InitBoxExtent(FVector(25, 100, 120));
+    Trim->InitBoxExtent(FVector(6500, 3000, 1100));
     Trim->RegisterComponent();
 
     FSCSkyPrecip Precip;
@@ -89,36 +99,61 @@ bool FSCWeatherMovingCabinTest::RunTest(const FString&)
         TestTrue(TEXT("the saved shader clips displaced pixels"), Expressions.ContainsByPredicate([](const UMaterialExpression* Expression) {
             const auto* Custom = Cast<UMaterialExpressionCustom>(Expression);
             return Custom && Custom->Code.Contains(TEXT("GetTranslatedWorldPosition(Parameters)")) &&
-                Custom->Code.Contains(TEXT("dot(p, CabinX)"));
+                Custom->Code.Contains(TEXT("CabinGeometry.Load"));
         }));
     }
 #endif
-    auto CheckPose = [&](double Time, const FVector& Position, const FRotator& Rotation) {
-        Ship->SetActorLocationAndRotation(Position, Rotation);
-        const FTransform& Pose = Anchor->GetComponentTransform();
-        const FVector Eye = Pose.TransformPosition(FVector(45, 0, 0));
-        Precip.UpdateView(Eye, Time); // No shelter capture in this world, including after the roll.
+    const auto CheckView = [&](double Time, const FVector& EyeLocal, int32 Rooms) {
+        const FTransform Pose = Ship->GetActorTransform();
+        const FVector Eye = Pose.TransformPosition(EyeLocal);
+        Precip.UpdateView(Eye, Time);
         for (auto* Mesh : {Precip.GetRainMeshComponent(), Precip.GetSplashMeshComponent()})
         {
             if (!TestNotNull(TEXT("precipitation mesh"), Mesh)) continue;
             auto* Mid = CastChecked<UMaterialInstanceDynamic>(Mesh->GetMaterial(0));
-            auto Inside = [&](const FVector& Local) {
+            TestEqual(TEXT("only rooms reached through interior doors are uploaded"),
+                      Mid->K2_GetScalarParameterValue(TEXT("CabinSegments")), float(Rooms));
+            if (!Rooms) continue;
+            auto* Geometry = Cast<UTexture2D>(Mid->K2_GetTextureParameterValue(TEXT("CabinGeometry")));
+            if (!TestNotNull(TEXT("runtime room geometry"), Geometry)) continue;
+            auto& Bulk = Geometry->GetPlatformData()->Mips[0].BulkData;
+            const auto* Data = static_cast<const FLinearColor*>(Bulk.LockReadOnly());
+            if (!TestNotNull(TEXT("uploaded box records"), Data)) { Bulk.Unlock(); continue; }
+            const auto Inside = [&](const FVector& Local) {
                 const FVector Delta = Pose.TransformPosition(Local) - Eye;
-                for (const FName Plane : {FName(TEXT("CabinX")), FName(TEXT("CabinY")), FName(TEXT("CabinZ"))})
+                const auto Dot = [](const FVector& P, const FLinearColor& Row) {
+                    return (P | FVector(Row.R, Row.G, Row.B)) + Row.A;
+                };
+                const FVector ShipM(Dot(Delta, Mid->K2_GetVectorParameterValue(TEXT("CabinX"))),
+                                    Dot(Delta, Mid->K2_GetVectorParameterValue(TEXT("CabinY"))),
+                                    Dot(Delta, Mid->K2_GetVectorParameterValue(TEXT("CabinZ"))));
+                for (int32 I = 0; I < Rooms; ++I)
                 {
-                    const FLinearColor Coefficients = Mid->K2_GetVectorParameterValue(Plane);
-                    const FVector Normal(Coefficients.R, Coefficients.G, Coefficients.B);
-                    if (FMath::Abs((Delta | Normal) + Coefficients.A) > 1.0) return false;
+                    const FLinearColor* Segment = Data + I * 5;
+                    const FVector P(Dot(ShipM, Segment[0]), Dot(ShipM, Segment[1]), Dot(ShipM, Segment[2]));
+                    const FBox Bounds(FVector(Segment[3].R, Segment[3].G, Segment[3].B),
+                                      FVector(Segment[4].R, Segment[4].G, Segment[4].B));
+                    if (Bounds.IsInsideOrOn(P)) return true;
                 }
-                return true;
+                return false;
             };
-            TestTrue(TEXT("the end of a streak ahead of the eye is clipped"), Inside(FVector(150, 25, 30)));
-            TestTrue(TEXT("the canopy frame outside the authored room is still protected"), Inside(FVector(224, 25, 30)));
-            TestFalse(TEXT("the same streak outside the hull stays visible"), Inside(FVector(280, 25, 30)));
+            TestTrue(TEXT("the occupied room clips at the current pose"), Inside(EyeLocal + FVector(0, 10, 15)));
+            TestEqual(TEXT("an open bulkhead shares the adjoining room"), Inside(FVector(200, 0, 90)), Rooms == 2 || EyeLocal.X > 15);
+            TestFalse(TEXT("past the open ramp"), Inside(FVector(-830, 0, 90)));
+            TestFalse(TEXT("above the cockpit"), Inside(FVector(270, 0, 225)));
+            TestFalse(TEXT("past the nose"), Inside(FVector(440, 0, 90)));
+            TestFalse(TEXT("beside the wing"), Inside(FVector(270, 345, 90)));
+            Bulk.Unlock();
         }
     };
-    CheckPose(1.0, FVector(500, 300, 1200), FRotator::ZeroRotator);
-    CheckPose(1.0 + 1.0 / 60.0, FVector(500 + 20000.0 / 60.0, 300, 1200), FRotator(14, -20, 86));
+    CheckView(1.0, FVector(-100, 0, 0), 1);
+    Ship->RecordDoorState(0, true);
+    Ship->SetActorLocationAndRotation(FVector(1000, 300, 1200), FRotator(14, -20, 40));
+    CheckView(1.0 + 1.0 / 60.0, FVector(-100, 0, 0), 2);
+    Ship->RecordDoorState(0, false);
+    CheckView(1.1, FVector(270, 0, 100), 1);
+    CheckView(1.2, FVector(270, 0, 250), 0);
+
     return true;
 }
 
@@ -414,16 +449,16 @@ bool FSCWeatherRainTest::RunTest(const FString&)
         StormWeather.SkyAmbient = FLinearColor(12.f, 14.f, 16.f, 0.f);
         Standalone.UpdateWeather(*World, StormWeather);
         TestTrue(TEXT("standalone storm activates precip"), Standalone.IsActive());
-        TestTrue(TEXT("storm pushes WeatherSkyAmbient"),
-                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(StormWeather.SkyAmbient, 1e-4f));
+        TestTrue(TEXT("particles leave the shelter-owned sky ambient alone"),
+                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(Sentinel, 1e-5f));
 
-        // Transition Storm -> Dry clears actors and resets both parameters once.
+        // Transition Storm -> Dry clears actors and resets velocity once.
         Standalone.UpdateWeather(*World, DryState.Weather);
         TestFalse(TEXT("transition to dry deactivates precip"), Standalone.IsActive());
         TestTrue(TEXT("transition to dry zeroes WeatherCamVel"),
                  PrecipMpcVector(World, TEXT("WeatherCamVel")).Equals(FLinearColor(0.f, 0.f, 0.f, 0.f), 1e-5f));
-        TestTrue(TEXT("transition to dry zeroes WeatherSkyAmbient"),
-                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(FLinearColor(0.f, 0.f, 0.f, 0.f), 1e-5f));
+        TestTrue(TEXT("destroying rain leaves light for drops still on glass"),
+                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(Sentinel, 1e-5f));
 
         // Subsequent dry updates return early and leave MPC untouched.
         SetSentinel(Sentinel);
