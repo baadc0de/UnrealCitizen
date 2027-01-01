@@ -452,6 +452,11 @@ bool FSCSeatGatewayFenceTest::RunTest(const FString&)
         Runtime.UpdateGateways(*W.Character, Route, true, false);
         TestTrue(TEXT("closed at the epoch it was found at"), W.Arbiter.Fences == TArray<uint64>({7}) && Ship->IsDoorOpen(0) == (Since != 7));
     }
+    TestTrue(TEXT("the seat orders its gateway open"), Open());
+    Ship->MarkDoorUnsettled(0);
+    TestFalse(TEXT("boarding cannot continue after the gateway stops short"), Runtime.UpdateGateways(*W.Character, Route, true, true));
+    TestFalse(TEXT("the interrupted boarding leaves the wait phase"), Runtime.IsActive());
+    TestEqual(TEXT("the seat never reorders the interrupted door"), W.Arbiter.Fences.Num(), 1);
     return !HasAnyErrors();
 }
 

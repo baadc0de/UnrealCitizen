@@ -426,7 +426,11 @@ TArray<FSCPointInteraction> ASCVehicle::LiftPanelCalls(const FLiftPanel& Panel) 
     return Panel.Choices.FilterByPredicate([&](const FSCPointInteraction& C) {
         return Interactions.Route(Panel.Interior, Panel.EntityId, C.Name).ContainsByPredicate([&](const FSCInteractionNetwork::FDelivery& D) {
             const FSCInteractionNetwork::FEndpoint* T = Interactions.Find(Panel.Interior, D.Target);
-            return T && Lifts.IsValidIndex(T->LiftOfNode);
+            if (!T) return false;
+            if (Lifts.IsValidIndex(T->LiftOfNode)) return FSCInteractionNetwork::CallOf(D.TargetSlot, T->Stop) != INDEX_NONE;
+            int32 Stop, Direction;
+            return Lifts.IsValidIndex(T->Lift) && FSCInteractionNetwork::StopSlot(D.TargetSlot, Stop, Direction) &&
+                   Direction != 0 && Lifts[T->Lift]->Stops.IsValidIndex(Stop);
         });
     });
 }
@@ -455,31 +459,6 @@ TArray<FSCPointInteraction> ASCVehicle::LiftPanelOffers(const FLiftPanel& Panel)
         Offer.DisplayName = bCall ? Lifts[Lift]->Stops[Floor.Stop].Name : Floor.Label;
     }
     return Out;
-}
-
-FString ASCVehicle::LiftOfferRefusal(int32 Interior, const FString& EntityId, FName Interaction)
-{
-    const TArray<FSCInteractionNetwork::FDelivery> Deliveries = Interactions.Route(Interior, EntityId, Interaction);
-    for (const FSCInteractionNetwork::FDelivery& D : Deliveries)
-    {
-        const FSCInteractionNetwork::FEndpoint* T = Interactions.Find(Interior, D.Target);
-        int32 Stop = T ? T->Stop : INDEX_NONE, Direction = 0;
-        const int32 Index = T && Lifts.IsValidIndex(T->Lift) ? T->Lift : T ? T->LiftOfNode : INDEX_NONE;
-        if (!Lifts.IsValidIndex(Index) || (Index == T->Lift && !FSCInteractionNetwork::StopSlot(D.TargetSlot, Stop, Direction))) continue;
-        const FSCLift& Lift = *Lifts[Index];
-        FString By;
-        int32 Door = INDEX_NONE;
-        const int32 At = Lift.State == ESCLiftState::Moving ? Lift.TargetStop : Lift.CurrentStop; // the sweep starts where the carriage is
-        if (Stop == At || !Lift.Stops.IsValidIndex(At) || SweepLiftLeg(Index, At, Stop, By, &Door) != FSCLiftHost::ELeg::Blocked || !Doors.IsValidIndex(Door))
-            continue;
-        const bool bOpens = Deliveries.ContainsByPredicate([&](const FSCInteractionNetwork::FDelivery& O) {
-            const FSCInteractionNetwork::FEndpoint* Gate = Interactions.Find(Interior, O.Target);
-            bool bOpen = false, bToggle = false;
-            return Gate && Gate->DoorRig.Get() == Doors[Door].Rig.Get() && FSCInteractionNetwork::DoorVerb(O.TargetSlot, bOpen, bToggle) && bOpen;
-        });
-        if (!bOpens) return FString::Printf(TEXT("%s is closed"), *ShipDoorLabel(Door));
-    }
-    return {};
 }
 
 FTransform FSCFloorPanel::Frame() const
@@ -686,14 +665,14 @@ int32 ASCVehicle::RefreshFloorPanels()
     return Drawn;
 }
 
-int32 ASCVehicle::PressFloorPanel(int32 Panel, int32 Option)
+int32 ASCVehicle::PressFloorPanel(int32 Panel, int32 Option, const TOptional<FVector>& PlayerUse)
 {
     if (!FloorPanels.IsValidIndex(Panel) || !FloorPanels[Panel].Layout.Options.IsValidIndex(Option)) return 0;
     if (FloorPanels[Panel].Kind == ESCPanelKind::Buttons) return PressButtonPanel(Panel, Option); // a game panel (SCLightControl.cpp)
     const FSCFloorPanel& P = FloorPanels[Panel];
     const FSCFloorPanelOption& O = P.Layout.Options[Option];
-    const FString Refusal = LiftOfferRefusal(P.Interior, P.EntityId, O.Interaction); // greyed in the prompt
-    const int32 Handled = Refusal.IsEmpty() ? SendInteractionIn(P.Interior, P.EntityId, O.Interaction) : 0;
+    const FString Refusal = LiftOfferRefusal(P.Interior, P.EntityId, O.Interaction, PlayerUse);
+    const int32 Handled = Refusal.IsEmpty() ? SendInteractionIn(P.Interior, P.EntityId, O.Interaction, PlayerUse) : 0;
     UE_LOGF(LogSCFloorPanel, Display, "FLOOR_PANEL_PRESS panel=%d entity=%ls option=%d stop=%d label=\"%ls\" interaction=\"%ls\" handled=%d refused=\"%ls\"", Panel,
            *P.EntityId, Option, O.Stop, *O.Label, *O.Interaction.ToString(), Handled, *Refusal);
     RefreshFloorPanels();

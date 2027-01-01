@@ -344,7 +344,8 @@ bool ASCVehicle::ClipDrivesDoor(int32 Door, int32 Clip) const
     return false;
 }
 
-void ASCVehicle::ReconcileDoorStates(int32 Index, const USCRigComponent* Target, bool bEndsAtLast, const FSCClipPlayback* Layer, bool bSettled)
+void ASCVehicle::ReconcileDoorStates(int32 Index, const USCRigComponent* Target, bool bEndsAtLast, const FSCClipPlayback* Layer, bool bSettled,
+                                     bool bInterruptOpening)
 {
     // A clip started outside a door interaction (sc.Vehicle.Clip, a harness, an environment state) on a door's channels: the
     // door's recorded state is what that clip ends in when it is one of the door's own fragments (an open fragment's end is
@@ -390,6 +391,8 @@ void ASCVehicle::ReconcileDoorStates(int32 Index, const USCRigComponent* Target,
         // the door's own state changes (orders, PlayDoor), as the game's door component plays them; a clip plays its own
         // animation events.
         CancelDoorMotion(DoorIndex);
+        if (bInterruptOpening && (!bSettled || !IsDoorOpen(DoorIndex)))
+            for (const TSharedPtr<FSCLift>& Lift : Lifts) Lift->InterruptOpening(Rig);
         bChanged = true;
         UE_LOGF(LogTemp, Display, "DOOR_STATE_RAW_CLIP owner=%ls fragment=%ls clip=%ls ends_at_last=%d state=%ls", *Rig->OwnerEntity, *D.Fragment.ToString(),
                *Clip.Id.ToString(), bEndsAtLast, bHasTarget ? *FragmentTargets[Key].ToString() : TEXT("unknown"));
@@ -731,7 +734,6 @@ void ASCVehicle::ResetPoseInternal(bool bDoorRestPoses)
     UnsettledTargets.Reset();
     SensorDoorStates.Reset(); // a door a sensor opened is back at rest: no pending exit closes it later
     if (FArbiterSession* S = Grants()) S->SensorOpened.Reset();
-    UpdateTickEnabled();
     for (USCRigComponent* Rig : Rigs)
         Rig->ResetPose();
     if (bDoorRestPoses) ApplyDoorRestPoses();
@@ -740,6 +742,7 @@ void ASCVehicle::ResetPoseInternal(bool bDoorRestPoses)
     // A lift whose doors were opening or open has them at rest now: it drives them open again (else it waits for them forever).
     for (const TSharedPtr<FSCLift>& Lift : Lifts) Lift->ReopenDoorsAfterReset();
     if (!ScreenFaces.IsEmpty()) RefreshPanelScreens(); // WP-I1 I1-3: every door is back at rest
+    UpdateTickEnabled();
 }
 void ASCVehicle::Tick(float DeltaSeconds)
 {
@@ -1091,7 +1094,8 @@ void ASCVehicle::UpdateTickEnabled()
     for (const TSharedPtr<FSCLift>& Lift : Lifts) bLifts |= Lift->NeedsTick();
     const FArbiterSession* S = Grants();
     const bool bSessionWork = S && (!S->Relocks.IsEmpty() || !S->Secure.IsEmpty() || !S->LiftGrants.IsEmpty());
-    SetActorTickEnabled(bSessionWork || Playback.ContainsByPredicate([](const FSCClipPlayback& P) { return !P.bPaused; }) || bLifts ||
+    const bool bPlatforms = LoadingPlatforms.ContainsByPredicate([](const FSCLoadingPlatform& L) { return L.bMoving; });
+    SetActorTickEnabled(bSessionWork || Playback.ContainsByPredicate([](const FSCClipPlayback& P) { return !P.bPaused; }) || bLifts || bPlatforms ||
                         !LoopingLights.IsEmpty() || !DoorMotions.IsEmpty() || !Unseen.IsEmpty() ||
                         FragmentSounds.ContainsByPredicate([](const FSCFragmentSoundPlay& P) { return !P.bPosted || P.Left >= 0; }));
 }

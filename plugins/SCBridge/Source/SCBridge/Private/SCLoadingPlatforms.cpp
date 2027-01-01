@@ -126,7 +126,9 @@ bool ASCVehicle::OrderLoadingPlatform(int32 Index, bool bOpen, float Speed)
     UE_LOGF(LogSCPlatform, Display, "PLATFORM_ORDER index=%d open=%d", Index, bOpen);
     // The client's group is in transit from the first move until the platform and its gates rest (sub_1452355b0).
     SetPlatformLight(L, L.InTransitLight);
-    return StepLoadingPlatform(Index);
+    const bool bStarted = StepLoadingPlatform(Index);
+    UpdateTickEnabled();
+    return bStarted;
 }
 
 bool ASCVehicle::StepLoadingPlatform(int32 Index)
@@ -160,7 +162,7 @@ bool ASCVehicle::StepLoadingPlatform(int32 Index)
             UE_LOGF(LogSCPlatform, Display, "PLATFORM_STEP index=%d part=%ls open=%d", Index, NameOf(Step.Part), Step.bOpen);
             continue;
         }
-        LoadingPlatforms[Index].bMoving = false;
+        StopLoadingPlatform(LoadingPlatforms[Index]);
         UE_LOGF(LogSCPlatform, Warning, "PLATFORM_STOPPED index=%d open=%d: its %ls %ls", Index, LoadingPlatforms[Index].bOpen, NameOf(Step.Part),
                bAgain ? TEXT("was stopped on its way") : TEXT("cannot move"));
         return false;
@@ -177,6 +179,7 @@ void ASCVehicle::StopLoadingPlatform(FSCLoadingPlatform& L)
 {
     L.bMoving = false;
     SetPlatformLight(L, IsDoorRecordedOpen(DoorForRig(L.Platform)) ? L.IdleOpenLight : L.IdleClosedLight); // the light of its place
+    if (!ScreenFaces.IsEmpty()) RefreshPanelScreens();
 }
 
 void ASCVehicle::StopLoadingPlatforms()

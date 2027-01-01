@@ -224,6 +224,7 @@ public:
     /** After the vehicle's ResetPose put every door at its rest state: a lift whose doors were opening or open at its stop
      *  drives the gate and the stop's landing doors open again (its Opening state waits for them to settle open). */
     void ReopenDoorsAfterReset();
+    void InterruptOpening(USCRigComponent* Rig);
     /** A target slot delivered to the carriage entity, or to path node Stop. False: not an input of the lift. */
     bool ReceiveCarriage(FName Slot, const FString& Source, FName SourceSlot);
     bool ReceiveNode(int32 Stop, FName Slot, const FString& Source, FName SourceSlot);
@@ -292,6 +293,8 @@ struct FSCInteractionDelivery
     int32 Interior = INDEX_NONE;
     FString Source, Target;
     FName SourceSlot, TargetSlot;
+    int32 Branch = INDEX_NONE; // first link of the press, counted once even if a relay sends several deliveries
+    int32 Depth = 0;
 };
 /** The exported interaction links of a vehicle and what each entity is (a door rig, a lift carriage, a lift's stop).
  *  Saved with a prepared level (WP-O1-4b-1b-2). */
@@ -306,8 +309,9 @@ struct SCBRIDGE_API FSCInteractionNetwork
     const FEndpoint* Find(int32 Interior, const FString& EntityId) const;
     /** The interior an entity id belongs to (the first that has it), INDEX_NONE without. */
     int32 InteriorOf(const FString& EntityId) const;
-    /** The deliveries of SourceEntityId's interaction: its links whose source slot is Interaction, in authored order. */
-    TArray<FDelivery> Route(int32 Interior, const FString& SourceEntityId, FName Interaction) const;
+    static constexpr int32 MaxRouteDepth = 8;
+    /** Terminal deliveries of an interaction in authored order, following the links of any port relay reached. */
+    TArray<FDelivery> Route(int32 Interior, const FString& SourceEntityId, FName Interaction, int32 Depth = 0, bool* bTooDeep = nullptr) const;
     /** Door verbs a door target accepts (WP-P5 §6). Open: true opens, false closes; Toggle sets bToggle. */
     static bool DoorVerb(FName Slot, bool& bOpen, bool& bToggle);
     /** `From Elevator call <N>` / `Request descent from <N>` / `Request ascent from <N>` -> N and direction (0 none). */

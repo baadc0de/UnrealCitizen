@@ -66,6 +66,7 @@ bool ASCVehicle::StartPreviewLayer(int32 Index, ESCClipLoop Loop, float Speed, i
     Layer.bPreview = true;
     Layer.Loop = Loop;
     Layer.bPaused = PausedFrame != INDEX_NONE && Clip.LastFrame > 0;
+    Layer.bScrubbed = Layer.bPaused;
     Layer.bAudioFresh = PausedFrame == INDEX_NONE;
 
     if (!StartClip(Index, Speed, false, false, {}, nullptr, PausedFrame, {}, &Layer)) return false;
@@ -75,7 +76,7 @@ bool ASCVehicle::StartPreviewLayer(int32 Index, ESCClipLoop Loop, float Speed, i
         SilenceEditedLayer(Started);
         UpdateTickEnabled();
     }
-    ReconcilePreviewDoorPose(Started);
+    ReconcilePreviewDoorPose(Started, PausedFrame != INDEX_NONE);
     return true;
 }
 
@@ -84,13 +85,13 @@ bool ASCVehicle::PlayPreviewClip(int32 Index, ESCClipLoop Loop, float Speed)
     return StartPreviewLayer(Index, Loop, Speed);
 }
 
-void ASCVehicle::ReconcilePreviewDoorPose(const FSCClipPlayback& Layer)
+void ASCVehicle::ReconcilePreviewDoorPose(const FSCClipPlayback& Layer, bool bInterruptOpening)
 {
     const int32 Last = ClipCatalog->Clips[Layer.Clip].LastFrame;
     const bool bHeld = !Layer.bPlaying || Layer.bPaused;
     const bool bAtLast = Layer.Frame == Last;
     ReconcileDoorStates(Layer.Clip, nullptr, bHeld ? bAtLast : Layer.Speed > 0, &Layer,
-                        bHeld && (Layer.Frame == 0 || bAtLast));
+                        bHeld && (Layer.Frame == 0 || bAtLast), bInterruptOpening);
 }
 
 void ASCVehicle::SilenceEditedLayer(FSCClipPlayback& Layer)
@@ -118,6 +119,7 @@ bool ASCVehicle::PausePreviewClip(int32 Index, bool bPause)
             bFound = true;
             if (P.bPaused == bPause) continue;
             P.bPaused = bPause;
+            if (!bPause) P.bScrubbed = false;
             if (bPause)
             {
                 SilenceEditedLayer(P);
@@ -156,6 +158,7 @@ bool ASCVehicle::SeekPreviewClip(int32 Index, int32 Frame, ESCClipLoop Loop, flo
     {
         if (bRaise) P->Order = ++NextOrder;
         P->bPaused = true;
+        P->bScrubbed = true;
         P->bTransportEdited = true;
         P->Frame = Frame;
         if (P->bReturnLeg)
@@ -168,7 +171,7 @@ bool ASCVehicle::SeekPreviewClip(int32 Index, int32 Frame, ESCClipLoop Loop, flo
     MarkDirty(Index);
     EvaluateClips();
     for (const FSCClipPlayback* P : Posed)
-        ReconcilePreviewDoorPose(*P);
+        ReconcilePreviewDoorPose(*P, true);
     UpdateTickEnabled();
     return true;
 }
@@ -194,7 +197,7 @@ bool ASCVehicle::StopPreviewClip(int32 Index)
         if (P.Clip != Index) continue;
         SilenceEditedLayer(P);
         P.bPlaying = P.bPaused = false;
-        ReconcilePreviewDoorPose(P);
+        ReconcilePreviewDoorPose(P, true);
         HeldPlayback.Add(MoveTemp(P));
         Playback.RemoveAt(I);
         bFound = true;

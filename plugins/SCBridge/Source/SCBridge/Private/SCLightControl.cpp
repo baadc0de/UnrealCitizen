@@ -222,9 +222,11 @@ static FAutoConsoleCommandWithWorldAndArgs GSCDoorsPlay(
             for (int32 D = 0; D < It->Doors.Num(); ++D)
                 if (const USCRigComponent* Rig = It->Doors[D].Rig; Rig && Rig->OwnerEntity.Contains(Args[0]))
                 {
-                    const bool bOpen = Verb == TEXT("toggle") ? !It->IsDoorOpen(D) : Verb == TEXT("open");
-                    Orders.Add({*It, D, bOpen});
-                    It->DoorOrderBatch.Add(D, bOpen);
+                    const int32 Door = It->OrderedDoor(D);
+                    if (It->DoorOrderBatch.Contains(Door)) continue;
+                    const bool bOpen = Verb == TEXT("toggle") ? !It->IsDoorOpen(Door) : Verb == TEXT("open");
+                    Orders.Add({*It, Door, bOpen});
+                    It->DoorOrderBatch.Add(Door, bOpen);
                 }
         for (const auto& [V, D, bOpen] : Orders)
         {

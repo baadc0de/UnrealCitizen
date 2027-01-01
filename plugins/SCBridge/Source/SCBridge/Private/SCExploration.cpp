@@ -304,6 +304,7 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
     if (const int32 Platform = LoadingPlatformOf(Index); Platform != INDEX_NONE && !bSteppingPlatform && !IsLiftDriven(Doors[Index].Rig.Get()))
     {
         if (!OrderLoadingPlatform(Platform, bOpen, SpeedScale)) return false;
+        if (const int32 Door = OrderedDoor(Index); DoorOrderBatch.Contains(Door)) DoorOrderDelivered.Add(Door);
         UnlockForCargo();
         return true;
     }
@@ -350,10 +351,10 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
         {
             if (bTargetToggle) bTargetOpen = !IsDoorOpen(TargetDoor);
             // A batch order (sc.Doors.Play) gives its doors their own targets: a link does not reverse one of them.
-            if (const bool* Wanted = DoorOrderBatch.Find(TargetDoor); Wanted && *Wanted != bTargetOpen) continue;
+            if (const bool* Wanted = DoorOrderBatch.Find(OrderedDoor(TargetDoor)); Wanted && *Wanted != bTargetOpen) continue;
             // A strict linked door is presentation here: the cargo access (its unlock and relock) is not forwarded to it
             // (review r4 #10); its registrar state is its own orders'.
-            bHandled = (IsDoorStateKnown(TargetDoor) && IsDoorOpen(TargetDoor) == bTargetOpen) ||
+            bHandled = IsDoorOrderMet(TargetDoor, bTargetOpen) ||
                        PlayDoor(TargetDoor, bTargetOpen, 0.f, Depth + 1, AsActor, LocalUse, bCargoAccess && !IsStrictDoor(TargetDoor));
         }
         UE_LOGF(LogTemp, Display, "DOOR_PORT_LINK source=%ls slot=%ls port=%ls target=%ls target_slot=%ls handled=%d depth=%d", *Rig->OwnerEntity,
@@ -491,20 +492,20 @@ bool ASCVehicle::IsDoorRecordedOpen(int32 Index) const
 {
     return Doors.IsValidIndex(Index) && FragmentTargets.FindRef({Doors[Index].Rig.Get(), Doors[Index].Fragment}) == Doors[Index].OpenTag;
 }
-bool ASCVehicle::IsLayerMovingOnRig(const FSCClipPlayback& P, const USCRigComponent* Rig, int32 Door) const
+bool ASCVehicle::IsLayerMovingOnRig(const FSCClipPlayback& P, const USCRigComponent* Rig, int32 Door, bool bIncludePaused) const
 {
-    return Rig && !P.bPaused && AppliesTo(P, Rig) && ClipCatalog && ClipCatalog->Clips.IsValidIndex(P.Clip) &&
+    return Rig && (!P.bPaused || (bIncludePaused && !P.bScrubbed)) && AppliesTo(P, Rig) && ClipCatalog && ClipCatalog->Clips.IsValidIndex(P.Clip) &&
         ClipCatalog->Clips[P.Clip].Bindings.ContainsByPredicate([&](const FSCClipBinding& B) { return B.Mesh == Rig->GetSkeletalMeshAsset(); }) &&
         (!(P.bPreview || P.bTransportEdited) || !IsCoveredOnRig(P, Rig, Door));
 }
 
-bool ASCVehicle::IsDoorPlaying(int32 Index, bool bOnceOnly) const
+bool ASCVehicle::IsDoorPlaying(int32 Index, bool bOnceOnly, bool bIncludePaused) const
 {
     if (!Doors.IsValidIndex(Index) || !Doors[Index].Rig || !ClipCatalog) return false;
     if (const int32 Platform = LoadingPlatformOf(Index); Platform != INDEX_NONE && LoadingPlatforms[Platform].bMoving) return true;
     const FSCDoorInteraction& D = Doors[Index];
     return Playback.ContainsByPredicate([&](const FSCClipPlayback& P) {
-        return (!bOnceOnly || P.Loop == ESCClipLoop::Once) && IsLayerMovingOnRig(P, D.Rig, Index) &&
+        return (!bOnceOnly || P.Loop == ESCClipLoop::Once) && IsLayerMovingOnRig(P, D.Rig, Index, bIncludePaused) &&
                (ClipCatalog->Clips[P.Clip].Fragments.ContainsByPredicate([&](const FSCClipFragment& F) { return F.Fragment == D.Fragment; }) ||
                 (P.bPreview && ClipDrivesDoor(Index, P.Clip)));
     });
