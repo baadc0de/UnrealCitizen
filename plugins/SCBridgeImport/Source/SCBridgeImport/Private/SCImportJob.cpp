@@ -567,7 +567,7 @@ struct FSCImportJob::FState
     FSCRuntimeMeshCancel BiomeCancel;
     UE::Tasks::FTask BiomeRetry;
     std::atomic<int32> BiomeBuilders{0}, PeakBiomeBuilders{0};
-    void BuildBiomeMesh(FPart::FCacheVariant& Cached, FSCDerivedMesh& Source, const FString& Label);
+    void BuildBiomeMesh(FPart::FCacheVariant& Cached, FSCDerivedMesh& Variant, const FString& Label);
 #endif
 
     void Warn(const FString& Path, const FString& Message)
@@ -1606,18 +1606,18 @@ bool FSCImportJob::FState::StepMesh(bool bBlocking)
 }
 
 #if SC_WITH_MESH_BUILDER
-void FSCImportJob::FState::BuildBiomeMesh(FPart::FCacheVariant& Cached, FSCDerivedMesh& Source, const FString& Label)
+void FSCImportJob::FState::BuildBiomeMesh(FPart::FCacheVariant& Cached, FSCDerivedMesh& Variant, const FString& Label)
 {
     const int32 Count = ++BiomeBuilders;
     ON_SCOPE_EXIT { --BiomeBuilders; };
     int32 Peak = PeakBiomeBuilders.load();
     while (Peak < Count && !PeakBiomeBuilders.compare_exchange_weak(Peak, Count)) {}
     auto Build = MakeUnique<FPart::FBiomeBuild>();
-    Build->Data = FSCMeshes::BuildRuntimeNanite(Source, Label, Build->Error, &BiomeCancel);
+    Build->Data = FSCMeshes::BuildRuntimeNanite(Variant, Label, Build->Error, &BiomeCancel);
     if (Build->Data && !Cached.Key.IsEmpty() && !BiomeCancel.IsCancelled())
     {
         TArray<uint8> Blob;
-        if (SCProcessedMeshCache::EncodeRuntime(*Build->Data, Source, Blob) && !BiomeCancel.IsCancelled())
+        if (SCProcessedMeshCache::EncodeRuntime(*Build->Data, Variant, Blob) && !BiomeCancel.IsCancelled())
             ProcessedCacheOf(Options)->WriteBlob(Cached.Key, Blob, CacheBatch);
     }
     Cached.BiomeBuild = MoveTemp(Build);
