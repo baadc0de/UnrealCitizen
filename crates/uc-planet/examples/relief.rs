@@ -1,5 +1,5 @@
 //! Matched relief cuts and measurements for the seed-1, 1,000 km body.
-//! Modes: sites <cuts>, pictures <cuts> <suffix> [folder], landing <posts> <record|compare>,
+//! Modes: sites <cuts>, pictures|bathymetry <cuts> <suffix> [folder], landing <posts> <record|compare>,
 //! lake-sites <cuts>, marsh-sites <cuts>, coast <cuts> <record|check>, cost.
 
 #[path = "relief/measure.rs"]
@@ -45,7 +45,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             ("sites", [cuts]) => sites(&planet, &painter, Path::new(cuts))?,
             ("lake-sites", [cuts]) => lake_sites(&planet, Path::new(cuts))?,
             ("marsh-sites", [cuts]) => marsh_sites(&planet, &painter, Path::new(cuts))?,
-            ("pictures", [cuts, suffix] | [cuts, suffix, _]) => {
+            ("pictures" | "bathymetry", [cuts, suffix] | [cuts, suffix, _]) => {
                 let folder = rest.get(2).map_or(Path::new("out/relief"), Path::new);
                 fs::create_dir_all(folder)?;
                 for line in fs::read_to_string(cuts)?.lines() {
@@ -59,8 +59,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                         folder,
                         name,
                         suffix,
-                        [lat.parse()?, lon.parse()?],
-                        width.parse()?,
+                        [lat.parse()?, lon.parse()?, width.parse()?],
+                        mode == "bathymetry",
                     )?;
                 }
             }
@@ -315,8 +315,8 @@ fn picture(
     folder: &Path,
     name: &str,
     suffix: &str,
-    [lat, lon]: [f64; 2],
-    width: f64,
+    [lat, lon, width]: [f64; 3],
+    bathymetry: bool,
 ) -> Result<(), Box<dyn Error>> {
     let (lat, lon) = (lat.to_radians(), lon.to_radians());
     let center = direction(lat, lon);
@@ -343,8 +343,22 @@ fn picture(
                     let p = planet.paint_post(at, painter).unwrap();
                     let length = d.iter().map(|x| x * x).sum::<f64>().sqrt();
                     let (height, water) = planet.height_and_water_at(d.map(|x| x / length));
-                    *h = water.map_or(height, WaterLevel::level_mm);
-                    let rgb = if water.is_some() {
+                    *h = if bathymetry {
+                        height
+                    } else {
+                        water.map_or(height, WaterLevel::level_mm)
+                    };
+                    let rgb = if let Some(level) = water.filter(|_| bathymetry) {
+                        let depth = ((level.level_mm() - height) as f64 / 360_000.0)
+                            .clamp(0.0, 1.0)
+                            .sqrt();
+                        [
+                            42.0 - 26.0 * depth,
+                            130.0 - 85.0 * depth,
+                            149.0 - 70.0 * depth,
+                        ]
+                        .map(|c| c.round() as u8)
+                    } else if water.is_some() {
                         WATER
                     } else {
                         colour(p, false).map(|c| c.round().clamp(0.0, 255.0) as u8)
@@ -358,7 +372,7 @@ fn picture(
     let reach = (5.0 / metres).ceil().max(1.0) as usize;
     let at = |x, y| f64::from(heights[y * PIXELS + x]) / 1000.0;
     for (i, dst) in rgb.chunks_exact_mut(3).enumerate() {
-        if dst == WATER {
+        if !bathymetry && dst == WATER {
             continue;
         }
         let (x, y) = (i % PIXELS, i / PIXELS);

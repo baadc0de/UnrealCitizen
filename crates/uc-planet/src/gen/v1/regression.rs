@@ -14,7 +14,7 @@ const BODY: Body = Body {
 };
 
 #[test]
-fn coastal_spline_leaves_a_fully_wet_cell_submerged() {
+fn coastal_fit_leaves_a_fully_wet_cell_submerged() {
     let rows = std::array::from_fn(|j| {
         std::array::from_fn(|i| Texel {
             h: if (1..=2).contains(&i) && (1..=2).contains(&j) {
@@ -26,6 +26,25 @@ fn coastal_spline_leaves_a_fully_wet_cell_submerged() {
         })
     });
     assert!(coastal_base(&rows, Q / 2, Q / 2, -250, Q) < 0);
+}
+
+#[test]
+fn shore_fit_does_not_stretch_a_shoal_along_face_diagonals() {
+    let response = |x, y| {
+        let rows = std::array::from_fn(|j| {
+            std::array::from_fn(|i| Texel {
+                h: if i == 0 && j == usize::from(y < Q) {
+                    -10_000
+                } else {
+                    -70_000
+                },
+                ..Texel::default()
+            })
+        });
+        coastal_base(&rows, x - Q, y % Q, -70_000, Q)
+    };
+    // Both samples are 1.55 texels from the crest, on an axis and a diagonal.
+    assert!(response(101_581, 0).abs_diff(response(71_828, 71_828)) < 75);
 }
 
 fn unit(p: [f64; 3]) -> [f64; 3] {
@@ -99,7 +118,7 @@ fn coastal_lookup_crosses_all_edges_and_corners_smoothly() {
             &NoProgress,
         )
         .unwrap();
-    // Keep the body-frame lookup shift and isolate the map spline from the inlet deformation.
+    // Keep the broad body-frame lookup shift and isolate the shore fit.
     ground.land.clear();
 
     let mut worst = (0, 0, 0, 0.0, [0; 4]);

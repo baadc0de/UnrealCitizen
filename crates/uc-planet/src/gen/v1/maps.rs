@@ -1438,30 +1438,35 @@ fn coast(
             - grade / 3)
             .clamp(0, 255);
         let resistance = 65536 - sediment * 192;
+        let position = g.place(face, i as i64, j as i64);
+        let headland = gnoise(stream(erosion.seed, 91), position, 24);
+        let bay = gnoise(stream(erosion.seed, 92), position, 23);
+        let cove = gnoise(stream(erosion.seed, 93), position, 21);
         let shelf = if z <= 0 {
-            let shallow = 4_000 + (resistance * 9000 >> 16);
-            let depth = shallow + (2048 - i64::from(share[c])).max(0) * shallow / 1200;
+            let shallow = 5_000 + (resistance * 8000 >> 16);
+            // The broad offshore grade varies independently of the small coves.
+            let grade = shallow + (headland * 4000 + bay * 2400 >> 22);
+            let depth = shallow + (2048 - i64::from(share[c])).max(0) * grade / 1024;
             let blend = smooth(i64::from(share[c]), 0, 960);
             z + ((-depth - z) * blend >> 16)
         } else {
             base
         };
-        let position = g.place(face, i as i64, j as i64);
-        let large = gnoise(stream(erosion.seed, 91), position, 24);
-        let inlets = gnoise(stream(erosion.seed, 92), position, 22);
-        let coves = gnoise(stream(erosion.seed, 93), position, 21);
-        let broken = (((inlets * 18_000 + coves * 9000) >> 22) * resistance) >> 16;
+        let exposed = smooth(headland + bay / 2, -ONE / 2, ONE / 3);
+        let broken = (((cove * 15_000 >> 22) * resistance >> 16) * exposed) >> 16;
         let bar = if z <= 0 && land != 0 {
             let shallow = smooth(shelf, -24_000, -10_000) * (65536 - smooth(shelf, -8000, 0)) >> 16;
-            let shelter = smooth(large, ONE / 8, ONE / 2);
+            let shelter = smooth(-bay, ONE / 8, ONE / 2);
             (((shallow * shelter >> 16) * sediment) * 16_000 >> 16) / 255
         } else {
             0
         };
-        let fade = (65536 - smooth(shelf.abs(), 18_000, 55_000))
-            * smooth(i64::from(share[c]), 0, 720)
-            >> 16;
-        let shaped = shelf + (((large * 26_000 >> 22) + broken + bar) * fade >> 16);
+        let shore = smooth(i64::from(share[c]), 0, 720);
+        let fade = (65536 - smooth(shelf.abs(), 18_000, 55_000)) * shore >> 16;
+        let cove_fade = (65536 - smooth(shelf.abs(), 9000, 20_000)) * shore >> 16;
+        let shaped = shelf
+            + ((((headland * 23_000 + bay * 17_000) >> 22) + bar) * fade >> 16)
+            + (broken * cove_fade >> 16);
         Some((base + ((shaped - base) * (65536 - keep) >> 16)) as i32)
     })?;
     for (c, z) in new {

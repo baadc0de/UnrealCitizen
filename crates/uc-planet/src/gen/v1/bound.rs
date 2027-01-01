@@ -44,8 +44,8 @@ impl Ground {
             .iter()
             .map(|(amp, m)| (14 * radius * amp) >> m)
             .sum::<i64>();
-        // A projected diagonal can move along any of the three axes.
-        let reach = radius + full.min(local + 128) + 6 * INLET_SHIFT_M * 1024;
+        // The coastal mask can remove the short bend and add the inlet bend.
+        let reach = radius + full.min(local + 128) + 2 * (CHANNEL_SHIFT_M + INLET_SHIFT_M) * 1024;
 
         let n = self.texels as i64;
         let cells = self.texels / PIECE_SPACING;

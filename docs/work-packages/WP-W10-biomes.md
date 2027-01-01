@@ -110,7 +110,7 @@ of the lattice cell and blended by hand; no split vertices, one more texture arr
 
 | Landform | Already in `uc-planet` (`gen/v1`, `erode`) | Add to piece library / generator rules | Game mesh via scatter |
 |---|---|---|---|
-| **Shore and river mouths** | Eroded coastal control heights and fitted stream beds | Sediment and bedrock vary the shore and shelf at several scales. A cubic spline curves the shore, and the coastal profile holds around river outlets. | Beach sand follows the shore |
+| **Shore and river mouths** | Eroded coastal control heights and fitted stream beds | Sediment and bedrock vary the shore. A radial fit curves the shore, larger forms carry offshore, and the coastal profile holds around river outlets. | Beach sand follows the shore |
 | **Terraces & layered cliffs** | Stratified pieces | In exposed limestone, thin beds separate 8–30 m resistant beds. Scree buries the beds below a riser, and gullies interrupt the benches. | Rock on risers, scree below and soil on benches |
 | **Dunes** | Arid badland pieces | Rounded windward ramps and short lee faces cross the low wind. Crests vary in spacing and height and break into low tips at the field margin. | Sand with slightly different coverage on the lee face |
 | **Granite shoulders** | Alpine and glacial ridges | Round domes rise on steep granite shoulders and weather into the surrounding rock. | Exposed rock on shoulders |

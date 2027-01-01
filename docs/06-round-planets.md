@@ -49,7 +49,8 @@ The four coarse grids use one byte each per four by four texels, 6.3 MB at k = 2
 **One post.** 16 texels of layer 1 through a curve that stays between its two nearest texels, the pieces over them, the rivers within reach, one octave of 3D integer noise at the post's place on the reference sphere; then stamps, then edits. A coarse post leaves out what is finer than its spacing; the manifest gives the greatest difference per level.
 
 **Low shores and dry relief.** Generator 4 shapes the shore at several scales. The rock and sediment fields control the smaller headlands,
-beaches and bars. The coastal pass keeps the profile around river outlets. A cubic spline reads the resulting heights. The shore, streams and surface fields share
+beaches and bars. The coastal pass keeps the profile around river outlets. A radial cubic fit reads the shore heights. Offshore grades vary at broader scales
+than coves. The shore, streams and surface fields share
 a body-frame lookup that bends more near sea level. Near the ground, dune crests shorten and lower at sediment margins. Limestone
 has thick risers separated by thin beds, with scree covering the feet and gullies breaking the benches.
 Risers and dune lee faces widen with the tile's post spacing. Unresolved thin beds and crests fade out, and eroded pieces use smoothed sheets on coarser tiles.
