@@ -89,7 +89,7 @@ bool FSCSkyCanopyRainTest::RunTest(const FString&)
     const FString& Code = CanopyExpression->Code;
     TestTrue(TEXT("dry, inner and Low panes branch before the shelter sample"),
         Code.Find(TEXT("|| Active <= 0.5 || Axis < 0.5")) < Code.Find(TEXT("Shelter.SampleLevel")) &&
-        Code.Contains(TEXT("if (depth - roof > Bias) return 0")));
+        Code.Contains(TEXT("if (depth - roof - rise > Bias) return 0")));
     TestTrue(TEXT("saved shelter uses each pixel height"), Code.Contains(TEXT("float depth = Top - dot(Rel, Up)")));
     const int32 Derivative = Code.Find(TEXT("ddx(Local)"));
     TestTrue(TEXT("instance derivatives precede divergent decisions and are projected afterwards"),
@@ -101,7 +101,7 @@ bool FSCSkyCanopyRainTest::RunTest(const FString&)
     const auto* Atlas = Beads ? Cast<UMaterialExpressionTextureObject>(Beads->Input.Expression) : nullptr;
     TestTrue(TEXT("canopy samples the generated lens atlas after the roof check"),
         Atlas && GetNameSafe(Atlas->Texture) == TEXT("T_SC_CanopyBeads") &&
-        Code.Find(TEXT("Beads.Sample")) > Code.Find(TEXT("if (depth - roof > Bias) return 0")));
+        Code.Find(TEXT("Beads.Sample")) > Code.Find(TEXT("if (depth - roof - rise > Bias) return 0")));
     const int32 TrimGuard = Code.Find(TEXT("if (clearance < 25) return float4(0, 0, 0, paneWet)"));
     TestTrue(TEXT("trim close behind the glass suppresses wet optics"),
         TrimGuard != INDEX_NONE && TrimGuard < Code.Find(TEXT("Beads.Sample")));

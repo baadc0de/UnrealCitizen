@@ -1061,7 +1061,20 @@ float2 uv = float2(dot(Rel, Right), dot(Rel, Forward)) * InvWidth + 0.5;
 [branch] if (any(uv <= 0) || any(uv >= 1)) return 0;
 float depth = Top - dot(Rel, Up);
 float roof = Shelter.SampleLevel(ShelterSampler, uv, 0).r;
-[branch] if (depth - roof > Bias) return 0;
+// The depth texel is at its centre. Compare with the pane's tangent there when the first test is close.
+[branch] if (depth - roof > Bias)
+{
+    uint width, height;
+    Shelter.GetDimensions(width, height);
+    float2 size = float2(width, height);
+    float2 delta = ((floor(uv * size) + 0.5) / size - uv) / InvWidth;
+    float3 normal = normalize(cross(localDx, localDy));
+    float3 localUp = WSMultiplyVector(Up, GetWorldToInstance(Parameters));
+    float3 across = WSMultiplyVector(delta.x * Right + delta.y * Forward, GetWorldToInstance(Parameters));
+    float upDot = dot(normal, localUp);
+    float rise = abs(upDot) > 0.10 ? clamp(-dot(normal, across) / upDot, -22, 22) : 0;
+    if (depth - roof - rise > Bias) return 0;
+}
 // Some panes overlap the trim. Keep the drops off it but still suppress pane dispersion there.
 float clearance = SceneZ - PixelZ;
 float paneWet = smoothstep(0.001, 0.18, Amount);
@@ -3527,12 +3540,14 @@ float veilDistance = max(0, rainEnd - rainStart) * farFade;
 float dayExtinction = 0.68 * pow(saturate(Rain), 1.36);
 float extinction = min(dayExtinction, NightExtinction + dayExtinction * Daylight);
 float background = dot(SceneColor.rgb, float3(0.2126, 0.7152, 0.0722));
-float shaftDepth = 0.76 * 1.35 * 0.693147 * Rain * integral;
+float shaftOpacity = 0.73 * (1 - exp2(-1.18 * Rain * integral));
+float shaftDepth = -log(1 - shaftOpacity);
 // Night has no emissive rain. Cap the combined curtain and veil using the scene's existing illumination.
 float opacity = 1 - exp(-min(shaftDepth + extinction * veilDistance,
     lerp(NightExtinction * Rain * max(0, distance - 0.10), 80, Daylight)) * underDeck);
 float shaftShare = shaftDepth / max(shaftDepth + extinction * veilDistance, 0.001);
 float3 airLight = ShaftLight.rgb * lerp(0.19, min(0.15, illumination / max(integral, 0.001)), shaftShare);
+airLight.b = min(airLight.b, 0.5 * (airLight.r + airLight.g));
 float airLuma = dot(airLight, float3(0.2126, 0.7152, 0.0722));
 float skyCap = 0.59 * background;
 airLight *= lerp(1, min(1, skyCap / max(airLuma, 0.001)), transitionToSky);
