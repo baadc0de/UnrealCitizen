@@ -16,7 +16,7 @@ mod tile;
 pub use tile::{SurfaceFields, TILE_SIDE, Tile};
 
 /// Version of the ground shape (WP-W9 §5.1). Surface paint and cache layout have their own versions.
-pub const GENERATOR_VERSION: u32 = 4;
+pub const GENERATOR_VERSION: u32 = 5;
 pub(crate) const CORPUS_RADIUS_M: u32 = 10_000;
 /// The corpus body's seed (WP-W9 §5.1 "A test door"): what `Planet::test_body()` bakes.
 pub const CORPUS_SEED: u64 = 0x7C3A_91E5_0000_0001;
@@ -28,9 +28,9 @@ const PATCH_LEVEL: u8 = 9;
 /// Maximum magnitude of a patch-local coordinate in millimetres.
 const FRAME_LIMIT_MM: f64 = (1 << 23) as f64;
 /// Millimetres omitted at each nominal detail, indexed from finest to coarsest.
-/// The margins allow for local differences in the fitted relief and river beds.
+/// The margins allow for local differences in fitted relief, river beds and shores.
 const LEFT_OUT_MM: [i64; 12] = [
-    0, 3_000, 5_000, 19_000, 22_000, 27_000, 58_000, 93_000, 98_000, 143_000, 143_000, 143_000,
+    0, 3_000, 5_000, 27_000, 47_000, 52_000, 101_000, 106_000, 170_000, 175_000, 175_000, 175_000,
 ];
 const MAP_ONLY_LEFT_OUT_MM: i64 = 2_000_000;
 
@@ -542,7 +542,7 @@ mod pin {
         let posts = hash.finalize();
         assert_eq!(
             posts.to_hex().as_str(),
-            "bc0bdb6b21922c52e5f658b1cd40c0af94a7d58d4e881cefa2dd8d27fbe9c487"
+            "cb1ea8cce641c56f30039e7d113bd64e99192b5db52621c7d1584026fc296763"
         );
     }
 }

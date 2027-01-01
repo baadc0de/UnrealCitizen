@@ -6,6 +6,7 @@ mod parallel;
 mod relief;
 mod rivers;
 mod root;
+mod shore;
 mod surface;
 use crate::{
     BakeError, Body, Pieces, Progress,
@@ -124,24 +125,41 @@ fn lake_at(near: [Texel; 4], x: i64, y: i64) -> Option<LakeAt> {
     let (a, b) = (corner(x), corner(y));
     let weights = [(Q - a) * (Q - b), a * (Q - b), (Q - a) * b, a * b];
     let levels = near.map(Texel::lake_level);
-    let level = levels
+    let (weight, level) = levels
         .into_iter()
-        .zip(weights)
-        .filter_map(|(level, weight)| level.filter(|_| weight > 0).map(|level| (weight, level)))
-        .max()?
-        .1;
-    let mut support = 0;
-    let mut beyond = 0;
-    for (i, weight) in weights.into_iter().enumerate() {
-        if levels[i] == Some(level) {
-            support += weight;
-        } else if i64::from(near[i].h) < level {
-            beyond += weight;
-        }
-    }
-    // At a spill the downhill bank can lie below the water plane too.
-    // The lake stops at the sill instead of claiming the far side.
-    let weight = (support - beyond).max(0) >> 16;
+        .enumerate()
+        .filter_map(|(c, level)| {
+            let level = level?;
+            if levels[..c].contains(&Some(level)) {
+                return None;
+            }
+            let (mut support, mut blocked, mut competing, mut mask) = (0, 0, 0, 0u8);
+            for (i, weight) in weights.into_iter().enumerate() {
+                match levels[i] {
+                    Some(other) if other == level => {
+                        support += weight;
+                        mask |= 1 << i;
+                    }
+                    Some(_) => competing += weight,
+                    None if i64::from(near[i].h) < level => blocked += weight,
+                    None => {}
+                }
+            }
+            // A diagonal pair has two shores even when its water stages coincide.
+            let other = match mask {
+                0b1001 => weights[0].min(weights[3]),
+                0b0110 => weights[1].min(weights[2]),
+                _ => 0,
+            };
+            support -= other;
+            competing += other;
+            Some((
+                support - blocked - competing - competing.min(support) / 5,
+                level,
+            ))
+        })
+        .max()?;
+    let weight = weight >> 16;
     (weight > 0).then_some(LakeAt { level, weight })
 }
 
@@ -225,6 +243,8 @@ pub(crate) struct Ground {
     /// Two broad reading shifts, one field per axis at each scale.
     bends: [Noise; 6],
     channel_seed: u64,
+    shore_noise: [Noise; 5],
+    lake_noise: Noise,
     lines: Vec<i64>,
     /// Rounded-up Q64 reciprocals of the widths between lattice lines.
     interval_reciprocals: Vec<u64>,
@@ -258,14 +278,8 @@ fn curve(h: [i64; 4], t: i64) -> i64 {
     between(h[1], d1, slope(d0, d1), slope(d1, d2), t)
 }
 
-/// Radial cubic fit over the coastal control grid. The edge fade
-/// returns to the interpolating curve where the face's ghost heights change.
 #[inline]
-fn coastal_base(rows: &[[Texel; 4]; 4], x: i64, y: i64, height: i64, face_weight: i64) -> i64 {
-    let shore = height.abs();
-    if face_weight == 0 {
-        return height;
-    }
+fn radial_fit(rows: &[[Texel; 4]; 4], x: i64, y: i64) -> (i64, i64, i64) {
     let distances = |t: i64| [t + Q, t, t - Q, t - 2 * Q].map(|d| d * d >> 16);
     let xs = distances(x);
     let ys = distances(y);
@@ -279,7 +293,17 @@ fn coastal_base(rows: &[[Texel; 4]; 4], x: i64, y: i64, height: i64, face_weight
             dry += w * i64::from(texel.h > 0);
         }
     }
-    let smooth = weighted / sum;
+    (weighted / sum, dry, sum)
+}
+
+/// Radial cubic fit at the coast, with a fade where the face's ghosts change.
+#[inline]
+fn coastal_base(rows: &[[Texel; 4]; 4], x: i64, y: i64, height: i64, face_weight: i64) -> i64 {
+    let shore = height.abs();
+    if face_weight == 0 {
+        return height;
+    }
+    let (smooth, dry, sum) = radial_fit(rows, x, y);
     let share = (noise::smooth16(440_000 - shore, 0, 215_000) * face_weight) >> 16;
     let fitted = height + ((smooth - height) * share >> 16);
     // At a steep intertidal shoulder the fitted profile can leave a narrow
@@ -559,6 +583,8 @@ impl Ground {
             sheet_reach: Vec::new(),
             bends: std::array::from_fn(|k| Noise::new(stream(800 + k as u32), [22, 24][k / 3])),
             channel_seed: stream(806),
+            shore_noise: shore::noise_fields(stream(806)),
+            lake_noise: Noise::new(stream(806) ^ 0xb270, 17),
             lines,
             interval_reciprocals,
             guess,
@@ -1550,6 +1576,20 @@ impl Ground {
         std::array::from_fn(|b| std::array::from_fn(|a| self.map[first + b * self.stride + a]))
     }
 
+    fn face_fit_weight(&self, at: &Spot) -> i64 {
+        let last = self.texels as i64 - 1;
+        let edge = |i, t| {
+            if i == 0 {
+                corner(t)
+            } else if i == last {
+                corner(Q - t)
+            } else {
+                Q
+            }
+        };
+        edge(at.ti, at.x) * edge(at.tj, at.y) >> 16
+    }
+
     /// The map between the texels: the maps' curve and cut.
     #[inline]
     fn base(&self, at: &Spot, rows: &[[Texel; 4]; 4], beds: bool) -> i64 {
@@ -1559,24 +1599,11 @@ impl Ground {
             qj,
         );
         if h.abs() < 390_000 {
-            let last = self.texels as i64 - 1;
-            let edge = |i, t| {
-                if i == 0 {
-                    corner(t)
-                } else if i == last {
-                    corner(Q - t)
-                } else {
-                    Q
-                }
-            };
-            let face_weight = edge(at.ti, qi) * edge(at.tj, qj) >> 16;
-            h = coastal_base(rows, qi, qj, h, face_weight);
+            h = coastal_base(rows, qi, qj, h, self.face_fit_weight(at));
         }
-        // Where a river of our own runs through the cell its bed does the same.
-        let runs = |b: usize, a: usize, way: u8| beds && rows[b][a].link & 15 == rivers::LINK | way;
-        let cuts = ((rows[1][1].link >> 4) & 3)
-            & !((runs(1, 1, 4) || runs(2, 2, 6)) as u8)
-            & !(((runs(1, 2, 5) || runs(2, 1, 7)) as u8) << 1);
+        // The map-only levels retain drainage cuts. Detailed posts get their
+        // channels from the connected river courses.
+        let cuts = if beds { 0 } else { (rows[1][1].link >> 4) & 3 };
         if cuts != 0 {
             let t = |b: usize, a: usize| i64::from(rows[b][a].h);
             for (bit, x, from, to) in [(1, qi, t(1, 1), t(2, 2)), (2, Q - qi, t(1, 2), t(2, 1))] {
@@ -1657,7 +1684,7 @@ impl Ground {
             detail
         };
         let base = self.base(at, rows, detail >= 12);
-        if detail < 12 {
+        if detail < 12 || base <= -900_000 {
             return base;
         }
         let mid = self.field[1].sample_at::<20>(p);
@@ -1838,7 +1865,9 @@ impl Ground {
             }
         }
         // Keep fine relief from crossing the waterline on low shores.
-        let share = if base.abs() >= SHORE_FADE_MM {
+        let share = if base < -620_000 {
+            noise::smooth16(base, -900_000, -620_000)
+        } else if base.abs() >= SHORE_FADE_MM {
             Q
         } else {
             noise::smooth16(base.abs(), 0, SHORE_FADE_MM)
@@ -1847,8 +1876,10 @@ impl Ground {
         let share = lake.map_or(share, |lake| {
             let near_water = Q - noise::smooth16((base - lake.level).abs(), 0, SHORE_FADE_MM);
             let bank = noise::smooth16(lake.weight, 0, Q / 3) * near_water >> 16;
-            let bank_noise = Noise::new(self.channel_seed ^ 0xb270, 17).sample_at::<17>(body_place);
-            let shelves = (bank_noise * 2100 + mid * 1450) >> 22;
+            let bank_noise = self.lake_noise.sample_at::<17>(body_place);
+            let fitted = radial_fit(rows, qi, qj).0;
+            let ledge = (fitted - base).clamp(-7500, 7500) * self.face_fit_weight(at) >> 17;
+            let shelves = ((bank_noise * 2100 + mid * 1450) >> 22) + ledge;
             shore = (shelves * bank >> 16) * beds.share(10_000) >> 16;
             share.min(Q - bank)
         });
@@ -1858,6 +1889,16 @@ impl Ground {
             0
         };
         let height = base + ((d + fine) * share >> 16) + shore + stack - beds.cut;
+        let height = height
+            + self.shore_detail(
+                at,
+                rows,
+                body_place,
+                height,
+                lake.map_or(0, |lake| lake.weight),
+                &beds,
+                detail,
+            );
         if FIELDS && stack > 0 {
             let exposed = (noise::smooth16(height, 1000, 9000) * 255) >> 16;
             fields.granite = fields.granite.max(exposed as u8);

@@ -48,19 +48,18 @@ The four coarse grids use one byte each per four by four texels, 6.3 MB at k = 2
 
 **One post.** 16 texels of layer 1 through a curve that stays between its two nearest texels, the pieces over them, the rivers within reach, one octave of 3D integer noise at the post's place on the reference sphere; then stamps, then edits. A coarse post leaves out what is finer than its spacing; the manifest gives the greatest difference per level.
 
-**Low shores and dry relief.** Generator 4 shapes the shore at several scales. The rock and sediment fields control the smaller headlands,
-beaches and bars. The coastal pass keeps the profile around river outlets. A radial cubic fit reads the shore heights. Offshore grades vary at broader scales
+**Low shores and dry relief.** Generator 5 gives exposed rock joints and coves from kilometres to tens of metres. Sandy shores keep the broad beach profile and sheltered bars. The coastal pass keeps the profile around river outlets. A radial cubic fit reads the shore heights. Offshore grades vary at broader scales
 than coves. The shore, streams and surface fields share an irregular body-frame lookup. Resistant outcrops survive in patches off exposed headlands,
 with shoals around them. Near the ground, dune crests shorten and lower at sediment margins. Limestone
 has thick risers separated by thin beds, with scree covering the feet and gullies breaking the benches.
 Risers and dune lee faces widen with the tile's post spacing. Unresolved thin beds and crests fade out, and eroded pieces use smoothed sheets on coarser tiles.
-Granite makes rounded shoulders. Paint 5 uses the local relief and the lake's shore with the existing atlas layers.
+Granite makes rounded shoulders. Paint 6 gives moist, gentle slopes patches of vegetation at 128 m and kilometre scales with the existing atlas layers.
 The dune-supply grid is rebuilt from the stored fields and uses 1.6 MB of memory at k = 21.
-The eroded pieces supply the finest relief. The remaining generic roughness has a 32 m wavelength.
+The eroded pieces supply the finest relief. The remaining generic roughness has a 32 m wavelength. Deep seabed uses the map fit.
 
-**Lakes.** The floods remember crust and terrain depressions while eroding a downhill surface. Rain and catchment flow fill eligible basins to their lowest rim. A drier basin may keep a dry pan. Lakebed texels carry the depth in place of their unused river room and stamp amplitude, so the body file stays the same size. `water_at()` and tiles give the standing water surface in millimetres.
+**Lakes.** The floods remember crust and terrain depressions while eroding a downhill surface. Rain and catchment flow fill eligible basins to their lowest rim. A drier basin may keep a dry pan. A radial fit rounds shallow banks, and diagonally adjacent lakebeds leave a dry sill. Lakebed texels carry the depth in place of their unused river room and stamp amplitude, so the body file stays the same size. `water_at()` and tiles give the standing water surface in millimetres.
 
-**Marshes.** On wet, gentle banks the water stage anchors a low surface with branching creeks, pools and hummocks. Marsh strength fades with the slope, rain and sediment. The same strength wets the existing paint layers.
+**Marshes.** On wet, gentle banks the water stage anchors a low surface with branching creeks, pools and hummocks. Marsh strength fades with the slope, rain and sediment. The same strength wets the existing paint layers. Short unsupported cuts into larger rivers are left out of the detailed terrain.
 
 **Sea ice.** Cold ocean patches carry ice 0.3 to 2 m above sea level. Leads widen towards the patch margin, and pressure ridges rise along them. Ice and lasting snow are tagged in the post and the tile. The painter uses the existing snow layer.
 

@@ -160,7 +160,7 @@ impl Local {
             - crest / 7
             - sun / 3
             - slope / 36
-            + i64::from(input.patch)
+            + i64::from(input.patch) * (64 + flat * 3 / 4) / 255
             + i64::from(fields.meso) / 3)
             .clamp(0, 255);
         let winter = temp - sun * 5;

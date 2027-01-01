@@ -18,8 +18,10 @@ struct Sill {
     outlet: usize,
 }
 
-fn around(g: &Grid, c: usize) -> impl Iterator<Item = usize> + '_ {
-    (0..8).map(move |d| g.owner_of(g.target(c, d)))
+fn across(g: &Grid, c: usize) -> impl Iterator<Item = usize> + '_ {
+    [0, 1, 4, 5]
+        .into_iter()
+        .map(move |d| g.owner_of(g.target(c, d)))
 }
 
 fn filled(g: &Grid, st: &State, c: usize) -> bool {
@@ -46,7 +48,7 @@ fn region(
         let c = nodes[i] as usize;
         i += 1;
         let mut rim = false;
-        for t in around(g, c) {
+        for t in across(g, c) {
             if is_member(t) {
                 let bit = 1 << (t % 64);
                 if seen[t / 64] & bit == 0 {
@@ -81,22 +83,33 @@ fn floor(
     depth: i32,
 ) -> Vec<(usize, i32)> {
     let mut distance: HashMap<u32, u8> = edge.iter().map(|&c| (c, 0)).collect();
-    let mut rim = edge.to_vec();
-    for band in 1..=4 {
-        let mut next = Vec::new();
-        for &c in &rim {
-            for t in around(g, c as usize).filter(|&t| inside(t)) {
-                if let std::collections::hash_map::Entry::Vacant(slot) = distance.entry(t as u32) {
-                    slot.insert(band);
-                    next.push(t as u32);
+    const LIMIT: u8 = 8;
+    let mut rim: [Vec<u32>; LIMIT as usize + 1] = std::array::from_fn(|_| Vec::new());
+    rim[0] = edge.to_vec();
+    // Two units across a side, three along a diagonal. The old equal-cost
+    // rings made the lake floors follow the eight grid directions.
+    for band in 0..LIMIT {
+        for c in std::mem::take(&mut rim[band as usize]) {
+            if distance[&c] != band {
+                continue;
+            }
+            for d in 0..8 {
+                let t = g.owner_of(g.target(c as usize, d));
+                let next = band + [2, 2, 3, 3, 2, 2, 3, 3][d];
+                if next > LIMIT || !inside(t) {
+                    continue;
+                }
+                let best = distance.entry(t as u32).or_insert(u8::MAX);
+                if next < *best {
+                    *best = next;
+                    rim[next as usize].push(t as u32);
                 }
             }
         }
-        rim = next;
     }
     let bed = |c: usize| {
-        let d = i32::from(*distance.get(&(c as u32)).unwrap_or(&4));
-        let bedding = depth * d * (12 - 2 * d) / 32;
+        let d = i32::from(*distance.get(&(c as u32)).unwrap_or(&LIMIT));
+        let bedding = depth * d * (12 - d) / 64;
         height[c].saturating_sub(bedding).max(1)
     };
     let mut seen = HashSet::new();
@@ -106,7 +119,7 @@ fn floor(
     while i < flooded.len() {
         let c = flooded[i].0;
         i += 1;
-        for t in around(g, c).filter(|&t| inside(t)) {
+        for t in across(g, c).filter(|&t| inside(t)) {
             let z = bed(t);
             if z < sill.level && seen.insert(t) {
                 flooded.push((t, z));

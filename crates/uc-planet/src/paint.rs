@@ -16,7 +16,7 @@ use crate::{
 use std::sync::LazyLock;
 
 /// Version of the surface paint rule (`WP-W9` §5.1, stored orbit maps' key). Moves whenever painted records move.
-pub const PAINT_VERSION: u32 = 5;
+pub const PAINT_VERSION: u32 = 6;
 
 const SHORE_MM: i64 = 6_000;
 const BANK_MM: i64 = 65_000;
@@ -29,8 +29,8 @@ const BEDROCK: [i64; 8] = [14, -25, 16, -24, 10, 28, -10, -5]; // rock onset, ri
 /// The landscapes' warm rock tint, in sRGB steps of the rock's red channel; the colour rule gives green 58 % and
 /// blue 26 % of it (`colour`'s weights), and a post without a landscape gets 0.
 const ROCK_TINT: [i8; 8] = [4, -11, 12, -9, 8, 15, -3, 0];
-const PATCH_SMALL: u32 = 15; // 32 m cells in the body frame (2^-10 m)
-const PATCH_LARGE: u32 = 17; // 128 m cells in the body frame
+const PATCH_SMALL: u32 = 17; // 128 m cells in the body frame (2^-10 m)
+const PATCH_LARGE: u32 = 20; // 1024 m cells in the body frame
 const PREVIEW_GRAIN: u32 = 13; // 8 m cells for the example's fine albedo variation
 
 /// Soil, scree, rock and sand sum to 255, with at most three active at a painted post.
@@ -108,6 +108,8 @@ fn paint_layers(fields: &super::SurfaceFields, local: &Local) -> SurfaceRecord {
     let depth = i64::from(local.land.soil_depth_mm);
     let beach = (255 - ramp(local.altitude(), 0, SHORE_MM))
         * (255 - ramp(fields.coast_m.into(), 2_500, 7_000))
+        / 255
+        * (255 - ramp(slope, 160, 430))
         / 255;
     let shore = fields.lake_level_mm.map_or(0, |level| {
         let rise = i64::from(fields.heights_mm[2]) - i64::from(level);
@@ -278,7 +280,7 @@ impl Painter {
         let place = lattice::place(direction, planet.body.radius_m);
         let sea_mm = planet.body.sea_mm;
         let latitude = place[2] * 64 / i64::from(planet.body.radius_m);
-        let patch = (19 * self.patches[0].sample_at::<PATCH_SMALL>(place)
+        let patch = (13 * self.patches[0].sample_at::<PATCH_SMALL>(place)
             + 42 * self.patches[1].sample_at::<PATCH_LARGE>(place))
             >> 22;
         let local = Local::new(
