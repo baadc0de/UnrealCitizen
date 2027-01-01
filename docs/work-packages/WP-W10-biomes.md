@@ -36,7 +36,8 @@ bayou trees; `nyx1` also reserves a coniferous shading slot with no conifers).
 species GUID, one mesh entry per mesh/material pair, and each variant's climate record limits through its species. The geology and
 soil arrays preserve the indices used by placement rules. Rock chances are per geology. Ground, snow and shading use the body's
 ground slot numbers, while projection and medium normals keep their own slot numbers. `spawn_on_water` belongs to the individual
-plant variant. The version 1 `--key` export still uses the valley's point selection.
+plant variant. The valley and planet-ground preparation readers require version 1. The `--key` export uses the valley's point
+selection and refuses conflicting materials on one mesh.
 Whole-body kits keep harvestable variants and mark them `harvestable`. Biplanar maps come from the archive's bedrock texture folder.
 
 `sc_export_kit` and `ISCArchive::ExportKit` return the same files as a decomposed tar, including the root `kit.json`. The archive

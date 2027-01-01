@@ -132,7 +132,7 @@ fn body_lists_layer_slots_soils_and_shared_dry_plants() -> Result<()> {
     Ok(())
 }
 
-fn whole_body_fields(body: &mut Value) {
+pub(super) fn whole_body_fields(body: &mut Value) {
     body["vTemperatureRange"] = json!([0, 20]);
     body["vAnnualRainfallRange"] = json!([0, 200]);
     body["fMaxSoilDepth"] = json!(2);

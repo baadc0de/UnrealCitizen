@@ -125,6 +125,16 @@ impl Kit {
                 variant.source.path
             );
         }
+        if self.version == 1 {
+            let mut paths = BTreeSet::new();
+            for source in self.mesh_sources.keys() {
+                ensure!(
+                    paths.insert(&source.path),
+                    "mesh {} has conflicting kit materials",
+                    source.path
+                );
+            }
+        }
         let indices: BTreeMap<_, _> = self.mesh_sources.keys().zip(0..).collect();
         for variant in self
             .species

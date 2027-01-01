@@ -552,7 +552,7 @@ pub unsafe extern "C" fn sc_export_kit(
             h.session.set_progress_callback(progress.map(|cb| {
                 Arc::new(move |fraction: f32, phase: &str| {
                     let phase = cstring(phase);
-                    if cb(phase.as_ptr(), (fraction * 1000.0) as u64, 1000, user_address as *mut c_void) != 0 {
+                    if cb(phase.as_ptr(), (fraction.clamp(0.0, 1.0) * 1000.0) as u64, 1000, user_address as *mut c_void) != 0 {
                         callback_cancel.cancel();
                     }
                 }) as scviewer_core::ProgressCallback

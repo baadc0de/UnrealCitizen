@@ -320,7 +320,6 @@ pub(crate) fn complete_meshes(
     );
     let scene: Value = serde_json::from_slice(scene)?;
     let mut placements = BTreeMap::new();
-    let mut counts = BTreeMap::new();
     for container in scene["interiors"]
         .as_array()
         .context("kit package has no interiors")?
@@ -336,7 +335,6 @@ pub(crate) fn complete_meshes(
                     .filter(|s| !s.is_empty())
                     .map(asset_path),
             };
-            *counts.entry(id.path.clone()).or_insert(0) += 1;
             ensure!(
                 placements.insert(id.clone(), p).is_none(),
                 "{} has duplicate placements with material {:?}",
@@ -377,7 +375,7 @@ pub(crate) fn complete_meshes(
             proxy,
         )
         .with_context(|| format!("reading kit geometry {id}"))?;
-        if kit.body.is_some() || counts[id] > 1 {
+        if kit.body.is_some() {
             mesh.material.clone_from(&source.material);
             mesh.material_sidecar = placement["material_sidecar"].as_str().map(str::to_owned);
         }

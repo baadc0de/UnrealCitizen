@@ -122,8 +122,7 @@ fn synthetic_kit(with_peers: bool) -> Result<(Key, Kit)> {
     Ok((key.clone(), library.select(key, "synthetic", &body)?))
 }
 
-#[test]
-fn kit_keeps_distinct_materials_on_the_same_mesh() -> Result<()> {
+fn synthetic_material_conflict() -> Result<(Key, Value, Library)> {
     let (key, body, mut library) = synthetic_library(false)?;
     let plant = &mut library
         .0
@@ -132,8 +131,28 @@ fn kit_keeps_distinct_materials_on_the_same_mesh() -> Result<()> {
         .1;
     let mut variant = plant["subAssets"][0].clone();
     variant["matPath"] = json!("objects/second");
-    plant["subAssets"].as_array_mut().unwrap().push(variant);
-    let mut kit = library.select(key, "synthetic", &body)?;
+    let variants = plant["subAssets"].as_array_mut().unwrap();
+    variants.truncate(1);
+    variants.push(variant);
+    Ok((key, body, library))
+}
+
+#[test]
+fn point_kit_refuses_distinct_materials_on_the_same_mesh() -> Result<()> {
+    let (key, body, library) = synthetic_material_conflict()?;
+    let Err(error) = library.select(key, "synthetic", &body) else {
+        anyhow::bail!("point kit accepted conflicting mesh materials");
+    };
+    assert!(error.to_string().contains("conflicting kit materials"));
+    Ok(())
+}
+
+#[test]
+fn whole_body_kit_keeps_distinct_materials_on_the_same_mesh() -> Result<()> {
+    let (key, mut body, library) = synthetic_material_conflict()?;
+    body::whole_body_fields(&mut body);
+    body["uniqueClimateAssetsGUIDs"] = json!(["a"]);
+    let mut kit = library.select_body(&key.body, "synthetic", &body)?;
     let variants = &kit.species[0].variants;
     assert_eq!(kit.mesh_sources.len(), 3);
     assert_ne!(variants[0].mesh, variants[1].mesh);
