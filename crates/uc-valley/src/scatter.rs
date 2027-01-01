@@ -236,6 +236,10 @@ impl<'a> Scatter<'a> {
         self.pick_pass(cell, point, fields, Pass::Living)
     }
 
+    pub fn standing_rock(&self, cell: Cell, fields: Fields) -> Option<Pick<'a>> {
+        self.rock(cell, fields, false, draw(cell.bits(self.seed, 2), ONE))
+    }
+
     pub fn litter(&self, cell: Cell, point: [i32; 2], fields: Fields) -> [Option<Pick<'a>>; 2] {
         self.pick_pass(cell, point, fields, Pass::Litter)
     }
