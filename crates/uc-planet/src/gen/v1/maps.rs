@@ -203,8 +203,18 @@ struct Cause {
     pub rain: u16,
     pub talus: u8,
     pub f: [u8; 6],
-    /// Land in a basin whose crust lies below the sea's level (`Basins`).
-    pub filled: bool,
+    /// Low bits: rock kind. High bit: land in a filled basin.
+    geology: u8,
+}
+
+impl Cause {
+    fn filled(self) -> bool {
+        self.geology & 128 != 0
+    }
+
+    fn rock_kind(self) -> usize {
+        usize::from(self.geology & 3)
+    }
 }
 
 /// The lattice lines of a face with n intervals, as tangents in Q30.
@@ -520,7 +530,13 @@ impl World {
                 rain: rain as u16,
                 talus: blend(TALUS).clamp(1, 255) as u8,
                 f,
-                filled: false,
+                geology: if arc + hot >= 18_000 || num * 2 < -den {
+                    2 // volcanic arc, hotspot or oceanic crust
+                } else if num * 2 < den && bel < 20_000 {
+                    1 // marine shelf
+                } else {
+                    0 // continental crust and collision belts
+                },
             },
             cont.clamp(-(1 << 30), 1 << 30) as i32,
         )
@@ -1800,7 +1816,7 @@ fn shores(
                                 let t = pg.owner_of(pg.id(f, i, j) as usize);
                                 if pg.kind[t] == 2 {
                                     SEA
-                                } else if ps.cause[ps.ix[t] as usize].filled {
+                                } else if ps.cause[ps.ix[t] as usize].filled() {
                                     FILL
                                 } else {
                                     0
@@ -1864,7 +1880,7 @@ fn shores(
         if mark[c] >> 4 == SEA {
             g.kind[c] = 2
         } else if mark[c] >> 4 != 0 {
-            cause[c].filled = true
+            cause[c].geology |= 128
         }
     }
     if warped {
@@ -1993,7 +2009,7 @@ fn join_seas(
         if (nodes.len() as u32) < pond.max(1) && !nodes.iter().any(|&c| coarse(c as usize)) {
             for &c in &nodes {
                 g.kind[c as usize] = 1;
-                cause[c as usize].filled = true
+                cause[c as usize].geology |= 128
             }
             continue;
         }
@@ -2265,6 +2281,7 @@ pub(super) struct Maps {
     pub h: Vec<i32>,
     pub water: Vec<u32>,
     pub rain: Vec<u8>,
+    pub land: Vec<u8>,
     pub klass: Vec<[u8; 8]>,
     pub amp: Vec<u16>,
     /// Per cell, at its corner (i, j): bit 0, a river runs through it from corner to corner along i = j; bit 1, along the other diagonal.
@@ -2307,7 +2324,7 @@ pub(super) fn build_with_progress(
     };
     let mut world = World::new(seed, i64::from(radius_m));
     let mut prev: Option<(Grid, State)> = None;
-    let mut rain = Vec::new();
+    let (mut rain, mut rocks) = (Vec::new(), Vec::new());
     for l in 0..=levels {
         check(progress)?;
         let n = n_top >> (levels - l);
@@ -2346,7 +2363,7 @@ pub(super) fn build_with_progress(
         if l == levels {
             // The state compacts causes to land cells. Keep the final grid's
             // rain here, while it still covers the sea.
-            rain = rain_tiles(&g, &cause, threads, progress)?;
+            (rain, rocks) = climate_tiles(&g, &cause, threads, progress)?;
         }
         let feet = (l == 1).then(|| feet_of(&g, &cause));
         // The sea's depth by the crust field, in m; the rest of the field is not kept.
@@ -2673,6 +2690,7 @@ pub(super) fn build_with_progress(
     st.area = vec![];
     tick(progress, u_top)?;
     coast(&g, &mut h, &mut water, threads, u_top, q_top, progress)?;
+    let land = land_tiles(&g, &st, &h, &water, &rocks, threads, progress)?;
     let mut kl = vec![[0u8, 0, 0, 0, 0, 0, 0, 255]; len];
     for c in 0..len {
         if g.kind[c] == 1 && h[c] > 0 {
@@ -2772,18 +2790,19 @@ pub(super) fn build_with_progress(
         h,
         water,
         rain,
+        land,
         klass: kl,
         amp,
         cut,
     })
 }
 
-fn rain_tiles(
+fn climate_tiles(
     g: &Grid,
     cause: &[Cause],
     threads: usize,
     progress: &dyn Progress,
-) -> Result<Vec<u8>, BakeError> {
+) -> Result<(Vec<u8>, Vec<u8>), BakeError> {
     let side = g.n / RAIN_TILE;
     let tile = RAIN_TILE as i64;
     let divisor = (RAIN_TILE * RAIN_TILE) as u32 * UNITS_PER_RAIN_STEP;
@@ -2798,14 +2817,74 @@ fn rain_tiles(
                 .step_by(RAIN_TILE)
                 .map(|x| {
                     let mut sum = 0u32;
+                    let mut rocks = [0; 3];
                     for j in y..y + tile {
                         for i in x..x + tile {
-                            sum += u32::from(cause[g.id(face, i, j) as usize].rain);
+                            let c = cause[g.id(face, i, j) as usize];
+                            sum += u32::from(c.rain);
+                            rocks[c.rock_kind()] += 1;
                         }
                     }
-                    ((sum + divisor / 2) / divisor).min(u8::MAX.into()) as u8
+                    let rain = ((sum + divisor / 2) / divisor).min(u8::MAX.into()) as u8;
+                    let rock = (0..3)
+                        .max_by_key(|&i| (rocks[i], std::cmp::Reverse(i)))
+                        .unwrap();
+                    (rain, rock as u8)
                 })
                 .collect::<Vec<_>>()
+        },
+    )
+    .map(|rows| rows.into_iter().flatten().unzip())
+    .ok_or(BakeError::Cancelled)
+}
+
+/// Retained sediment potential: weatherable rock in gentle eroded terrain, plus
+/// deposition in filled basins and low river valleys.
+fn land_tiles(
+    g: &Grid,
+    st: &State,
+    h: &[i32],
+    water: &[u32],
+    rocks: &[u8],
+    threads: usize,
+    progress: &dyn Progress,
+) -> Result<Vec<u8>, BakeError> {
+    let side = g.n / RAIN_TILE;
+    let tile = RAIN_TILE as i64;
+    let run = g.cell_mm * tile;
+    super::parallel_try(
+        g.faces * side,
+        threads,
+        &|| progress.cancelled(),
+        || (),
+        |(), row| {
+            let (face, y) = (row / side, (row % side) as i64 * tile);
+            let mut cells = Vec::with_capacity(side * 3);
+            for (col, x) in (0..g.n as i64).step_by(RAIN_TILE).enumerate() {
+                let (mut low, mut high, mut alluvium) = (i32::MAX, i32::MIN, 0);
+                for j in y..y + tile {
+                    for i in x..x + tile {
+                        let c = g.id(face, i, j) as usize;
+                        let owner = if i == 0 || j == 0 { g.owner_of(c) } else { c };
+                        low = low.min(h[owner]);
+                        high = high.max(h[owner]);
+                        if g.kind[owner] == 1 {
+                            let filled = st.cause[st.ix[owner] as usize].filled();
+                            alluvium += if filled {
+                                48
+                            } else {
+                                water[owner].min(63) as i64
+                            };
+                        }
+                    }
+                }
+                let slope = (i64::from(high) - i64::from(low)) * 1000 / run;
+                let rock = rocks[row * side + col];
+                let sediment =
+                    (195 + [0, 20, -35][rock as usize] + alluvium / 16 - slope / 3).clamp(0, 255);
+                cells.extend([rock, sediment as u8, if low <= 0 { 0 } else { 255 }]);
+            }
+            cells
         },
     )
     .map(|rows| rows.concat())
@@ -2839,7 +2918,7 @@ mod tests {
         let sea = grid.id(0, 1, 1) as usize;
         grid.kind[sea] = 2;
         causes[sea].rain = 512;
-        let rain = rain_tiles(&grid, &causes, 1, &crate::progress::NoProgress).unwrap();
+        let (rain, _) = climate_tiles(&grid, &causes, 1, &crate::progress::NoProgress).unwrap();
         assert_eq!(rain, [68, 64, 64, 64, 64, 64]);
     }
 
@@ -2851,6 +2930,7 @@ mod tests {
             a.h == b.h
                 && a.water == b.water
                 && a.rain == b.rain
+                && a.land == b.land
                 && a.klass == b.klass
                 && a.amp == b.amp
                 && a.cut == b.cut
