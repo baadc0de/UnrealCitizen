@@ -7,8 +7,8 @@ float SCShoreSand(float3 at, float depth, float slope, float wet, float pixelM)
     float3 q = at * (6.2831853 / 8192.0);
     float branch = sin(dot(q, float3(4609, -1191, 2957)));
     float fork = sin(dot(q, float3(7273, 5711, -1771)) + branch);
-    float phase = 6.2831853 * depth / max(0.0015, 0.091 * slope) + 0.82 * branch + 1.18 * fork;
-    float ridges = cos(phase + 0.23 * sin(phase));
+    float phase = SCShoreSandPhase(depth, slope, 0.16 * branch + 0.11 * fork);
+    float ridges = cos(6.2831853 * phase);
     float bedFade = (1.0 - smoothstep(0.5, 1.5, depth)) * smoothstep(0.004, 0.022, slope);
     float ripples = (1.0 - smoothstep(0.017, 0.047, pixelM)) * lerp(1.0, 0.23, wet) * bedFade;
     float sand = 1.0 + 0.10 * ridges * ripples;

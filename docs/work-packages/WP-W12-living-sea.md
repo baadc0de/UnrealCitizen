@@ -66,9 +66,10 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
    A short bathymetry chart attenuates waves in sheltered channels. Alongshore phase offsets break up the depth-driven fronts.
    Mesh spacing limits their slope and width, and the breaking surface moves radially. The canonical tick drives overlapping
    swash on the same mesh. Billows shade the rolling front, with an opaque core and a ragged edge. Lace follows the distance
-   along the face behind it. A shared height field gives the lace relief, scattering
-   and partial cover. The last bores leave lace in the backwash for up to 17 seconds. `M_SC_Ground` uses the peak run-up
-   of the last minute for wet sand and shades the remaining rims with the same bubble height as the water.
+   along the face behind it. A shared height field gives the lace relief, scattering and partial cover. At the swash tip,
+   a narrow rim thickens with the incoming water and dwindles as it draws back. The last bores leave lace in the backwash
+   for up to 17 seconds. `M_SC_Ground` uses the peak run-up of the last minute for wet sand, fades the wind dunes with
+   the same wetness and shades the remaining rims with the same bubble height as the water.
    Steep shores have reflected waves and backwash. Coastal foam decays in the drifting whitecap map.
 4. **Engine wash & wake.** Run one camera/ship-centred `256²` or `512²` ping-pong height+foam RT (`64–128 m`, texel-snapped), read as
    gradient in PS and height in VS, trailing rearward along velocity behind fast ships (`≥ 60 m/s`). **Multi-ship limit:** one window

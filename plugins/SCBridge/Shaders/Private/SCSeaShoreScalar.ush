@@ -133,15 +133,56 @@ FSCShoreProfile SCShoreProfile(float depth, float slope, float height, float wav
     return profile;
 }
 
-float SCShoreSwash(float wind, float height, float slope, float strength, float wave)
+struct FSCShoreSwash
+{
+    float Rise;
+    float Speed;
+};
+
+FSCShoreSwash SCShoreSwashMotion(float wind, float height, float slope, float strength, float wave)
 {
     float age = wave - floor(wave);
-    float x = (age - 0.22f) / (age < 0.22f ? 0.22f : 0.96f);
+    float duration = age < 0.22f ? 0.22f : 0.96f;
+    float x = (age - 0.22f) / duration;
     float previous = (age + 0.78f) / 0.96f;
     float excursion = max(0.0f, 1.0f - x * x);
     float backwash = max(0.0f, 1.0f - previous * previous);
-    float film = max(excursion, backwash);
-    return SCShoreRunup(wind, height, slope, strength) * film * film;
+    float current = excursion * excursion;
+    float old = backwash * backwash;
+    // Round the join where the new tongue overtakes the last wave's backwash.
+    float sum = max(0.00001f, current + old);
+    float join = 0.90f * current * old / sum;
+    float gap = current - old;
+    float roundJoin = max(0.0f, join - max(gap, -gap));
+    float peak = SCShoreRunup(wind, height, slope, strength);
+    FSCShoreSwash swash;
+    swash.Rise = peak * (max(current, old) + 0.25f * roundJoin * roundJoin / max(0.00001f, join));
+    float ratio = clamp(gap / max(0.00001f, join), -1.0f, 1.0f);
+    float incoming = 0.5f + 0.5f * ratio;
+    float currentRate = -4.0f * x * excursion / duration;
+    float oldRate = -4.0f * previous * backwash / 0.96f;
+    float joinRate = 0.90f * (old * old * currentRate + current * current * oldRate) / (sum * sum);
+    float rate = incoming * currentRate + (1.0f - incoming) * oldRate + 0.25f * (1.0f - ratio * ratio) * joinRate;
+    swash.Speed = peak * rate / (6.4f * max(0.008f, slope));
+    return swash;
+}
+
+float SCShoreSwash(float wind, float height, float slope, float strength, float wave)
+{
+    return SCShoreSwashMotion(wind, height, slope, strength, wave).Rise;
+}
+
+float SCShoreRimWidth(float age, float speed)
+{
+    float fresh = smoothstep(0.0f, 0.06f, age) * (1.0f - smoothstep(0.18f, 0.42f, age));
+    return 0.034f + 0.116f * fresh * smoothstep(0.0f, 1.8f, speed);
+}
+
+float SCShoreSandPhase(float depth, float slope, float warp)
+{
+    // Depth follows the contours. A bounded slope correction keeps small slope changes from bending every ridge.
+    float band = clamp(0.019f + 0.37f * slope, 0.020f, 0.048f);
+    return depth / (0.091f * band) + warp;
 }
 
 float SCShoreFilmLift(float depth, float runup)

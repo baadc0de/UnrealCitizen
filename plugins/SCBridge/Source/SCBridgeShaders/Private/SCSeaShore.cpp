@@ -253,6 +253,34 @@ bool FSCSeaShallowsTest::RunTest(const FString&)
     TestTrue(TEXT("lace has a thin translucent film"), Lace.X >= 0.01f && Lace.X <= 0.04f && Lace.Y < 0.85f);
     TestTrue(TEXT("the breaking lip is thicker and denser than lace"),
         Breaker.X >= 0.10f && Breaker.X <= 0.30f && Breaker.Y > 0.95f);
+    const float StandingRim = SCShoreRimWidth(0.13f, 0.f);
+    const float SlowRim = SCShoreRimWidth(0.13f, 0.8f);
+    const float RunningRim = SCShoreRimWidth(0.13f, 2.f);
+    TestTrue(TEXT("the incoming toe thickens from a thread to a 5 to 15 cm roll"),
+        StandingRim < 0.05f && SlowRim >= 0.05f && SlowRim < RunningRim && RunningRim <= 0.15f);
+    TestTrue(TEXT("a receding toe leaves only a thread"), SCShoreRimWidth(0.44f, -1.f) < 0.05f);
+    constexpr float Join = (0.96f * 0.22f - 0.22f * 0.78f) / (0.96f + 0.22f);
+    const auto Rise = [](float Age) { return SCShoreSwash(10.f, 1.8f, 0.03f, 0.7f, Age); };
+    const float JoinGradeChange = (Rise(Join + 0.001f) - 2.f * Rise(Join) + Rise(Join - 0.001f)) / 0.001f;
+    TestTrue(TEXT("overtaking swash tongues have no corner at their join"), FMath::Abs(JoinGradeChange) < 0.6f);
+    for (int32 Step = 1; Step <= 18; ++Step)
+    {
+        const float Age = 0.01f * Step;
+        const FSCShoreSwash Swash = SCShoreSwashMotion(10.f, 1.8f, 0.03f, 0.7f, Age);
+        const float Before = SCShoreSwash(10.f, 1.8f, 0.03f, 0.7f, Age - 0.0002f);
+        const float After = SCShoreSwash(10.f, 1.8f, 0.03f, 0.7f, Age + 0.0002f);
+        TestTrue(TEXT("swash speed follows the rounded join between fronts"),
+            FMath::IsNearlyEqual(Swash.Speed, (After - Before) / (0.0004f * 6.4f * 0.03f), 0.025f));
+    }
+    for (float Slope : {0.021f, 0.03f, 0.05f})
+    {
+        const float Origin = SCShoreSandPhase(0.22f, Slope, 0.f);
+        const float Across = SCShoreSandPhase(0.22f + 0.1f * Slope, Slope, 0.f);
+        const float Along = SCShoreSandPhase(0.22f, Slope, 0.04f);
+        TestTrue(TEXT("bed ripple spacing is 6 to 12 cm across the contour"),
+            Across - Origin > 0.1f / 0.12f && Across - Origin < 0.1f / 0.06f);
+        TestTrue(TEXT("the phase barely changes along the contour"), FMath::Abs(Along - Origin) < 0.10f);
+    }
     return true;
 }
 #endif

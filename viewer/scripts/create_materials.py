@@ -2148,7 +2148,7 @@ def ground_master():
         float fade = 1.0 - smoothstep(450.0, 1300.0, Distance * 0.01);
         float wet = s.Wet * fade;
         float edge = wet * (1.0 - smoothstep(0.001, 0.008, s.FilmEdgeM));
-        float rim = s.Rim * fade * (1.0 - edge);
+        float rim = s.Rim * fade;
         return float3(wet, edge, rim);
         """, f3, outputs=(("OutPosition", f3), ("OutUp", f3)), Distance=distance,
         Local=local, Dx=dx, Dy=dy, BiasM=g.const(SEA_CONSTANTS["surface_bias_m"]),
