@@ -198,6 +198,13 @@ and reuses the kit's normals for distant texture. Tree groves follow the terrain
 clustered below exposed slopes. The prepared valley uses its original layout. In the Win64 game target up to four mesh slots
 prepare their Nanite data ahead of installation.
 
+With the machine reserved, the cooked Win64 Development viewer on the RTX 4090 prepared an empty-cache forest in 25.01 s
+(31.04 s from process launch). The second visit took 1.44 s from the request. A fresh launch with the cache took 6.89 s,
+including 1.23 s of patch preparation. The processed cache was 248.71 MiB. Both cached visits built zero meshes.
+The cold run reached four workers, 7,847 MiB peak process working set and 3,681 MiB sampled peak dedicated video memory.
+At 1920×1080 with a 5 m/s wind, median and p95 GPU times over 300 frames were 6.06 and 6.11 ms at eye height and
+4.45 and 4.50 ms at 200 m. The 3a figures above were measured on the shared machine.
+
 ## 7. The work
 
 | PR | Scope (first shows most for least) | Done criteria | Test (fails without change) |
