@@ -14,6 +14,7 @@ use crate::{
     lattice,
     noise::{self, Noise},
     pieces::{NODES, SHEET},
+    planet::REFERENCE_DETAIL,
     progress::{check, slice_weight, tick},
 };
 use arrayvec::ArrayVec;
@@ -189,6 +190,7 @@ pub(crate) struct Ground {
     stride: usize,
     /// Length in metres of two face-centre texels (`pi * R / texels`) for the spherical slope law.
     slope_run_m: i64,
+    finest_post_mm: i64,
     /// Side length of the symmetric piece-metric LUTs (`(texels / PIECE_SPACING).min(64)`).
     metric_side: usize,
     /// Right-shift from big-cell coordinates to piece-metric LUT index.
@@ -521,6 +523,9 @@ impl Ground {
         let slope_run_m =
             (libm::round(std::f64::consts::PI * f64::from(body.radius_m) / texels as f64) as i64)
                 .max(1);
+        let intervals = (texels as i64) << TEXEL_SHIFT;
+        let finest_post_mm =
+            (1_570_797 * i64::from(body.radius_m) + 1000 * intervals - 1) / (1000 * intervals);
         let cells = texels / PIECE_SPACING;
         let metric_side = cells.min(PIECE_METRIC_MAX_SIDE);
         let big_metric_shift = (cells / metric_side).ilog2();
@@ -538,6 +543,7 @@ impl Ground {
             texels,
             stride,
             slope_run_m,
+            finest_post_mm,
             metric_side,
             big_metric_shift,
             piece_metric,
@@ -1704,12 +1710,12 @@ impl Ground {
         }
         let mid = self.field[1].sample_at::<20>(p);
         let (mut big_choices, mut small) = ([PieceHit::default(); 4], [PieceHit::default(); 4]);
-        let (mb, ms) = (
-            u32::from(15u8.saturating_sub(detail)),
-            (15 + SMALL_SCALE_SHIFT).saturating_sub(detail.into()),
-        );
+        // A stamp's source samples need several rendered posts between them.
+        // At detail 18 a finest small sheet would put a rib inside one post.
+        let small_mip = u32::from(REFERENCE_DETAIL.saturating_sub(detail));
+        let mb = small_mip.saturating_sub(SMALL_SCALE_SHIFT).min(3);
         let nb = self.gather::<false>(f, (ti << 16) + qi, (tj << 16) + qj, &mut big_choices);
-        let ns = if u32::from(detail) >= 12 + SMALL_SCALE_SHIFT {
+        let ns = if small_mip <= 3 {
             self.gather::<true>(f, (ti << 16) + qi, (tj << 16) + qj, &mut small)
         } else {
             0
@@ -1721,7 +1727,7 @@ impl Ground {
             .collect();
         let small: ArrayVec<SheetSample, 4> = small[..ns]
             .iter()
-            .map(|hit| self.read_piece::<false>(f, hit, ms, 24 << SMALL_SCALE_SHIFT))
+            .map(|hit| self.read_piece::<false>(f, hit, small_mip, 24 << SMALL_SCALE_SHIFT))
             .collect();
         // Slow fields vary the strength of the large and small pieces across kilometres.
         let far = self.field[0].sample_at::<22>(p);
@@ -1856,7 +1862,8 @@ impl Ground {
         // Fine roughness returns within four metres of the bank.
         fine = (fine * beds.share(4_000)) >> 16;
         if detail >= 16 {
-            let dry = self.dry_relief(at, body_place, &beds, base + d, slope, [far, mid]);
+            let spacing = self.finest_post_mm << REFERENCE_DETAIL.saturating_sub(detail);
+            let dry = self.dry_relief(at, body_place, &beds, base + d, slope, [far, mid], spacing);
             fine += dry.height_mm;
             if FIELDS {
                 fields.dune = dry.dune;

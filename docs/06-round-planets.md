@@ -52,6 +52,7 @@ The four coarse grids use one byte each per four by four texels, 6.3 MB at k = 2
 beaches and bars. The coastal pass keeps the profile around river outlets. A cubic spline reads the resulting heights. The shore, streams and surface fields share
 a body-frame lookup that bends more near sea level. Near the ground, dune crests shorten and lower at sediment margins. Limestone
 has thick risers separated by thin beds, with scree covering the feet and gullies breaking the benches.
+Risers and dune lee faces widen with the tile's post spacing. Unresolved thin beds and crests fade out, and eroded pieces use smoothed sheets on coarser tiles.
 Granite makes rounded shoulders. Paint 5 uses the local relief and the lake's shore with the existing atlas layers.
 The dune-supply grid is rebuilt from the stored fields and uses 1.6 MB of memory at k = 21.
 The eroded pieces supply the finest relief. The remaining generic roughness has a 32 m wavelength.

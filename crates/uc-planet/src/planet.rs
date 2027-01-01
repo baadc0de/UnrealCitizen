@@ -21,7 +21,7 @@ pub(crate) const CORPUS_RADIUS_M: u32 = 10_000;
 /// The corpus body's seed (WP-W9 §5.1 "A test door"): what `Planet::test_body()` bakes.
 pub const CORPUS_SEED: u64 = 0x7C3A_91E5_0000_0001;
 const FULL_RELIEF_Q16: u32 = 1 << 16;
-const REFERENCE_DETAIL: u8 = 21;
+pub(crate) const REFERENCE_DETAIL: u8 = 21;
 const CHUNK_SHIFT: u8 = 4;
 const CHUNK_SIDE: usize = 1 << CHUNK_SHIFT;
 const PATCH_LEVEL: u8 = 9;
