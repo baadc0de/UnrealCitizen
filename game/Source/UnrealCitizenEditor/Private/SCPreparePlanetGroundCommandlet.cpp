@@ -56,6 +56,11 @@ bool ReadLayers(const FString& Folder, FSCMaterialDesc& Out, FString& Error)
 {
     FString Text;
     const auto Kit = FFileHelper::LoadFileToString(Text, *(Folder / TEXT("kit.json"))) ? SCRpcJson::Parse(Text) : nullptr;
+    if (Kit && (!Kit->HasTypedField<EJson::Number>(TEXT("version")) || Kit->GetNumberField(TEXT("version")) != 1.0))
+    {
+        Error = TEXT("kit.json: only ground kit version 1 is supported");
+        return false;
+    }
     const TArray<TSharedPtr<FJsonValue>>* Layers = nullptr;
     if (!Kit || !Kit->TryGetArrayField(TEXT("ground"), Layers))
     {
@@ -225,6 +230,31 @@ int32 USCPreparePlanetGroundCommandlet::Main(const FString& Params)
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPlanetGroundKitVersionTest, "UnrealCitizen.Prepare.PlanetGround.KitVersion",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSCPlanetGroundKitVersionTest::RunTest(const FString&)
+{
+    const FString TempDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectIntermediateDir() / TEXT("PlanetGroundKitVersionTest"));
+    if (!TestTrue(TEXT("temporary kit directory"), IFileManager::Get().MakeDirectory(*TempDir, true))) return false;
+    struct FDirGuard { FString Path; ~FDirGuard() { IFileManager::Get().DeleteDirectory(*Path, false, true); } } Cleanup{TempDir};
+    const FString KitPath = TempDir / TEXT("kit.json");
+    static constexpr TCHAR Fixture[] = TEXT(R"({"version":%d,"ground":[
+        {"use":"%ls","surface":"sand","color":"sand.dds","normal":"sand_n.dds","smoothness":"sand_s.dds","height":"sand_h.dds"},
+        {"use":"soil","color":"soil.dds","normal":"soil_n.dds","smoothness":"soil_s.dds","height":"soil_h.dds"},
+        {"use":"scree","color":"scree.dds","normal":"scree_n.dds","smoothness":"scree_s.dds","height":"scree_h.dds"},
+        {"use":"bedrock","color":"rock.dds","normal":"rock_n.dds","smoothness":"rock_s.dds","height":"rock_h.dds"}]})");
+    FSCMaterialDesc Desc;
+    FString Error;
+    if (!TestTrue(TEXT("write point kit"), FFileHelper::SaveStringToFile(FString::Printf(Fixture, 1, TEXT("sand")), *KitPath))) return false;
+    TestTrue(TEXT("point kit accepted"), ReadLayers(TempDir, Desc, Error));
+    if (!TestTrue(TEXT("write whole-body kit"), FFileHelper::SaveStringToFile(FString::Printf(Fixture, 2, TEXT("soil")), *KitPath))) return false;
+    Error.Reset();
+    TestFalse(TEXT("whole-body kit refused before selecting sand as soil"), ReadLayers(TempDir, Desc, Error));
+    TestTrue(TEXT("names the supported version in one line"), Error.Contains(TEXT("version 1")) && !Error.Contains(TEXT("\n")));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCOrbitArrayCompressionTest, "UnrealCitizen.Prepare.PlanetGround.OrbitCompression",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

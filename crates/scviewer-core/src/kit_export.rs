@@ -1,12 +1,16 @@
 //! Export a climate kit as a decomposed GLB/DDS package with an S2 manifest.
 use crate::archive::Archive;
-use crate::climate_library::{Kit, Library, missing, read_body};
-use crate::{DecomposedOptions, Session};
+use crate::climate_library::{Kit, Library, MeshKey, asset_path, missing, read_body};
+use crate::{CancelToken, DecomposedOptions, Session};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::Value;
+use starbreaker_3d::planet::biome::{
+    layer_textures, medium_normal_path, projection_layer_textures,
+};
 use starbreaker_3d::{
-    ExportKind, GlossFile, LooseTextures, PlacedMesh, placed_meshes_to_decomposed,
+    DecomposedExport, ExportKind, ExportedFile, ExportedFileKind, GlossFile, LooseTextures,
+    PlacedMesh, placed_meshes_to_decomposed_with_progress,
 };
 use starbreaker_dds::DdsFile;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +26,10 @@ mod geometry;
 pub(crate) struct Mesh {
     id: String,
     glb: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    material: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    material_sidecar: Option<String>,
     kind: &'static str,
     surface: String,
     min_mm: [i32; 3],
@@ -49,21 +57,64 @@ impl Session {
         self.write_kit(key, directory, true)
     }
 
+    /// Write every biome of an archive body as one kit.
+    pub fn export_body_kit(&self, body: &str, directory: &Path) -> Result<WrittenKit> {
+        let (package, written) = self.build_body_kit(body, None)?;
+        write_package(package, written, directory)
+    }
+
+    /// Return the whole-body kit as a decomposed tar, including its root kit.json.
+    pub fn export_body_kit_mem(&self, body: &str, cancel: Option<&CancelToken>) -> Result<Vec<u8>> {
+        let (mut package, written) = self.build_body_kit(body, cancel)?;
+        package.files.push(ExportedFile {
+            relative_path: "kit.json".into(),
+            bytes: written.manifest,
+            kind: ExportedFileKind::PackageManifest,
+        });
+        self.checkpoint(cancel, 0.96, "Building kit tar")?;
+        let bytes = crate::package::to_tar(package)?;
+        self.checkpoint(cancel, 1.0, "Publishing kit")?;
+        Ok(bytes)
+    }
+
+    fn build_body_kit(
+        &self,
+        path: &str,
+        cancel: Option<&CancelToken>,
+    ) -> Result<(DecomposedExport, WrittenKit)> {
+        self.checkpoint(cancel, 0.0, "Reading body records")?;
+        let p4k = &self.loaded()?.p4k;
+        let (body, _) = read_body(p4k, path, None)?;
+        let kit = Library::from_archive(p4k)?.select_body(path, self.build_id(), &body)?;
+        self.build_kit(kit, cancel)
+    }
+
     fn write_kit(&self, key: Key, directory: &Path, include_sand: bool) -> Result<WrittenKit> {
-        let loaded = self.loaded()?;
-        let p4k = &loaded.p4k;
-        let (body, ground_tint) = read_body(p4k, &key)?;
+        let p4k = &self.loaded()?.p4k;
+        let (body, ground_tint) = read_body(p4k, &key.body, Some(&key))?;
         let mut kit = Library::from_archive(p4k)?.select(key, self.build_id(), &body)?;
         if include_sand {
             kit.add_sand(&body)?;
         }
         kit.ground_tint_srgb = ground_tint;
+        let (package, written) = self.build_kit(kit, None)?;
+        write_package(package, written, directory)
+    }
+
+    fn build_kit(
+        &self,
+        mut kit: Kit,
+        cancel: Option<&CancelToken>,
+    ) -> Result<(DecomposedExport, WrittenKit)> {
+        self.checkpoint(cancel, 0.1, "Preparing kit meshes")?;
+        let loaded = self.loaded()?;
+        let p4k = &loaded.p4k;
         let actor = crate::actor_data::actor(self, "Player")?;
         let placed: Vec<_> = kit
             .mesh_sources
-            .iter()
-            .map(|(id, source)| PlacedMesh {
-                mesh: id.clone(),
+            .keys()
+            .map(|source| PlacedMesh {
+                mesh: source.path.clone(),
                 material: source.material.clone(),
                 position: [0.; 3],
             })
@@ -95,9 +146,31 @@ impl Session {
         };
         kit.cover_tint_srgb = average(&kit.cover_luts, "farLUTPath", &mut kit.missing);
         kit.litter_tint_srgb = average(&kit.litter_luts, "farLUTPathGroundCover", &mut kit.missing);
-        let mut package = loaded.index.with_dependent(|_, idx| {
-            placed_meshes_to_decomposed(idx.db, p4k, &placed, "kit", &options, true)
-        })?;
+        let callback = &self.progress;
+        let observer = |fraction, phase: &str| {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                return false;
+            }
+            if let Some(callback) = callback {
+                callback(fraction, phase);
+            }
+            !cancel.is_some_and(CancelToken::is_cancelled)
+        };
+        let progress = starbreaker_common::Progress::with_callback(&observer);
+        let mesh_progress = progress.sub(0.1, 0.8);
+        let result = loaded.index.with_dependent(|_, idx| {
+            placed_meshes_to_decomposed_with_progress(
+                idx.db,
+                p4k,
+                &placed,
+                "kit",
+                &options,
+                true,
+                (cancel.is_some() || callback.is_some()).then_some(&mesh_progress),
+            )
+        });
+        self.checkpoint(cancel, 0.8, "Reading kit mesh geometry")?;
+        let mut package = result?;
         let files: BTreeMap<_, _> = package
             .files
             .iter()
@@ -106,11 +179,15 @@ impl Session {
         complete_meshes(&mut kit, &files, &actor.stances[uc_pack::actor::STAND])?;
 
         let mut textures = LooseTextures::new(p4k, &options);
-        for layer in &mut kit.ground {
-            let sources = starbreaker_3d::planet::biome::layer_textures(
-                &layer.texture.to_ascii_lowercase(),
-                None,
-            )?;
+        let projection = kit.body.iter_mut().flat_map(|body| &mut body.projection);
+        for layer in kit.ground.iter_mut().chain(projection) {
+            self.checkpoint(cancel, 0.85, "Exporting kit ground textures")?;
+            let diffuse = layer.texture.to_ascii_lowercase();
+            let sources = if layer.usage == "biplanar" {
+                projection_layer_textures(&diffuse)?
+            } else {
+                layer_textures(&diffuse, None)?
+            };
             layer.color = textures.picture(&sources.diffuse);
             layer.normal = textures.normal(&sources.normal);
             layer.smoothness = match textures.gloss(&sources.normal) {
@@ -129,6 +206,14 @@ impl Session {
                 }
             }
         }
+        for normal in kit.body.iter_mut().flat_map(|body| &mut body.medium) {
+            self.checkpoint(cancel, 0.91, "Exporting kit medium normals")?;
+            let source = medium_normal_path(&normal.texture);
+            normal.normal = textures.normal(&source);
+            if normal.normal.is_none() {
+                missing(&mut kit.missing, &source, "medium_normal");
+            }
+        }
         let mut known: BTreeSet<_> = files.into_keys().collect();
         package.files.extend(
             textures
@@ -140,30 +225,37 @@ impl Session {
             .sort_by(|a, b| (&a.source, &a.field).cmp(&(&b.source, &b.field)));
         kit.missing
             .dedup_by(|a, b| a.source == b.source && a.field == b.field);
-        let manifest = serde_json::to_vec_pretty(&kit)?;
-        std::fs::create_dir_all(directory)?;
-        for file in package.files {
-            let relative = Path::new(&file.relative_path);
-            ensure!(
-                relative
-                    .components()
-                    .all(|c| matches!(c, Component::Normal(_))),
-                "unsafe kit package path {}",
-                file.relative_path
-            );
-            let path = directory.join(relative);
-            std::fs::create_dir_all(path.parent().context("kit file parent")?)?;
-            std::fs::write(&path, file.bytes)
-                .with_context(|| format!("writing {}", path.display()))?;
-        }
-        let mut ready = tempfile::NamedTempFile::new_in(directory)?;
-        ready.write_all(&manifest)?;
-        ready.persist(directory.join("kit.json"))?;
-        Ok(WrittenKit {
-            manifest,
+        let written = WrittenKit {
+            manifest: serde_json::to_vec_pretty(&kit)?,
             meshes: kit.meshes.len(),
-        })
+        };
+        Ok((package, written))
     }
+}
+
+fn write_package(
+    package: DecomposedExport,
+    written: WrittenKit,
+    directory: &Path,
+) -> Result<WrittenKit> {
+    std::fs::create_dir_all(directory)?;
+    for file in package.files {
+        let relative = Path::new(&file.relative_path);
+        ensure!(
+            relative
+                .components()
+                .all(|c| matches!(c, Component::Normal(_))),
+            "unsafe kit package path {}",
+            file.relative_path
+        );
+        let path = directory.join(relative);
+        std::fs::create_dir_all(path.parent().context("kit file parent")?)?;
+        std::fs::write(&path, file.bytes).with_context(|| format!("writing {}", path.display()))?;
+    }
+    let mut ready = tempfile::NamedTempFile::new_in(directory)?;
+    ready.write_all(&written.manifest)?;
+    ready.persist(directory.join("kit.json"))?;
+    Ok(written)
 }
 
 // Distant lookups include legacy uncompressed XRGB DDS files.
@@ -201,6 +293,9 @@ pub(crate) fn complete_meshes(
     files: &BTreeMap<String, &[u8]>,
     standing: &uc_pack::actor::Stance,
 ) -> Result<()> {
+    if kit.mesh_sources.is_empty() {
+        return Ok(());
+    }
     let leg_gap_um = standing
         .leg_gap_um()
         .context("standing Player stance has no leg gap")?;
@@ -233,21 +328,28 @@ pub(crate) fn complete_meshes(
             .as_array()
             .context("kit interior has no placements")?
         {
-            let id = string(p, "cgf_path")?
-                .replace('\\', "/")
-                .to_ascii_lowercase();
+            let id = MeshKey {
+                path: asset_path(string(p, "cgf_path")?),
+                material: p["material_path"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(asset_path),
+            };
             ensure!(
                 placements.insert(id.clone(), p).is_none(),
-                "{id} has multiple kit placements"
+                "{} has duplicate placements with material {:?}",
+                id.path,
+                id.material
             );
         }
     }
     let mut contacts = Vec::new();
     let mut conforming = Vec::new();
-    for ((id, source), proxy) in kit.mesh_sources.iter().zip(limits.iter().copied()) {
+    for ((source, &kind), proxy) in kit.mesh_sources.iter().zip(limits.iter().copied()) {
+        let id = &source.path;
         let placement = placements
-            .get(id)
-            .with_context(|| format!("{id} did not export"))?;
+            .get(source)
+            .with_context(|| format!("{id} with material {:?} did not export", source.material))?;
         let glb = string(placement, "mesh_asset")?;
         let bytes = files
             .get(&glb.to_ascii_lowercase())
@@ -264,15 +366,19 @@ pub(crate) fn complete_meshes(
         if sidecar.as_ref().is_some_and(conforms_to_terrain) {
             conforming.push(contacts.len());
         }
-        let (mesh, contact) = geometry::read(
+        let (mut mesh, contact) = geometry::read(
             id,
             glb,
-            source.kind,
+            kind,
             bytes,
             sidecar.as_ref().unwrap_or(&Value::Null),
             proxy,
         )
         .with_context(|| format!("reading kit geometry {id}"))?;
+        if kit.body.is_some() {
+            mesh.material.clone_from(&source.material);
+            mesh.material_sidecar = placement["material_sidecar"].as_str().map(str::to_owned);
+        }
         if mesh.surface.is_empty() {
             missing(&mut kit.missing, id, "surface");
         }

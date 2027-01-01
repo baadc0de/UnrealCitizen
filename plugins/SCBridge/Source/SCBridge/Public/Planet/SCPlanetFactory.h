@@ -34,6 +34,10 @@ struct SCBRIDGE_API FSCPlanetBuiltPayload
     double WorkerBuildMs = 0.0;
     uint32 EstimatedPages = 0;
     FString Error;
+    /** Optional worker-packed tile layer posts (4 * PostSide * PostSide IEEE-754 half-floats via PackTileWeights). */
+    TArray<uint16> LayerPosts;
+    float TileStepM = 0.0f;
+    int32 TileQuads = 0;
     /** Opaque builder-owned CPU mesh data; non-null iff build succeeded. Kept intact on PageBudgetRefused for retry. */
     TSharedPtr<void, ESPMode::ThreadSafe> Data;
 };
@@ -67,6 +71,8 @@ struct SCBRIDGE_API FSCPlanetFactoryConfig
     double InitialTileBackoffS = 0.5;
     /** Allowed frames of double drawing during a proxy-gated swap (WP-W9 §5.4: at most 3). */
     int32 MaxDoubleDrawFrames = 3;
+    /** Frames to keep a retired tile's layer-atlas slot reserved after component destruction so no GPU frame in flight can still read it. */
+    int32 LayerSlotReleaseDelayFrames = 3;
     /** Request-to-first-drawn latency threshold (s) above which a tile is counted as late (WP-W9 §7: 1 s). */
     double LateTileThresholdS = 1.0;
 };
@@ -103,9 +109,64 @@ public:
     virtual ESCPlanetInstallStatus InstallMesh(FSCPlanetBuiltPayload& Payload, uint64& OutMeshHandle,
                                                double& OutInstallMs, FString& OutError) = 0;
 
-    /** Game thread. Create and register a component for Node using MeshHandle. Returns a non-zero ComponentHandle. */
+    /** Game thread. True if this builder uses a shared tile layer atlas. */
+    virtual bool UsesLayerAtlas() const { return false; }
+
+    /** Game thread. Initialize the shared tile layer atlas from the factory's resident and exchange slot limits. */
+    virtual void InitLayerAtlas(int32 /*MaxResidentTiles*/, int32 /*ExchangeHeadroom*/) {}
+
+    /** Game thread. Acquire a free layer-atlas slot, or INDEX_NONE if full (must never alias a slot in use). */
+    virtual int32 AcquireLayerSlot() { return INDEX_NONE; }
+
+    /** Game thread. Upload worker-packed layer posts into Slot. Reports GT upload duration in *OutMs (counts as install work). */
+    virtual bool UploadLayerSlot(int32 /*Slot*/, TConstArrayView<uint16> /*PackedPosts*/, double* OutMs = nullptr)
+    {
+        if (OutMs) *OutMs = 0.0;
+        return false;
+    }
+
+    /** Game thread. True once no render-thread / GPU frame in flight can still read RetiredComponentHandle's slot.
+     *  Reports the fence-check duration in *OutMs so it is charged against the frame GT budget. */
+    virtual bool IsLayerSlotFenceComplete(uint64 /*RetiredComponentHandle*/, double* OutMs = nullptr) const
+    {
+        if (OutMs) *OutMs = 0.0;
+        return true;
+    }
+
+    /** Game thread. Free Slot after RetiredComponentHandle is gone and its GPU fence has completed. */
+    virtual bool ReleaseLayerSlot(int32 /*Slot*/, uint64 /*RetiredComponentHandle*/, double* OutMs = nullptr)
+    {
+        if (OutMs) *OutMs = 0.0;
+        return true;
+    }
+
+    /** Game thread. Free an acquired slot that was never bound to any component (e.g. failed upload or register). */
+    virtual bool ReleaseUnboundLayerSlot(int32 /*Slot*/) { return true; }
+
+    /** Game thread. Bind a newly acquired layer slot onto an already-registered component (no new component). */
+    virtual bool BindLayerSlotToComponent(uint64 /*ComponentHandle*/, int32 /*LayerSlot*/,
+                                          float /*TileStepM*/, int32 /*TileQuads*/, double* OutMs = nullptr)
+    {
+        if (OutMs) *OutMs = 0.0;
+        return false;
+    }
+
+    /** Game thread. Update the 4-bit coarser-neighbour edge mask (CPD 6) on an already-registered component. */
+    virtual void SetTileCoarseEdges(uint64 /*ComponentHandle*/, uint8 /*CoarseEdgeMask*/) {}
+
+    /** Game thread. Flush GPU reads before freeing remaining slots on Shutdown. */
+    virtual void FlushLayerAtlasForShutdown() {}
+
+    /** Game thread. Live atlas capacity, allocated count, and GPU memory footprint (bytes). */
+    virtual int32 GetLayerAtlasCapacity() const { return 0; }
+    virtual int32 GetLayerAtlasAllocatedCount() const { return 0; }
+    virtual int64 GetLayerAtlasMemoryBytes() const { return 0; }
+
+    /** Game thread. Create and register a component for Node using MeshHandle and LayerSlot (INDEX_NONE = vertex-color fallback).
+     *  Returns a non-zero ComponentHandle. */
     virtual uint64 RegisterTileComponent(const FSCPlanetNode& Node, uint64 MeshHandle, ESCPlanetTileForm Form,
-                                         double* OutMs = nullptr) = 0;
+                                         double* OutMs = nullptr, int32 LayerSlot = INDEX_NONE,
+                                         float TileStepM = 0.0f, int32 TileQuads = 0) = 0;
 
     /** Game thread. True once ComponentHandle has an active scene proxy (drawn by the renderer). */
     virtual bool HasSceneProxy(uint64 ComponentHandle) const = 0;
@@ -176,6 +237,13 @@ struct SCBRIDGE_API FSCPlanetFactoryStats
     int64 InstallRefusals = 0;
     int64 NaniteMeshesReleased = 0;
     uint32 NanitePagesUsed = 0;
+    int32 LayerAtlasCapacity = 0;
+    int32 LayerAtlasAllocated = 0;
+    int32 LayerAtlasPendingRelease = 0;
+    int64 LayerAtlasMemoryBytes = 0;
+    int64 LayerUploads = 0;
+    int64 LayerAtlasFallbacks = 0;
+    double LayerUploadMsMean = 0.0;
     int64 FullWorkSteps = 0;
     int64 IdleStepsSkipped = 0;
 };
@@ -188,6 +256,7 @@ struct SCBRIDGE_API FSCPlanetDrawnTile
     uint64 ComponentHandle = 0;
     ESCPlanetTileForm Form = ESCPlanetTileForm::Plain;
     FSCPlanetHeightBound HeightRange;
+    int32 LayerSlot = INDEX_NONE;
 };
 
 namespace SCPlanetFactoryUtil
@@ -197,6 +266,11 @@ namespace SCPlanetFactoryUtil
 SCBRIDGE_API double ExpectedTileLifeS(const FSCPlanetBody& Body, const FSCPlanetNode& Node, uint8 FinestAllowedLevel,
                                       const FVector& CameraPositionM, const FVector& CameraVelocityMps,
                                       const FSCPlanetHeightBound& SafeBound);
+
+/** Derive the shared tile layer atlas's resident and exchange slot counts from Body, SCPlanetSelection::SplitRatioK,
+ *  and Config's swap/release limits (no separate magic capacity constant). */
+SCBRIDGE_API void ComputeLayerAtlasSizing(const FSCPlanetBody& Body, const FSCPlanetFactoryConfig& Config,
+                                          int32& OutMaxResidentTiles, int32& OutExchangeHeadroom);
 } // namespace SCPlanetFactoryUtil
 
 /** Planet tile factory managing plain workers, Nanite follow-up queue, install budget, and proxy-gated swaps. */
@@ -254,6 +328,21 @@ private:
         FSCPlanetHeightBound HeightRange;
         /** Installed Nanite upgrade waiting to start or finish a NaniteUpgrade swap on this tile. */
         uint64 PendingNaniteMeshHandle = 0;
+        /** Worker-packed layer posts kept until this tile is dropped from Built (supports re-upload if re-registered). */
+        TArray<uint16> LayerPosts;
+        float TileStepM = 0.0f;
+        int32 TileQuads = 0;
+        /** Active layer-atlas slot shared by Plain and Nanite forms of this tile (INDEX_NONE = unregistered/sea/fallback). */
+        int32 LayerSlot = INDEX_NONE;
+        /** Cached 4-bit coarser-neighbour edge mask written to CPD 6 (1=-X, 2=+X, 4=-Y, 8=+Y). */
+        uint8 CoarseEdgeMask = 0;
+    };
+
+    struct FPendingSlotRelease
+    {
+        int32 Slot = INDEX_NONE;
+        uint64 RetiredComponentHandle = 0;
+        int32 FramesRemaining = 0;
     };
 
     struct FPendingInstall
@@ -397,11 +486,18 @@ private:
     void CheckPartitionAndTelemetry(const TSet<uint64>& VisibleRoots, double NowWallS);
     void LaunchPlainWorkers(double NowWallS);
     void UpdateNaniteQueue(const FVector& CameraPositionM, const FVector& CameraVelocityMps, double NowWallS);
+    void AcquireAndUploadLayerSlot(const FSCPlanetNode& Node, FBuiltTile& Entry, FFrameGtBudget& Budget);
+    void QueueLayerSlotRelease(int32& Slot, uint64 RetiredComponentHandle);
+    void ProcessPendingSlotReleases(FFrameGtBudget& Budget, bool& bOutDidWork, bool& bOutDeferred);
+    void ProcessLayerSlotBackfill(const FVector& CameraPositionM, FFrameGtBudget& Budget,
+                                  bool& bOutDidWork, bool& bOutDeferred);
+    void RefreshCoarseEdgeMasks();
     void RecordFirstDrawn(const FSCPlanetNode& Node, double NowWallS);
     void ReleaseMeshTracked(uint64& Handle, ESCPlanetTileForm Form, FFrameGtBudget* Budget);
     void DestroyComponentTracked(uint64& Handle, FFrameGtBudget* Budget);
     uint64 RegisterComponentTracked(const FSCPlanetNode& Node, uint64 MeshHandle, ESCPlanetTileForm Form,
-                                    FFrameGtBudget& Budget);
+                                    FFrameGtBudget& Budget, int32 LayerSlot = INDEX_NONE,
+                                    float TileStepM = 0.0f, int32 TileQuads = 0);
 
     FSCPlanetBody Body;
     ISCPlanetTileBuilder& Builder;
@@ -418,6 +514,8 @@ private:
     TArray<FPendingInstall> PendingNaniteInstall;
     TMap<FSCPlanetNode, FTileFailure> FailedTiles;
     TArray<FActiveSwap> ActiveSwaps;
+    TArray<FPendingSlotRelease> PendingSlotReleases;
+    TSet<FSCPlanetNode> PendingLayerBackfill;
     TMap<FSCPlanetNode, double> FirstRequestedWallS;
 
     FRateWindow PlainRate;
@@ -438,6 +536,8 @@ private:
 
     FRollingMs EstPlainInstallMs;
     FRollingMs EstNaniteInstallMs;
+    FRollingMs EstLayerUploadMs;
+    FRollingMs EstSlotReleaseMs;
     FRollingMs EstRegisterMs;
     FRollingMs EstDestroyMs;
     FRollingMs EstReleaseMs;
@@ -475,4 +575,7 @@ private:
     int64 NaniteSkippedShortLifeCount = 0;
     int64 InstallRefusalCount = 0;
     int64 NaniteMeshesReleasedCount = 0;
+    int64 LayerUploadCount = 0;
+    double LayerUploadTotalMs = 0.0;
+    int64 LayerAtlasFallbackCount = 0;
 };

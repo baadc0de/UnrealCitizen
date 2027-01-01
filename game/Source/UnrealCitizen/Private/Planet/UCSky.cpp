@@ -35,7 +35,8 @@ FUCSkyWind UCSky::SampleWind(const FVector& BodyPositionM, uint64 Tick)
 FSCSkyBody UCSky::GeneratedAir(double RadiusM, int32 SeaMm, bool bAirless)
 {
     FSCSkyBody Air;
-    Air.BottomRadiusKm = float(FMath::Max(0.1, RadiusM * 0.001 + SeaMm * 1e-6 - 0.2));
+    Air.BottomRadiusKm = float(FMath::Max(0.1, RadiusM * 0.001 + SeaMm * 1e-6 - AirBelowGroundM * 0.001));
+    Air.GroundAboveBottomKm = float(AirBelowGroundM * 0.001);
     Air.HeightKm = float(FMath::Clamp(RadiusM * 0.00006, 10.0, 60.0));
     Air.GroundAlbedo = FColor(48, 46, 43);
     Air.Rayleigh = FLinearColor(0.1753f, 0.4096f, 1.f);

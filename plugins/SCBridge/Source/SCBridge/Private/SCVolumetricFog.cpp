@@ -43,7 +43,7 @@ FVector3f FSCFogVolumeAuthored::RampCoefficients() const
     return FVector3f(InverseSpan, -DepthRamp.X * InverseSpan, FMath::Clamp(DepthRamp.Z, 0., 1.));
 }
 
-// Froxel grid and history for crisp near-ship volumetric shafts while a world uses volumetric fog.
+// Shared froxel grid and history while any world uses volumetric fog.
 class FSCVolumetricFogCVars
 {
 public:
@@ -64,16 +64,36 @@ public:
     }
     ~FSCVolumetricFogCVars()
     {
+        if (auto* C = FindGridPixelSize()) C->Unset(ECVF_SetByTemp, Tag());
         Visit([](IConsoleVariable& C, float, bool) { C.Unset(ECVF_SetByTemp, Tag()); });
     }
     UE_NONCOPYABLE(FSCVolumetricFogCVars)
 
+    void SetCoarseGrid(const USCVolumetricFog* Host, bool bCoarse)
+    {
+        if (bCoarse) CoarseGridHosts.Add(Host);
+        else CoarseGridHosts.Remove(Host);
+
+        // The grid is process-wide. Any active low-quality haze takes precedence.
+        const int32 Size = CoarseGridHosts.IsEmpty() ? 8 : 16;
+        if (GridPixelSize == Size) return;
+        GridPixelSize = Size;
+        if (auto* C = FindGridPixelSize())
+            C->Set(Size, EConsoleVariableFlags(ECVF_SetByTemp | ECVF_Set_ReplaceExistingTag), Tag());
+    }
+
 private:
+    TSet<const USCVolumetricFog*> CoarseGridHosts;
+    int32 GridPixelSize = 0;
+
     static FName Tag() { return TEXT("SCVolumetricFog"); }
+    static IConsoleVariable* FindGridPixelSize()
+    {
+        return IConsoleManager::Get().FindConsoleVariable(TEXT("r.VolumetricFog.GridPixelSize"));
+    }
     template <typename F> static void Visit(F Apply)
     {
         const struct { const TCHAR* Name; float Value; bool bInt; } Settings[] = {
-            {TEXT("r.VolumetricFog.GridPixelSize"), 8.f, true},
             {TEXT("r.VolumetricFog.GridSizeZ"), 64.f, true},
             {TEXT("r.VolumetricFog.HistoryWeight"), 0.9f, false},
             {TEXT("r.VolumetricFog.DepthDistributionScale"), 32.f, false},
@@ -152,14 +172,14 @@ void USCVolumetricFog::RefreshStrength(IConsoleVariable*)
 
 bool USCVolumetricFog::IsHazeEnabled() const
 {
-    return !bLowQuality && CVarHaze.GetValueOnGameThread() != 0;
+    return CVarHaze.GetValueOnGameThread() != 0;
 }
 
 void USCVolumetricFog::SetLowQuality(bool bLow)
 {
     if (bLowQuality == bLow) return;
     bLowQuality = bLow;
-    RefreshHaze();
+    Refresh();
 }
 
 void USCVolumetricFog::RefreshHaze(IConsoleVariable*)
@@ -178,7 +198,8 @@ void USCVolumetricFog::RefreshHaze(IConsoleVariable*)
 void USCVolumetricFog::Refresh()
 {
     UWorld* World = GetWorld();
-    if ((!Sky && (Volumes.IsEmpty() || !IsHazeEnabled())) || !World || World->bIsTearingDown)
+    const bool bHasHaze = !Volumes.IsEmpty() && IsHazeEnabled();
+    if ((!Sky && !bHasHaze) || !World || World->bIsTearingDown)
     {
         Release();
         return;
@@ -204,6 +225,7 @@ void USCVolumetricFog::Refresh()
         C->SetVolumetricFogStartDistance(0.f);
         C->SetVolumetricFogNearFadeInDistance(150.f);
     }
+    CVars->SetCoarseGrid(this, bHasHaze && bLowQuality);
 
     const FSCVolumetricFogSky& Fog = Sky ? *Sky : IndoorFog;
     if (!Actor->GetActorLocation().Equals(Fog.Origin, 1.0)) Actor->SetActorLocation(Fog.Origin);
@@ -220,6 +242,7 @@ void USCVolumetricFog::Release()
 {
     if (UWorld* World = GetWorld(); World && !World->bIsTearingDown && Actor.IsValid()) Actor->Destroy();
     Actor.Reset();
+    if (CVars && !CVars.IsUnique()) CVars->SetCoarseGrid(this, false);
     CVars.Reset();
 }
 

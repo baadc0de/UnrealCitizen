@@ -527,6 +527,49 @@ pub unsafe extern "C" fn sc_export_environment_mem(
     }
 }
 
+/// Export the whole body's kit for the archive object-container path `socpak`.
+/// The returned decomposed tar includes `kit.json`. Free it with sc_free_blob.
+/// Same callback, cancellation and failure rules as sc_export_environment_mem.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sc_export_kit(
+    h: *mut sc_handle,
+    socpak: *const c_char,
+    progress: sc_progress_cb,
+    user: *mut c_void,
+    out_tar: *mut sc_blob,
+) -> sc_status {
+    unsafe {
+        run(h, || {
+            let out = output(out_tar, sc_blob::default())?;
+            let socpak = string(socpak)?;
+            if socpak.is_empty() {
+                return Err(boundary::Failure::invalid("empty body archive path"));
+            }
+            let h = handle(h)?;
+            let user_address = user as usize;
+            let cancel = CancelToken::default();
+            let callback_cancel = cancel.clone();
+            h.session.set_progress_callback(progress.map(|cb| {
+                Arc::new(move |fraction: f32, phase: &str| {
+                    let phase = cstring(phase);
+                    if cb(phase.as_ptr(), (fraction.clamp(0.0, 1.0) * 1000.0) as u64, 1000, user_address as *mut c_void) != 0 {
+                        callback_cancel.cancel();
+                    }
+                }) as scviewer_core::ProgressCallback
+            }));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                h.session.export_body_kit_mem(socpak, Some(&cancel))
+            }));
+            h.session.set_progress_callback(None);
+            match result {
+                Ok(bytes) => into_blob(out, bytes?),
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+            Ok(())
+        })
+    }
+}
+
 /// Borrowed error, valid until the next status-returning call on this handle or close.
 /// NULL handle reads thread-local open/argument errors, valid until the next call
 /// on this thread other than sc_last_error. Never free this pointer.

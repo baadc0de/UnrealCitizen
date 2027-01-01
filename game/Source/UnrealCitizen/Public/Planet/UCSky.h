@@ -34,6 +34,8 @@ UNREALCITIZEN_API const FUCSkyPlace& ValleyStandIn();
 UNREALCITIZEN_API FUCSkyWind DefaultWind();
 /** Surface wind at BodyPositionM and Tick. Returns DefaultWind() until ucsim exposes uc-planet::sky::v1 wind_low sample. */
 UNREALCITIZEN_API FUCSkyWind SampleWind(const FVector& BodyPositionM, uint64 Tick);
+/** The air's bottom sphere lies this far under the sea, or under the lowest ground of a dry body. */
+constexpr double AirBelowGroundM = 200;
 /** Air and spin of the generated body used by the planet host. */
 FSCSkyBody GeneratedAir(double RadiusM, int32 SeaMm, bool bAirless);
 UcSkyBody GeneratedSpin(double SunLatitudeRad);

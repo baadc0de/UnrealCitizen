@@ -7,10 +7,12 @@
 #include "GameFramework/Actor.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/App.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/ScopeLock.h"
+#include "RenderingThread.h"
 #include "SCMeshes.h"
 #include "SCRpcJson.h"
 #include "SCTerrainTile.h"
@@ -219,12 +221,13 @@ bool FUCPlanetPipelineWarmup::IsReady()
 
 FUCPlanetTileBuilder::FUCPlanetTileBuilder(AActor* InOwner, TSharedPtr<FUCPlanet> InPlanet, double InBodyRadiusM,
                                            UMaterialInterface* InGroundMaterial, UMaterialInterface* InSeaMaterial,
-                                           TOptional<int32> InSeaMm, uint8 InLeafLevel)
+                                           TOptional<int32> InSeaMm, uint8 InLeafLevel, bool bInUseLayerAtlas)
     : Owner(InOwner)
     , Planet(MoveTemp(InPlanet))
     , BodyRadiusM(InBodyRadiusM)
     , SeaMm(InSeaMm)
     , LeafLevel(InLeafLevel)
+    , bUseLayerAtlas(bInUseLayerAtlas)
     , GroundMaterial(InGroundMaterial)
     , SeaMaterial(InSeaMaterial)
     , bCancelled(MakeShared<std::atomic<bool>>(false))
@@ -283,9 +286,10 @@ void FUCPlanetTileBuilder::LaunchPlainBuild(const FSCPlanetNode& Node,
     TSharedPtr<std::atomic<bool>> CancelRef = bCancelled;
     const double RadiusM = BodyRadiusM;
     const TOptional<int32> TileSeaMm = SeaMm;
+    const bool bPackLayers = bUseLayerAtlas;
 
     UE::Tasks::FTask Task = UE::Tasks::Launch(UE_SOURCE_LOCATION,
-        [PlanetRef, CancelRef, RadiusM, TileSeaMm, Node, bForceFail, Callback = MoveTemp(OnDone)]() mutable {
+        [PlanetRef, CancelRef, RadiusM, TileSeaMm, bPackLayers, Node, bForceFail, Callback = MoveTemp(OnDone)]() mutable {
             const double StartS = FPlatformTime::Seconds();
             FSCPlanetBuiltPayload Payload;
             Payload.Node = Node;
@@ -304,7 +308,9 @@ void FUCPlanetTileBuilder::LaunchPlainBuild(const FSCPlanetNode& Node,
                 {
                     FSCDerivedMesh Derived;
                     FUCPlanetTilePlacement Placement;
-                    if (UCPlanetTileMesh::Describe(UcTile, Posts, RadiusM, Derived, Placement, Payload.Error, TileSeaMm, false) &&
+                    TArray<uint16> PackedLayers;
+                    if (UCPlanetTileMesh::Describe(UcTile, Posts, RadiusM, Derived, Placement, Payload.Error, TileSeaMm, false,
+                                                   bPackLayers ? &PackedLayers : nullptr) &&
                         !CancelRef->load())
                     {
                         TUniquePtr<FSCPlainMeshData> PlainData = FSCMeshes::BuildPlain(Derived, Payload.Error);
@@ -312,6 +318,9 @@ void FUCPlanetTileBuilder::LaunchPlainBuild(const FSCPlanetNode& Node,
                         {
                             if (PlainData->MaterialSlots > 1) UCPlanetSea::SetSectionFlags(*PlainData);
                             Payload.HeightRange = {Placement.MinHeightM, Placement.MaxHeightM};
+                            Payload.LayerPosts = MoveTemp(PackedLayers);
+                            Payload.TileStepM = Placement.StepM;
+                            Payload.TileQuads = Placement.Quads;
                             TSharedPtr<FPlainBuildBox, ESPMode::ThreadSafe> Box =
                                 MakeShared<FPlainBuildBox, ESPMode::ThreadSafe>();
                             Box->PlainData = MoveTemp(PlainData);
@@ -511,8 +520,110 @@ ESCPlanetInstallStatus FUCPlanetTileBuilder::InstallMesh(FSCPlanetBuiltPayload& 
 #endif
 }
 
+void FUCPlanetTileBuilder::InitLayerAtlas(int32 MaxResidentTiles, int32 ExchangeHeadroom)
+{
+    if (!bUseLayerAtlas) return;
+    constexpr int32 PostSide = int32(UC_PLANET_TILE_SIDE) - 2; // 65
+    if (!LayerAtlas.Init(PostSide, MaxResidentTiles, ExchangeHeadroom, Owner.Get(), /*bKeepCpuMirror*/ false))
+    {
+        bUseLayerAtlas = false;
+        return;
+    }
+    if (UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(GroundMaterial.Get()))
+    {
+        LayerAtlas.BindMaterial(*MID);
+    }
+    UE_LOGF(LogUCPlanetTileBuilder, Display, "PLANET_LAYER_ATLAS capacity=%d (%dx%d posts=%d) vram_mib=%.2f",
+            LayerAtlas.GetCapacity(), LayerAtlas.GetCols(), LayerAtlas.GetRows(), PostSide,
+            double(LayerAtlas.GetMemoryBytes()) / (1024.0 * 1024.0));
+}
+
+int32 FUCPlanetTileBuilder::AcquireLayerSlot()
+{
+    return bUseLayerAtlas ? LayerAtlas.Acquire() : INDEX_NONE;
+}
+
+bool FUCPlanetTileBuilder::UploadLayerSlot(int32 Slot, TConstArrayView<uint16> PackedPosts, double* OutMs)
+{
+    if (OutMs) *OutMs = 0.0;
+    if (!bUseLayerAtlas) return false;
+    const double StartS = FPlatformTime::Seconds();
+    const bool bOk = LayerAtlas.Upload(Slot, PackedPosts);
+    if (OutMs) *OutMs = (FPlatformTime::Seconds() - StartS) * 1000.0;
+    return bOk;
+}
+
+bool FUCPlanetTileBuilder::IsLayerSlotFenceComplete(uint64 RetiredComponentHandle, double* OutMs) const
+{
+    const double StartS = FPlatformTime::Seconds();
+    const FRetiredComponent* Found = RetiredComponents.Find(RetiredComponentHandle);
+    const bool bReady = !Found || Found->Fence.IsFenceComplete();
+    if (OutMs) *OutMs = (FPlatformTime::Seconds() - StartS) * 1000.0;
+    return bReady;
+}
+
+bool FUCPlanetTileBuilder::ReleaseLayerSlot(int32 Slot, uint64 RetiredComponentHandle, double* OutMs)
+{
+    if (OutMs) *OutMs = 0.0;
+    if (!bUseLayerAtlas) return true;
+    const double StartS = FPlatformTime::Seconds();
+    FRetiredComponent Ret;
+    const bool bHadRet = RetiredComponents.RemoveAndCopyValue(RetiredComponentHandle, Ret);
+    const bool bReleased = LayerAtlas.Release(Slot, bHadRet ? Ret.Comp.Get() : nullptr);
+    // Prune completed entries left behind by Plain components retired during NaniteUpgrade (whose slot stayed live),
+    // inside the measured time so fence-scan work is accounted for in the frame GT budget.
+    if (RetiredComponents.Num() > 64)
+    {
+        for (auto It = RetiredComponents.CreateIterator(); It; ++It)
+        {
+            if (It->Value.Fence.IsFenceComplete() && !LayerAtlas.IsAllocated(It->Value.LayerSlot))
+            {
+                It.RemoveCurrent();
+            }
+        }
+    }
+    if (OutMs) *OutMs = (FPlatformTime::Seconds() - StartS) * 1000.0;
+    return bReleased;
+}
+
+bool FUCPlanetTileBuilder::ReleaseUnboundLayerSlot(int32 Slot)
+{
+    return !bUseLayerAtlas || LayerAtlas.ReleaseUnbound(Slot);
+}
+
+bool FUCPlanetTileBuilder::BindLayerSlotToComponent(uint64 ComponentHandle, int32 LayerSlot,
+                                                    float TileStepM, int32 TileQuads, double* OutMs)
+{
+    if (OutMs) *OutMs = 0.0;
+    if (!bUseLayerAtlas || LayerSlot == INDEX_NONE || TileStepM <= 0.0f || TileQuads <= 0) return false;
+    FCompRecord* Rec = Components.Find(ComponentHandle);
+    if (!Rec || !Rec->Comp.IsValid()) return false;
+    const double StartS = FPlatformTime::Seconds();
+    const bool bBound = LayerAtlas.BindComponent(LayerSlot, *Rec->Comp.Get(), TileStepM, TileQuads);
+    if (bBound) Rec->LayerSlot = LayerSlot;
+    if (OutMs) *OutMs = (FPlatformTime::Seconds() - StartS) * 1000.0;
+    return bBound;
+}
+
+void FUCPlanetTileBuilder::SetTileCoarseEdges(uint64 ComponentHandle, uint8 CoarseEdgeMask)
+{
+    if (const FCompRecord* Rec = Components.Find(ComponentHandle); Rec && Rec->Comp.IsValid())
+    {
+        FSCTerrainLayerAtlas::SetComponentCoarseEdges(*Rec->Comp.Get(), CoarseEdgeMask);
+    }
+}
+
+void FUCPlanetTileBuilder::FlushLayerAtlasForShutdown()
+{
+    if (!GUsingNullRHI && FApp::CanEverRender())
+    {
+        FlushRenderingCommands();
+    }
+}
+
 uint64 FUCPlanetTileBuilder::RegisterTileComponent(const FSCPlanetNode& Node, uint64 MeshHandle,
-                                                   ESCPlanetTileForm /*Form*/, double* OutMs)
+                                                   ESCPlanetTileForm /*Form*/, double* OutMs,
+                                                   int32 LayerSlot, float TileStepM, int32 TileQuads)
 {
     if (OutMs) *OutMs = 0.0;
     AActor* OwnerActor = Owner.Get();
@@ -534,17 +645,28 @@ uint64 FUCPlanetTileBuilder::RegisterTileComponent(const FSCPlanetNode& Node, ui
                           !Rec->Mesh->GetRenderData()->LODResources[0].Sections.IsEmpty() &&
                           Rec->Mesh->GetRenderData()->LODResources[0].Sections[0].MaterialIndex != 0;
     Comp->SetEvaluateWorldPositionOffset(WpoTier > 0);
-    Comp->SetCustomPrimitiveDataFloat(3, float(WpoTier));
+    static_assert(UCPlanetSea::WaveTierCpd > FSCTerrainLayerAtlas::CpdCoarseEdgesIndex);
+    Comp->SetCustomPrimitiveDataFloat(UCPlanetSea::WaveTierCpd, float(WpoTier));
     if (bPureSea)
     {
         Comp->SetCastShadow(false);
         Comp->SetVisibleInRayTracing(false);
     }
+    int32 BoundSlot = INDEX_NONE;
+    if (bUseLayerAtlas && LayerSlot != INDEX_NONE && TileStepM > 0.0f && TileQuads > 0 &&
+        LayerAtlas.BindComponent(LayerSlot, *Comp, TileStepM, TileQuads))
+    {
+        BoundSlot = LayerSlot;
+    }
+    else
+    {
+        FSCTerrainLayerAtlas::ClearComponentSlot(*Comp);
+    }
     Comp->RegisterComponent();
     if (OutMs) *OutMs = (FPlatformTime::Seconds() - StartS) * 1000.0;
 
     const uint64 CompHandle = NextHandle++;
-    Components.Add(CompHandle, Comp);
+    Components.Add(CompHandle, {Comp, BoundSlot});
     if (bHasSea) SeaComponents.Add(CompHandle);
     return CompHandle;
 }
@@ -560,21 +682,40 @@ bool FUCPlanetTileBuilder::IsComponentProxyReady(const UPrimitiveComponent* Comp
 
 bool FUCPlanetTileBuilder::HasSceneProxy(uint64 ComponentHandle) const
 {
-    const TWeakObjectPtr<UStaticMeshComponent>* Found = Components.Find(ComponentHandle);
-    if (!Found || !Found->IsValid()) return false;
-    return IsComponentProxyReady(Found->Get(), GUsingNullRHI || !FApp::CanEverRender());
+    const FCompRecord* Found = Components.Find(ComponentHandle);
+    if (!Found || !Found->Comp.IsValid()) return false;
+    return IsComponentProxyReady(Found->Comp.Get(), GUsingNullRHI || !FApp::CanEverRender());
 }
 
 void FUCPlanetTileBuilder::DestroyTileComponent(uint64 ComponentHandle, double* OutMs)
 {
     if (OutMs) *OutMs = 0.0;
     SeaComponents.Remove(ComponentHandle);
-    TWeakObjectPtr<UStaticMeshComponent> WeakComp;
-    if (Components.RemoveAndCopyValue(ComponentHandle, WeakComp) && WeakComp.IsValid())
+    FCompRecord Rec;
+    if (Components.RemoveAndCopyValue(ComponentHandle, Rec) && Rec.Comp.IsValid())
     {
         const double StartS = FPlatformTime::Seconds();
-        WeakComp->DestroyComponent();
+        UStaticMeshComponent* Comp = Rec.Comp.Get();
+        if (bUseLayerAtlas && Rec.LayerSlot != INDEX_NONE)
+        {
+            LayerAtlas.UnbindComponent(Rec.LayerSlot, *Comp);
+        }
+        else
+        {
+            FSCTerrainLayerAtlas::ClearComponentSlot(*Comp);
+        }
+        Comp->DestroyComponent();
         if (OutMs) *OutMs = (FPlatformTime::Seconds() - StartS) * 1000.0;
+        if (bUseLayerAtlas && Rec.LayerSlot != INDEX_NONE)
+        {
+            FRetiredComponent& Ret = RetiredComponents.Add(ComponentHandle);
+            Ret.Comp = Comp;
+            Ret.LayerSlot = Rec.LayerSlot;
+            if (!GUsingNullRHI && FApp::CanEverRender())
+            {
+                Ret.Fence.BeginFence();
+            }
+        }
     }
 }
 
@@ -627,8 +768,8 @@ uint32 FUCPlanetTileBuilder::UsedNanitePages() const
 
 const UStaticMeshComponent* FUCPlanetTileBuilder::FindComponent(uint64 ComponentHandle) const
 {
-    const TWeakObjectPtr<UStaticMeshComponent>* Found = Components.Find(ComponentHandle);
-    return (Found && Found->IsValid()) ? Found->Get() : nullptr;
+    const FCompRecord* Found = Components.Find(ComponentHandle);
+    return (Found && Found->Comp.IsValid()) ? Found->Comp.Get() : nullptr;
 }
 
 void FUCPlanetTileBuilder::SetTileFailFilterForTest(TFunction<bool(const FSCPlanetNode&)> Filter)
@@ -723,6 +864,17 @@ void FUCPlanetTileBuilder::AppendStatusJson(const FSCPlanetFactoryStats& S,
     Out.SetNumberField(TEXT("nanite_build_ms_mean"), S.NaniteBuildMsMean);
     Out.SetNumberField(TEXT("tiles_installed_plain"), double(S.TilesInstalledPlain));
     Out.SetNumberField(TEXT("tiles_installed_nanite"), double(S.TilesInstalledNanite));
+
+    // Layer atlas
+    TSharedRef<FJsonObject> LA = MakeShared<FJsonObject>();
+    LA->SetNumberField(TEXT("capacity"), S.LayerAtlasCapacity);
+    LA->SetNumberField(TEXT("allocated"), S.LayerAtlasAllocated);
+    LA->SetNumberField(TEXT("pending_release"), S.LayerAtlasPendingRelease);
+    LA->SetNumberField(TEXT("vram_mib"), double(S.LayerAtlasMemoryBytes) / (1024.0 * 1024.0));
+    LA->SetNumberField(TEXT("uploads"), double(S.LayerUploads));
+    LA->SetNumberField(TEXT("fallbacks"), double(S.LayerAtlasFallbacks));
+    LA->SetNumberField(TEXT("upload_ms_mean"), S.LayerUploadMsMean);
+    Out.SetObjectField(TEXT("layer_atlas"), LA);
 
     // Launch settings & overflows
     Out.SetObjectField(TEXT("launch_settings"), LaunchSettingsJson(LaunchSnap));

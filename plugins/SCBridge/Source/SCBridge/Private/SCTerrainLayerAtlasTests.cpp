@@ -116,27 +116,89 @@ bool FSCTerrainAtlasLifecycleTest::RunTest(const FString&)
     TestEqual(TEXT("full atlas returns INDEX_NONE (caller waits, never aliases)"), Atlas.Acquire(), INDEX_NONE);
     TestEqual(TEXT("free count is 0"), Atlas.GetFreeCount(), 0);
 
-    // A slot cannot be released while its tile component is still registered.
+    // Untracked slot cannot be released with nullptr (prevents bypassing the component check).
+    TestFalse(TEXT("untracked slot refuses null component release"), Atlas.Release(Held[1], nullptr));
+    TestTrue(TEXT("untracked slot still allocated"), Atlas.IsAllocated(Held[1]));
+
+    // A slot cannot be released while any bound component (e.g. Plain or Nanite sharing a slot) is still registered.
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
     if (!TestNotNull(TEXT("test world"), World)) return false;
     World->InitializeActorsForPlay(FURL());
     AActor* Actor = World->SpawnActor<AActor>();
     auto* Comp = NewObject<UStaticMeshComponent>(Actor);
     Actor->SetRootComponent(Comp);
+    // Write planet GroundOffsetX/Y/Z in CPD 0..2 first: BindComponent must NOT wipe them via SetDefaultCustomPrimitiveData!
+    Comp->SetCustomPrimitiveDataFloat(0, 1234.5f);
+    Comp->SetCustomPrimitiveDataFloat(1, 5678.25f);
+    Comp->SetCustomPrimitiveDataFloat(2, 910.75f);
     Comp->RegisterComponent();
-    FSCTerrainLayerAtlas::SetComponentSlot(*Comp, Held[0], 0.75f, 64);
+    TestTrue(TEXT("bind plain component"), Atlas.BindComponent(Held[0], *Comp, 0.75f, 64));
+    TestNearlyEqual(TEXT("CPD 0 GroundOffsetX preserved after BindComponent"), Comp->GetCustomPrimitiveData().Data[0], 1234.5f, 1e-4f);
+    TestNearlyEqual(TEXT("CPD 1 GroundOffsetY preserved after BindComponent"), Comp->GetCustomPrimitiveData().Data[1], 5678.25f, 1e-4f);
+    TestNearlyEqual(TEXT("CPD 2 GroundOffsetZ preserved after BindComponent"), Comp->GetCustomPrimitiveData().Data[2], 910.75f, 1e-4f);
     TestEqual(TEXT("CPD slot written (1-based)"), Comp->GetCustomPrimitiveData().Data[FSCTerrainLayerAtlas::CpdSlotIndex], float(Held[0] + 1));
     TestEqual(TEXT("CPD step written"), Comp->GetCustomPrimitiveData().Data[FSCTerrainLayerAtlas::CpdStepIndex], 0.75f);
     TestEqual(TEXT("CPD quads written"), Comp->GetCustomPrimitiveData().Data[FSCTerrainLayerAtlas::CpdQuadsIndex], 64.0f);
+    FSCTerrainLayerAtlas::SetComponentCoarseEdges(*Comp, 5);
+    TestEqual(TEXT("CPD 6 GroundCoarseEdges written"), Comp->GetCustomPrimitiveData().Data[FSCTerrainLayerAtlas::CpdCoarseEdgesIndex], 5.0f);
+    TestNearlyEqual(TEXT("CPD 0 still preserved after SetComponentCoarseEdges"), Comp->GetCustomPrimitiveData().Data[0], 1234.5f, 1e-4f);
+
+    // Second component (Nanite form) binds to the same slot during overlap.
+    auto* NaniteComp = NewObject<UStaticMeshComponent>(Actor);
+    NaniteComp->SetupAttachment(Comp);
+    NaniteComp->RegisterComponent();
+    TestTrue(TEXT("bind shared Nanite component"), Atlas.BindComponent(Held[0], *NaniteComp, 0.75f, 64));
 
     TestFalse(TEXT("release refused while component is registered"), Atlas.Release(Held[0], Comp));
     TestTrue(TEXT("slot still allocated"), Atlas.IsAllocated(Held[0]));
     TestEqual(TEXT("still full"), Atlas.Acquire(), INDEX_NONE);
 
+    // Unregistering only the plain component must STILL refuse release while NaniteComp is registered.
     Comp->UnregisterComponent();
-    TestTrue(TEXT("release succeeds once component is gone"), Atlas.Release(Held[0], Comp));
+    Atlas.UnbindComponent(Held[0], *Comp);
+    TestEqual(TEXT("pooled/retired component CPD cleared to 0"), Comp->GetCustomPrimitiveData().Data[FSCTerrainLayerAtlas::CpdSlotIndex], 0.0f);
+    TestFalse(TEXT("release refused while shared Nanite sibling is registered"), Atlas.Release(Held[0], Comp));
+    TestTrue(TEXT("slot still allocated for Nanite sibling"), Atlas.IsAllocated(Held[0]));
+
+    NaniteComp->UnregisterComponent();
+    TestTrue(TEXT("release succeeds once every bound component is gone"), Atlas.Release(Held[0], NaniteComp));
     TestFalse(TEXT("slot now free"), Atlas.IsAllocated(Held[0]));
     TestEqual(TEXT("re-acquire returns freed slot"), Atlas.Acquire(), Held[0]);
+
+    // 4-layer equal split [64, 63, 64, 64] must NOT drop the 4th layer or scale the other 3 up.
+    const FSCTerrainPostLayers FourWay = FSCTerrainPostLayers::FromRgba(FColor(64, 63, 64, 64), 77);
+    uint8 Recovered4[4] = {};
+    for (int32 K = 0; K < 4; ++K) Recovered4[FourWay.Id[K]] = FourWay.Weight[K];
+    TestEqual(TEXT("4-layer soil preserved"), int32(Recovered4[0]), 64);
+    TestEqual(TEXT("4-layer scree preserved (no 4th-layer drop)"), int32(Recovered4[1]), 63);
+    TestEqual(TEXT("4-layer rock preserved"), int32(Recovered4[2]), 64);
+    TestEqual(TEXT("4-layer sand preserved"), int32(Recovered4[3]), 64);
+    TestEqual(TEXT("4-layer implicit weight matches"), 255 - int32(FourWay.Weight[0] + FourWay.Weight[1] + FourWay.Weight[2]), int32(FourWay.Weight[3]));
+
+    // Round-trip 4-layer post through PackPosts -> Upload -> SampleCell (reusing Held[0], which was just re-acquired).
+    const int32 Slot4 = Held[0];
+    TArray<FSCTerrainPostLayers> Uniform4;
+    Uniform4.Init(FourWay, 65 * 65);
+    TestTrue(TEXT("upload 4-layer tile"), Atlas.UploadPosts(Slot4, Uniform4));
+    float Sample4[FSCTerrainLayerAtlas::MaxLayers];
+    float Snow4 = 0.f;
+    TestTrue(TEXT("sample 4-layer tile"), Atlas.SampleCell(Slot4, 0.f, 0.f, 1.f, 64, Sample4, Snow4));
+    TestNearlyEqual(TEXT("decoded soil 64/255"), Sample4[0], 64.f / 255.f, 1e-4f);
+    TestNearlyEqual(TEXT("decoded scree 63/255"), Sample4[1], 63.f / 255.f, 1e-4f);
+    TestNearlyEqual(TEXT("decoded rock 64/255"), Sample4[2], 64.f / 255.f, 1e-4f);
+    TestNearlyEqual(TEXT("decoded sand 64/255"), Sample4[3], 64.f / 255.f, 1e-4f);
+    TestNearlyEqual(TEXT("decoded snow 77/255"), Snow4, 77.f / 255.f, 1e-4f);
+
+    // Multi-layer (>4) projection keeps the 4 largest weights and scales only those 4 to sum to 255.
+    const uint8 EightLayers[8] = {10, 5, 80, 0, 120, 40, 20, 0};
+    const FSCTerrainPostLayers Multi = FSCTerrainPostLayers::FromLayerWeights(MakeArrayView(EightLayers, 8), 99);
+    TestEqual(TEXT("top-4 id 0 (largest)"), int32(Multi.Id[0]), 4);
+    TestEqual(TEXT("top-4 id 1"), int32(Multi.Id[1]), 2);
+    TestEqual(TEXT("top-4 id 2"), int32(Multi.Id[2]), 5);
+    TestEqual(TEXT("top-4 id 3 (4th largest)"), int32(Multi.Id[3]), 6);
+    TestEqual(TEXT("top-4 weights sum to 255"),
+              int32(Multi.Weight[0]) + int32(Multi.Weight[1]) + int32(Multi.Weight[2]) + int32(Multi.Weight[3]), 255);
+    TestEqual(TEXT("snow preserved"), int32(Multi.Snow), 99);
 
     World->DestroyWorld(false);
     return !HasAnyErrors();
@@ -180,23 +242,48 @@ bool FSCTerrainAtlasBordersTest::RunTest(const FString&)
             AddError(FString::Printf(TEXT("same-size snow mismatch at y=%.1f"), Ym));
     }
 
-    // 2. Different-size (2:1 LOD) neighbours: coarse tile (32 m, step 2 m) at X in [-32, 0] meeting
-    //    fine child tile (16 m, step 1 m) at X in [0, 16], Y in [0, 16]. At every shared coarse post Y = 0, 2, ..., 16,
-    //    both tiles must return identical weights.
-    const int32 CoarseSlot = Fill2DTile(-16.0, 0.0, 2.0);
-    const int32 FineSlot = Fill2DTile(+8.0, +8.0, 1.0);
-    for (int32 YPost = 0; YPost <= 8; ++YPost)
+    // 2. Different-size (2:1 LOD) neighbours on 4-layer ground (soil, scree, rock, sand all meeting with sharp
+    //    nonlinear variation at odd posts): with CoarseEdgeMask bit 0 (-X) set on the fine tile, both sides must
+    //    agree within 2/255 at even posts, odd posts, AND fractional points between posts.
+    auto EvalSharp4Layer = [](double Xm, double Ym) -> FSCTerrainPostLayers {
+        // Nonlinear bump peaking at odd Y posts so unblended odd posts diverge sharply from coarse linear interp.
+        const double Bump = 0.5 + 0.5 * FMath::Sin(Ym * PI * 0.5) * FMath::Sin(Ym * PI * 0.5);
+        const float R0 = float(0.25 + 0.30 * Bump);
+        const float R1 = float(0.25 + 0.15 * FMath::Cos(Ym * 0.7 + Xm * 0.1));
+        const float R2 = float(0.25 + 0.25 * (1.0 - Bump));
+        const float R3 = float(0.25 + 0.10 * FMath::Sin(Ym * 0.4));
+        const float Sum = R0 + R1 + R2 + R3;
+        const uint8 W0 = uint8(FMath::RoundToInt(255.f * R0 / Sum));
+        const uint8 W1 = uint8(FMath::RoundToInt(255.f * R1 / Sum));
+        const uint8 W2 = uint8(FMath::RoundToInt(255.f * R2 / Sum));
+        const uint8 W3 = uint8(255 - FMath::Min(255, int32(W0) + int32(W1) + int32(W2)));
+        return FSCTerrainPostLayers::FromRgba(FColor(W0, W1, W2, W3), uint8(FMath::Clamp(int32(Bump * 200.0), 0, 255)));
+    };
+    auto FillSharpTile = [&](double CentreXm, double CentreYm, double StepM) -> int32 {
+        const int32 Slot = Atlas.Acquire();
+        TArray<FSCTerrainPostLayers> Posts;
+        Posts.SetNumUninitialized(PostSide * PostSide);
+        for (int32 Y = 0; Y < PostSide; ++Y)
+            for (int32 X = 0; X < PostSide; ++X)
+                Posts[Y * PostSide + X] = EvalSharp4Layer(CentreXm + (X - Quads * 0.5) * StepM,
+                                                          CentreYm + (Y - Quads * 0.5) * StepM);
+        TestTrue(TEXT("upload 4-layer LOD tile"), Atlas.UploadPosts(Slot, Posts));
+        return Slot;
+    };
+    const int32 CoarseSlot = FillSharpTile(-16.0, 0.0, 2.0);
+    const int32 FineSlot = FillSharpTile(+8.0, +8.0, 1.0);
+    for (int32 Step = 0; Step <= 64; ++Step)
     {
-        const float WorldY = YPost * 2.0f; // shared posts in [0, 16]
+        const float WorldY = Step * 0.25f; // covers even posts (0,2..16), odd posts (1,3..15), and 0.25m sub-post points!
         float WC[FSCTerrainLayerAtlas::MaxLayers], WF[FSCTerrainLayerAtlas::MaxLayers];
         float SnowC = 0, SnowF = 0;
-        TestTrue(TEXT("sample coarse"), Atlas.SampleCell(CoarseSlot, +16.0f, WorldY, 2.0f, Quads, WC, SnowC));
-        TestTrue(TEXT("sample fine"), Atlas.SampleCell(FineSlot, -8.0f, WorldY - 8.0f, 1.0f, Quads, WF, SnowF));
-        for (int32 L = 0; L < FSCTerrainLayerAtlas::MaxLayers; ++L)
-            if (FMath::Abs(WC[L] - WF[L]) > 1e-5f)
-                AddError(FString::Printf(TEXT("2:1 LOD edge mismatch at post y=%.1f layer=%d: %.5f vs %.5f"), WorldY, L, WC[L], WF[L]));
-        if (FMath::Abs(SnowC - SnowF) > 1e-5f)
-            AddError(FString::Printf(TEXT("2:1 LOD snow mismatch at post y=%.1f"), WorldY));
+        TestTrue(TEXT("sample coarse"), Atlas.SampleCell(CoarseSlot, +16.0f, WorldY, 2.0f, Quads, WC, SnowC, 0));
+        TestTrue(TEXT("sample fine with -X coarse mask"), Atlas.SampleCell(FineSlot, -8.0f, WorldY - 8.0f, 1.0f, Quads, WF, SnowF, /*CoarseEdgeMask*/ 1));
+        for (int32 L = 0; L < 4; ++L)
+            if (FMath::Abs(WC[L] - WF[L]) > 2.0f / 255.0f)
+                AddError(FString::Printf(TEXT("2:1 LOD 4-layer edge mismatch at y=%.2f layer=%d: %.5f vs %.5f"), WorldY, L, WC[L], WF[L]));
+        if (FMath::Abs(SnowC - SnowF) > 2.0f / 255.0f)
+            AddError(FString::Printf(TEXT("2:1 LOD snow mismatch at y=%.2f: %.5f vs %.5f"), WorldY, SnowC, SnowF));
     }
 
     // 3. Across a cube-face edge: use SCPlanetLattice::StepNode from Face 0's rightmost tile onto the neighbouring face.

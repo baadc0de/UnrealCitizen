@@ -17,12 +17,17 @@ struct UNREALCITIZEN_API FUCPlanetTilePlacement
     /** Rendered surface height range in metres above the reference sphere, before skirts. */
     double MinHeightM = 0.0;
     double MaxHeightM = 0.0;
+    /** Surface grid spacing (metres) and quad count along one side (for FSCTerrainLayerAtlas CPD). */
+    float StepM = 0.0f;
+    int32 Quads = 0;
 };
 
 namespace UCPlanetTileMesh
 {
-/** Convert UcTile and Posts (UC_PLANET_TILE_POSTS entries) into FSCDerivedMesh and Placement. Any thread. */
+/** Convert UcTile and Posts (UC_PLANET_TILE_POSTS entries) into FSCDerivedMesh, Placement, and optionally
+ *  worker-packed layer posts (OutPackedLayers, empty for pure-sea tiles). Any thread. */
 UNREALCITIZEN_API bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, double BodyRadiusM,
                                 FSCDerivedMesh& OutMesh, FUCPlanetTilePlacement& OutPlacement, FString& OutError,
-                                TOptional<int32> SeaMm = {}, bool bEnableNanite = false);
+                                TOptional<int32> SeaMm = {}, bool bEnableNanite = false,
+                                TArray<uint16>* OutPackedLayers = nullptr);
 } // namespace UCPlanetTileMesh

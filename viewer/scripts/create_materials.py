@@ -2023,6 +2023,7 @@ def ground_master():
         AtlasSlot=g.primitive_scalar("GroundAtlasSlot", 3, 0.0, "Layers"),
         TileStepM=g.primitive_scalar("GroundTileStepM", 4, 1.0, "Layers"),
         TileQuads=g.primitive_scalar("GroundTileQuads", 5, 64.0, "Layers"),
+        CoarseEdges=g.primitive_scalar("GroundCoarseEdges", 6, 0.0, "Layers"),
         AtlasCols=g.scalar("GroundAtlasCols", 1.0, "Layers"),
         AtlasPostSide=g.scalar("GroundAtlasPostSide", 65.0, "Layers"),
         MediumStrength=g.scalar("MediumNormalStrength", 0.0, "Layers"),
@@ -2155,8 +2156,8 @@ def planet_sea_master():
     fade_end = g.vector("WaveFadeEndM", tuple(SEA_CONSTANTS["fade_end"]), "Sea")
     sun_dir = g.vector("SunDirection", (0.0, 0.0, 1.0), "Sea")
     sun_lux = g.scalar("SunLux", 100000.0, "Sea")
-    # Slot 3 (slots 0..2 belong to SCTerrainTile::SetUpPlanet): WPO tier 0..3 (0=none, 1=long, 2=long+mid, 3=all).
-    wave_enable = g.primitive_scalar("SeaWaveEnable", 3, 3.0, "Sea")
+    # Keep the WPO tier after the ground offset and layer atlas slots.
+    wave_enable = g.primitive_scalar("SeaWaveEnable", SEA_CONSTANTS["wave_tier_cpd"], 3.0, "Sea")
 
     default_array = unreal.load_asset(TEX + "/T_SC_GroundSmoothHeightDefault")
     def field(name, texture=default_array):

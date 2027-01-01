@@ -170,12 +170,12 @@ FVector2d CellUV(const SCSeaSpectrum::FCell& Cell, uint64 Seed, int32 Cascade)
 
 FLinearColor Bilinear(const TArray<FFloat16Color>& Field, const FVector2d& UV)
 {
-    constexpr int32 Side = SCSeaSpectrum::Side;
-    const FIntPoint Grid(FMath::FloorToInt(UV.X * Side), FMath::FloorToInt(UV.Y * Side));
-    const float X = float(UV.X * Side - Grid.X);
-    const float Y = float(UV.Y * Side - Grid.Y);
+    constexpr int32 FieldSide = SCSeaSpectrum::Side;
+    const FIntPoint Grid(FMath::FloorToInt(UV.X * FieldSide), FMath::FloorToInt(UV.Y * FieldSide));
+    const float X = float(UV.X * FieldSide - Grid.X);
+    const float Y = float(UV.Y * FieldSide - Grid.Y);
     const auto At = [&Field](int32 U, int32 V) {
-        const FFloat16Color& H = Field[(V & (Side - 1)) * Side + (U & (Side - 1))];
+        const FFloat16Color& H = Field[(V & (FieldSide - 1)) * FieldSide + (U & (FieldSide - 1))];
         return FLinearColor(H.R.GetFloat(), H.G.GetFloat(), H.B.GetFloat(), H.A.GetFloat());
     };
     return FMath::Lerp(FMath::Lerp(At(Grid.X, Grid.Y), At(Grid.X + 1, Grid.Y), X),

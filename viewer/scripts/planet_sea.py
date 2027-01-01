@@ -15,6 +15,7 @@ def _constants(name):
 
 SEA_CONSTANTS = {
     "max_wpo_cm": _constants("MaxWpoDisplacementCm")[0],
+    "wave_tier_cpd": int(_constants("WaveTierCpd")[0]),
     "fade_start": _constants("DefaultFadeStartM"),
     "fade_end": _constants("DefaultFadeEndM"),
 }

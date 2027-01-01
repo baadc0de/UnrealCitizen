@@ -10,6 +10,7 @@ namespace UCPlanetSea
 inline constexpr float MaxWpoDisplacementCm = 800.f;
 inline constexpr float ShallowDepthCapRatio = 0.55f;
 inline constexpr int32 WpoBandCount = 3;
+inline constexpr int32 WaveTierCpd = 7;
 inline constexpr float DefaultFadeStartM[WpoBandCount] = {220.f, 120.f, 60.f};
 inline constexpr float DefaultFadeEndM[WpoBandCount] = {380.f, 210.f, 110.f};
 inline constexpr float ShallowDepthM[WpoBandCount] = {16.f, 7.f, 2.5f};

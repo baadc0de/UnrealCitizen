@@ -379,9 +379,9 @@ fn average(samples: [PaintTexel; 4]) -> PaintTexel {
     }
 }
 
-const PALETTE_JSON: &str = include_str!("../../../viewer/scripts/planet_palette.json");
+const PALETTE_JSON: &str = include_str!("../planet_palette.json");
 
-/// BLAKE3 digest of the shared planet colour table (`viewer/scripts/planet_palette.json`).
+/// BLAKE3 digest of the shared planet colour table (`crates/uc-planet/planet_palette.json`).
 pub fn palette_digest() -> [u8; 32] {
     *blake3::hash(PALETTE_JSON.as_bytes()).as_bytes()
 }
