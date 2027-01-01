@@ -7,6 +7,7 @@
 #include "SCTerrainLayerAtlas.h"
 #include "SCTerrainTile.h"
 #include "SCVehicle.h"
+#include "Async/ParallelFor.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/StaticMesh.h"
@@ -127,6 +128,14 @@ struct FKitMesh
     float BaseCm = 0, InvHeightCm = 0;
 };
 
+struct FPreparedTile
+{
+    FSCTerrainTile Tile;
+    FSCDerivedMesh Geometry;
+    FString Error;
+    bool bNear = false;
+};
+
 struct FBuild
 {
     TSharedPtr<FSCTarPackageSource> Source;
@@ -142,6 +151,23 @@ struct FBuild
     int32 Instances = 0;
     int64 TarBytes = 0;
     double ScatterMs = 0, ArraysMs = 0;
+
+    TArray<FPreparedTile> PrepareTiles(const FSCExportProgress& Progress) const
+    {
+        TArray<FPreparedTile> Result;
+        Result.SetNum(Tiles.Num());
+        ParallelFor(Tiles.Num(), [&](int32 Index) {
+            if (Progress.IsCancelRequested()) return;
+            const FIntVector& Key = Tiles[Index];
+            FPreparedTile& Out = Result[Index];
+            Out.bNear = Key.Z < 2;
+            Out.Tile = Grids[Key.Z].Tile(Key.X, Key.Y, Out.bNear ? &Grids[Key.Z + 1] : nullptr);
+            if (!SCTerrainTile::Describe(Out.Tile, Out.Geometry, Out.Error) ||
+                (Out.bNear && !FSCMeshes::DeriveCollision(Out.Geometry, Out.Error)))
+                if (Out.Error.IsEmpty()) Out.Error = TEXT("could not prepare terrain tile");
+        });
+        return Result;
+    }
 
     bool Read(FSCPackageBytes Tar)
     {
@@ -338,6 +364,9 @@ private:
             Options.ProcessedCache = Cache;
             Options.CacheArchiveBuild = BuildId;
             Import = ISCImporting::Get()->NewJob(*Data->Source, Options, Data->Source);
+            PrepareTiles = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Build = Data, Progress = Progress] {
+                return Build->PrepareTiles(*Progress);
+            }, UE::Tasks::ETaskPriority::BackgroundNormal);
         }
         if (Import)
         {
@@ -354,12 +383,18 @@ private:
             if (!Place.IsValid()) return false;
             if (!SetUp(Error)) return false;
         }
+        if (PrepareTiles.IsValid())
+        {
+            if (!PrepareTiles.IsCompleted()) return true;
+            PreparedTiles = MoveTemp(PrepareTiles.GetResult());
+            PrepareTiles = {};
+        }
         const double Until = FPlatformTime::Seconds() + TickBudget;
         do
         {
             if (TileIndex < Data->Tiles.Num())
             {
-                if (!PlaceTile(Data->Tiles[TileIndex++], Error)) return false;
+                if (!PlaceTile(MoveTemp(PreparedTiles[TileIndex++]), Error)) return false;
             }
             else if (GroupIndex < Groups.Num())
             {
@@ -376,6 +411,7 @@ private:
                     Data->bCacheHit, FPlatformTime::Seconds() - StartTime, Data->TarBytes, TileIndex, GroupIndex, Data->Instances,
                     Data->ScatterMs, Data->Arrays.Edge, Data->Arrays.Slices, Data->ArraysMs);
                 Data.Reset();
+                PreparedTiles.Reset();
                 Parts.Reset();
                 break;
             }
@@ -410,16 +446,14 @@ private:
         return true;
     }
 
-    bool PlaceTile(const FIntVector& Key, FString& Error)
+    bool PlaceTile(FPreparedTile Prepared, FString& Error)
     {
-        const bool bNear = Key.Z < 2;
-        const FSCTerrainTile Tile = Data->Grids[Key.Z].Tile(Key.X, Key.Y, bNear ? &Data->Grids[Key.Z + 1] : nullptr);
-        FSCDerivedMesh Geometry;
+        if (!Prepared.Error.IsEmpty()) { Error = MoveTemp(Prepared.Error); return false; }
+        const FSCTerrainTile& Tile = Prepared.Tile;
+        const bool bNear = Prepared.bNear;
         FSCMeshBuildStats Stats;
-        if (!SCTerrainTile::Describe(Tile, Geometry, Error)) return false;
-        if (bNear && !FSCMeshes::DeriveCollision(Geometry, Error)) return false;
         // Use the same direct geometry upload in editor and packaged viewers.
-        UStaticMesh* Mesh = FSCMeshes::Instantiate(Geometry, Place.Get(), NAME_None, bNear, GroundMaterial.Get(), Stats, Error, /*bCoarseProxy*/ true);
+        UStaticMesh* Mesh = FSCMeshes::Instantiate(Prepared.Geometry, Place.Get(), NAME_None, bNear, GroundMaterial.Get(), Stats, Error, /*bCoarseProxy*/ true);
         if (!Mesh) return false;
         const int32 Slot = Atlas.Acquire();
         if (Slot == INDEX_NONE || !Atlas.UploadTile(Slot, Tile)) { Error = TEXT("could not upload ground layers"); return false; }
@@ -488,6 +522,8 @@ private:
     FString BuildId, Phase;
     TSharedRef<FSCExportProgress, ESPMode::ThreadSafe> Progress = MakeShared<FSCExportProgress, ESPMode::ThreadSafe>();
     UE::Tasks::TTask<TSharedPtr<FBuild>> Prepare;
+    UE::Tasks::TTask<TArray<FPreparedTile>> PrepareTiles;
+    TArray<FPreparedTile> PreparedTiles;
     TSharedPtr<FBuild> Data;
     TSharedPtr<ISCImportJob> Import;
     TWeakObjectPtr<ASCVehicle> Place;
