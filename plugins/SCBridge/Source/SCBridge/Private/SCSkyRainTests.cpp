@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Engine/Texture.h"
 #include "SCSky.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialExpressionCustom.h"
@@ -50,6 +51,9 @@ bool FSCSkyCanopyRainTest::RunTest(const FString&)
     TestTrue(TEXT("canopy samples the generated lens atlas after the roof check"),
         Atlas && GetNameSafe(Atlas->Texture) == TEXT("T_SC_CanopyBeads") &&
         Code.Find(TEXT("Beads.Sample")) > Code.Find(TEXT("if (depth - roof > Bias) return 0")));
+    const int32 TrimGuard = Code.Find(TEXT("if (clearance < 25) return 0"));
+    TestTrue(TEXT("trim close behind the glass suppresses wet optics"),
+        TrimGuard != INDEX_NONE && TrimGuard < Code.Find(TEXT("Beads.Sample")));
 #endif
     return true;
 }

@@ -996,7 +996,7 @@ def check_ported(ported):
             raise RuntimeError(f"{name}: the game shader changed since the port was written; re-derive the graph")
 
 
-def glass_refraction(g, normal, lens_offset):
+def glass_refraction(g, normal, lens_offset, scene_z, pixel_z):
     """The glass refraction look (viewer, not the game's; WP-U3b.md section 14.10): the master's Refraction input, a 2D offset
     for UE's distortion pass (GLASS_REFRACTION_OFFSET, shortened by GLASS_REFRACTION_GUARD from three scene-depth probes along it).
     GlassRefractionLook (master default 1: on, the shipped look; 0 only through the session diagnostic sc.Look.GlassRefraction 0)
@@ -1004,7 +1004,6 @@ def glass_refraction(g, normal, lens_offset):
     distortion, WP-E1 E1-8) are set per instance from the owner's profiles (SCLook.h), IOR and thickness are master defaults
     (WP-U3b.md section 14.10)."""
     f2, f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT2, unreal.CustomMaterialOutputType.CMOT_FLOAT3
-    scene_z, pixel_z = (g.node(unreal.MaterialExpressionSceneDepth), ""), (g.node(unreal.MaterialExpressionPixelDepth), "")
     offset = g.custom(GLASS_REFRACTION_OFFSET, f3,
                       Look=g.scalar("GlassRefractionLook", 1.0, "Look"), Strength=g.scalar("GlassRefractionStrength", 1.0, "Look"),
                       IOR=g.scalar("GlassRefractionIOR", 1.5, "Look"), Thickness=g.scalar("GlassRefractionThickness", 1.5, "Look"),
@@ -1052,6 +1051,9 @@ OutGlint = 0;
 return 0;
 #endif
 [branch] if (Amount <= 0.001 || Active <= 0.5 || Axis < 0.5) return 0;
+// Some panes overlap the trim. Keep the optical effect over the open part of the window.
+float clearance = SceneZ - PixelZ;
+[branch] if (clearance < 25) return 0;
 
 float3 Rel = WSSubtractDemote(GetWorldPosition(Parameters), WSPromote(OriginHi)) - OriginLo;
 float2 uv = float2(dot(Rel, Right), dot(Rel, Forward)) * InvWidth + 0.5;
@@ -1081,7 +1083,7 @@ float fast = smoothstep(90, 160, Run.w);
 float3 localUp = WSMultiplyVector(Up, GetWorldToLocal(Parameters));
 float2 paneUp = Axis < 1.5 ? localUp.yz : (Axis < 2.5 ? localUp.zx : localUp.xy);
 float pixel = max(length(ddx(p)), length(ddy(p)));
-float focus = 1 - smoothstep(0.14, 0.65, pixel);
+float focus = (1 - smoothstep(0.14, 0.65, pixel)) * smoothstep(25, 78, clearance);
 
 // Rotate the run cells away from the pane axes. Seeds keep each path and release time distinct.
 float2 cellX = float2(0.808, 0.589);
@@ -1101,7 +1103,7 @@ float lane = dot(d, side) - bend;
 float headWidth = lerp(0.40, 0.70, seed.y) * lerp(1, 0.62, fast);
 float2 headPos = float2(lane, along * lerp(0.92, 0.54, moving)) / headWidth;
 float head = 1 - smoothstep(0.51, 1, length(headPos));
-float span = lerp(3.8, 6.7, seed.z) * lerp(1, 1.85, fast);
+float span = lerp(5.4, 8.8, seed.z) * lerp(1, 1.55, fast);
 float wake = smoothstep(-span, -span * 0.4, along) * (1 - smoothstep(-0.38, 0.04, along));
 float sweep = 1 - smoothstep(headWidth * 0.77, headWidth * 1.19, abs(lane));
 float trail = wake * (1 - smoothstep(headWidth * 0.15, headWidth * lerp(0.65, 0.28, fast), abs(lane)));
@@ -1124,7 +1126,7 @@ beadMask *= 1 - 0.91 * recovery * wake * sweep * smoothstep(0.06, 0.28, rank);
 float2 beadRadial = (beadData.x * 2 - 1) * cellY - (beadData.y * 2 - 1) * cellX;
 float2 headRadial = side * headPos.x + dir * headPos.y;
 float2 lens = -beadRadial * beadMask - headRadial * head * runVisible;
-lens += side * clamp(-lane / headWidth, -1, 1) * trail * runVisible * lerp(0.075, 0.35, fast);
+lens += side * clamp(-lane / headWidth, -1, 1) * trail * runVisible * lerp(0.14, 0.49, fast);
 float3 localLens = Axis < 1.5 ? float3(0, lens) : (Axis < 2.5 ? float3(lens.y, 0, lens.x) : float3(lens, 0));
 float3 viewLens = TransformWorldVectorToView(WSMultiplyVector(localLens, GetLocalToWorld(Parameters)));
 float2 clipScale = float2(1, -ResolvedView.ViewToClip[1][1] / ResolvedView.ViewToClip[0][0]);
@@ -1139,7 +1141,8 @@ paneUp *= rsqrt(max(dot(paneUp, paneUp), 0.01));
 float2 litSide = 1 - smoothstep(-0.56, 0.27, float2(dot(beadRadial, paneUp), dot(headRadial, paneUp)));
 float2 body = focus * float2(beadMask, head * runVisible);
 OutWater = dot(body, lerp(0.05, 0.54, 1 - litSide));
-OutGlint = dot(body, 0.075 * litSide);
+float track = trail * runVisible * focus;
+OutGlint = dot(body, 0.064 * litSide) + 0.018 * track;
 return float4(viewLens.xy * clipScale * (0.041 * focus), lensWeight, smoothstep(0.001, 0.18, Amount));
 """
 
@@ -1177,7 +1180,7 @@ def canopy_atlas(name, make_png, mipmaps):
     return texture
 
 
-def canopy_rain(g):
+def canopy_rain(g, scene_z, pixel_z):
     run = (g.node(unreal.MaterialExpressionVectorParameter, parameter_name="CanopyRun",
                   default_value=unreal.LinearColor(0, 0, 0, 0), use_custom_primitive_data=True,
                   primitive_data_index=28), "RGBA")
@@ -1194,6 +1197,7 @@ def canopy_rain(g):
     f4 = unreal.CustomMaterialOutputType.CMOT_FLOAT4
     lens_offset = g.custom(CANOPY_RAIN, f4, outputs=(("OutWater", f1), ("OutGlint", f1)),
                      Amount=weather("CanopyWetness"), Active=weather("ShelterActive"), Axis=g.primitive_scalar("CanopyAxis", 32, 0),
+                     SceneZ=scene_z, PixelZ=pixel_z,
                      OriginHi=weather("ShelterOriginHi", True), OriginLo=weather("ShelterOriginLo", True),
                      Run=run, Clock=weather("WeatherTime"), Shelter=shelter,
                      Beads=atlas("T_SC_CanopyBeads", beads_png, True), Runs=atlas("T_SC_CanopyRuns", runs_png, False),
@@ -1219,7 +1223,8 @@ def glass_master():
     uv = glass_uv(g)
     g.last_uv = uv
     normal = (g.texture("NormalGlossMap", g.flat_normal, ST.SAMPLERTYPE_NORMAL, uv), "RGB")
-    water, glint, lens_offset = canopy_rain(g)
+    scene_z, pixel_z = (g.node(unreal.MaterialExpressionSceneDepth), ""), (g.node(unreal.MaterialExpressionPixelDepth), "")
+    water, glint, lens_offset = canopy_rain(g, scene_z, pixel_z)
     f1, f3 = unreal.CustomMaterialOutputType.CMOT_FLOAT1, unreal.CustomMaterialOutputType.CMOT_FLOAT3
     height, transmittance, height_map, use_height_map = glass_optics(g, uv)
     # Fresnel: the game's lerp(Reflectance, 1, Schlick) (F0 = SpecularColor, F90 = 1); under %THIN_FILM (UseThinFilm)
@@ -1272,7 +1277,7 @@ def glass_master():
     # of field is on (behind the focus distance) is drawn into the scene colour first, so the distortion moves its own surface too
     # (WP-U3b.md section 14.10, limits).
     g.m.set_editor_property("refraction_method", unreal.RefractionMode.RM_2D_OFFSET)
-    g.out(*g.mul(glass_refraction(g, normal, lens_offset), g.mul(coverage, g.one_minus(print_alpha))), MP.MP_REFRACTION)
+    g.out(*g.mul(glass_refraction(g, normal, lens_offset, scene_z, pixel_z), g.mul(coverage, g.one_minus(print_alpha))), MP.MP_REFRACTION)
     return g.save()
 
 
@@ -3455,7 +3460,10 @@ float background = dot(SceneColor.rgb, float3(0.2126, 0.7152, 0.0722));
 float grayRain = graySky * min(0.15, illumination / max(integral, 0.001));
 float shaftOpacity = 0.76 * (1 - exp2(-1.35 * Rain * integral));
 [branch] if (DepthCm > 1e7)
-    return lerp(SceneColor.rgb, min(grayRain, 0.59 * background).xxx, shaftOpacity);
+{
+    float3 skyBehind = lerp(SceneColor.rgb, background.xxx, smoothstep(0.04, 0.35, shaftOpacity));
+    return lerp(skyBehind, min(grayRain, 0.59 * background).xxx, shaftOpacity);
+}
 
 // Unresolved rain between the shafts also reduces visibility along rays ending on terrain.
 float veilDistance = max(0, distance - 0.08);
