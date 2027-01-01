@@ -538,7 +538,9 @@ TSharedRef<SWidget> SSCViewerPicker::MakeSunPanel()
         })]
         + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
         [
-            SNew(SButton).ButtonStyle(&FlatButton()).OnClicked_Lambda([Weak = Subsystem] {
+            SNew(SButton).ButtonStyle(&FlatButton())
+            .ToolTipText(LOCTEXT("CloudQualityTip", "Low reduces cloud detail and uses a coarser fog grid for authored haze."))
+            .OnClicked_Lambda([Weak = Subsystem] {
                 const auto* S = USCViewerSettings::Get();
                 if (auto* Viewer = Weak.Get())
                     Viewer->SetWeather(FSCOutdoors::ParseWeather(S->OutdoorsWeather).Get(ESCSkyWeather::Clear), !S->bLowCloudQuality, true);
