@@ -48,17 +48,18 @@ pub struct Post {
     pub height_mm: i32,
 }
 
-/// A standing water surface above the reference sphere, in millimetres.
+/// A water surface above the reference sphere, in millimetres.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WaterLevel {
     Sea(i32),
     Lake(i32),
+    Marsh(i32),
 }
 
 impl WaterLevel {
     pub fn level_mm(self) -> i32 {
         match self {
-            Self::Sea(level) | Self::Lake(level) => level,
+            Self::Sea(level) | Self::Lake(level) | Self::Marsh(level) => level,
         }
     }
 }
@@ -234,26 +235,33 @@ impl Planet {
         self.height(place, self.k)
     }
 
-    /// Standing water above the ground at a body-frame direction.
+    /// Water above the ground at a body-frame direction.
     pub fn water_at(&self, direction: [f64; 3]) -> Option<WaterLevel> {
         self.height_and_water_at(direction).1
     }
 
-    /// Sample the ground and its standing water at the finest detail.
+    /// Sample the ground and its water surface at the finest detail.
     pub fn height_and_water_at(&self, direction: [f64; 3]) -> (i32, Option<WaterLevel>) {
         let place = lattice::place(direction, self.body.radius_m);
-        let height = self.height(place, self.k);
-        let lake = self.ground.lake_level(place).map(|h| self.scale_height(h));
-        (height, self.standing_water(height, lake))
+        let (height, lake, marsh) = self.ground.water_post(place, REFERENCE_DETAIL);
+        let [lake, marsh] =
+            [lake, marsh].map(|level| level.map(|h| self.scale_height(i64::from(h))));
+        let height = self.scale_height(height);
+        (height, self.standing_water(height, lake, marsh))
     }
 
-    fn standing_water(&self, height: i32, lake: Option<i32>) -> Option<WaterLevel> {
+    fn standing_water(
+        &self,
+        height: i32,
+        lake: Option<i32>,
+        marsh: Option<i32>,
+    ) -> Option<WaterLevel> {
         if let Some(level) = lake.filter(|&level| height < level) {
             Some(WaterLevel::Lake(level))
         } else if height < self.body.sea_mm {
             Some(WaterLevel::Sea(self.body.sea_mm))
         } else {
-            None
+            marsh.filter(|&level| height < level).map(WaterLevel::Marsh)
         }
     }
 
@@ -508,7 +516,7 @@ mod pin {
         let posts = hash.finalize();
         assert_eq!(
             posts.to_hex().as_str(),
-            "eb1afc4d11a8dbfd145432b0c9a806041a8359be503c36b2077ccf724da21cb5"
+            "6c9f62ed859764406d2b25388a74767e6674726c83137e56c9bde2945bc59f6b"
         );
     }
 }

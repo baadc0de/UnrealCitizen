@@ -104,7 +104,12 @@ pub(super) fn coast(planet: &Planet, cuts: &Path, mode: &str) -> Result<(), Box<
         }
         for y in 0..48 {
             for x in 0..48 {
-                let [a, b, c, d] = [cell[y][x], cell[y][x + 1], cell[y + 1][x], cell[y + 1][x + 1]];
+                let [a, b, c, d] = [
+                    cell[y][x],
+                    cell[y][x + 1],
+                    cell[y + 1][x],
+                    cell[y + 1][x + 1],
+                ];
                 if a.min(b).min(c).min(d) >= 0 || a.max(b).max(c).max(d) < 0 {
                     continue;
                 }
@@ -141,18 +146,15 @@ fn fits(planet: &Planet, at: PostAddr) -> bool {
         return false;
     }
     let h = |x: i32, y: i32| {
-        planet
-            .post(
-                PostAddr::new(
-                    BODY.id,
-                    face,
-                    k,
-                    (i as i32 + x) as u32,
-                    (j as i32 + y) as u32,
-                ),
-                k,
-            )
-            .height_mm
+        let at = PostAddr::new(
+            BODY.id,
+            face,
+            k,
+            (i as i32 + x) as u32,
+            (j as i32 + y) as u32,
+        );
+        let (height, water) = planet.height_and_water_at(at.direction());
+        if water.is_some() { BODY.sea_mm } else { height }
     };
     let center = h(0, 0);
     center > 0

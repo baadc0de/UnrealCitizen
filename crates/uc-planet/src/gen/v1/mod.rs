@@ -1,6 +1,7 @@
 //! Ground from eroded maps, fitted pieces and continuous river beds.
 mod bound;
 mod maps;
+mod marsh;
 mod parallel;
 mod relief;
 mod rivers;
@@ -118,10 +119,6 @@ struct LakeAt {
 
 #[inline]
 fn lake_at(near: [Texel; 4], x: i64, y: i64) -> Option<LakeAt> {
-    let mask = near[0].link | near[1].link | near[2].link | near[3].link;
-    if mask & LAKE == 0 {
-        return None;
-    }
     let (a, b) = (corner(x), corner(y));
     let weights = [(Q - a) * (Q - b), a * (Q - b), (Q - a) * b, a * b];
     let levels = near.map(Texel::lake_level);
@@ -1561,16 +1558,11 @@ impl Ground {
         )
     }
 
-    pub(crate) fn lake_level(&self, p: [i64; 3]) -> Option<i64> {
-        let (_, at, _) = self.map_place(p);
-        let i = self.index(at.f, at.ti, at.tj);
-        let j = i + self.stride;
-        lake_at(
-            [self.map[i], self.map[i + 1], self.map[j], self.map[j + 1]],
-            at.x,
-            at.y,
-        )
-        .map(|lake| lake.level)
+    pub(crate) fn water_post(&self, p: [i64; 3], detail: u8) -> (i64, Option<i32>, Option<i32>) {
+        let (q, at, coast) = self.map_place(p);
+        let mut fields = crate::SurfaceFields::default();
+        let height = self.height::<true>(&at, q, p, detail, coast, &self.rows(&at), &mut fields);
+        (height, fields.lake_level_mm, fields.marsh_level_mm)
     }
 
     pub(crate) fn tile_post(
@@ -1739,15 +1731,17 @@ impl Ground {
         let beds = self.rivers::<FIELDS>(at, p, rows, base, Q + v / 4, Q - coast);
         let base = beds.base;
         let near = [rows[1][1], rows[1][2], rows[2][1], rows[2][2]];
-        let lake = lake_at(near, qi, qj);
-        let near = if near.iter().any(|t| t.link & LAKE != 0) {
-            near.map(|t| Texel {
+        let links = near[0].link | near[1].link | near[2].link | near[3].link;
+        let (near, lake) = if links & LAKE != 0 {
+            let lake = lake_at(near, qi, qj);
+            let relief = near.map(|t| Texel {
                 over: t.river_room(),
                 amp: t.amplitude(),
                 ..t
-            })
+            });
+            (relief, lake)
         } else {
-            near
+            (near, None)
         };
         // Smooth from texel to texel: these scale tens of metres of relief, and a straight mix bends on every line of the lattice.
         let [si, sj] = [qi, qj].map(|t| (t * t * (3 * Q - 2 * t)) >> 32);
@@ -1886,7 +1880,22 @@ impl Ground {
             shore = (shelves * bank >> 16) * beds.share(10_000) >> 16;
             share.min(Q - bank)
         });
-        base + ((d + fine) * share >> 16) + shore - beds.cut
+        let height = base + ((d + fine) * share >> 16) + shore - beds.cut;
+        if detail >= 16
+            && slope < marsh::MAX_GRADE
+            && (over < 11_000 || base.abs() < 7800 || lake.is_some())
+            && !self.land.is_empty()
+        {
+            let (h, wet, creek) =
+                self.floodplain(at, body_place, [base, height], slope, lake, &beds, over);
+            if FIELDS {
+                fields.marsh = wet;
+                fields.marsh_level_mm = creek;
+            }
+            h
+        } else {
+            height
+        }
     }
 }
 

@@ -18,6 +18,9 @@ pub struct SurfaceFields {
     /// Nearby lake level, also present on its dry shore.
     pub lake_level_mm: Option<i32>,
     pub lake_shore: u8,
+    /// Wetland cover and the stage of its small channels beside a river.
+    pub marsh: u8,
+    pub marsh_level_mm: Option<i32>,
     /// Heights above the reference sphere at generator details 9, 13 and 16, in mm.
     pub heights_mm: [i32; 3],
     /// Height over the drainage receiver, capped at 60 m by the ground map.
@@ -267,8 +270,11 @@ impl Planet {
         fields.lake_level_mm = fields
             .lake_level_mm
             .map(|h| self.scale_height(i64::from(h)));
+        fields.marsh_level_mm = fields
+            .marsh_level_mm
+            .map(|h| self.scale_height(i64::from(h)));
         let h = self.scale_height(h);
-        fields.water = self.standing_water(h, fields.lake_level_mm);
+        fields.water = self.standing_water(h, fields.lake_level_mm, fields.marsh_level_mm);
         (h, fields)
     }
 

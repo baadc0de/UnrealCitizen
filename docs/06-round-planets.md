@@ -58,6 +58,8 @@ The eroded pieces supply the finest relief. The remaining generic roughness has 
 
 **Lakes.** The floods remember crust and terrain depressions while eroding a downhill surface. Rain and catchment flow fill eligible basins to their lowest rim. A drier basin may keep a dry pan. Lakebed texels carry the depth in place of their unused river room and stamp amplitude, so the body file stays the same size. `water_at()` and tiles give the standing water surface in millimetres.
 
+**Marshes.** On wet, gentle banks the water stage anchors a low surface with branching creeks, pools and hummocks. Marsh strength fades with the slope, rain and sediment. The same strength wets the existing paint layers.
+
 **Face edges.** A face reads its own map and a ring beyond each edge. Each face continues its line into its neighbour and averages both slopes at the edge. Past a corner the ghost texel extrapolates the edge line. A post shifts its place on the sphere and samples the face that holds the shifted point. Both addresses of an edge post therefore produce the same height. Erosion uses 3D Delaunay cotangent creep weights (with an isotropic 9-point interior blend) and Voronoi-flux receiver routing from true neighbour distances and dual areas, and pieces and wall slope use the face's spherical metric at each piece centre, so ridge directions do not flip across slanted face edges. The largest single-cell step across an edge stays below the ground's own change beside it [M].
 
 A post on a shared edge or corner is still stamped, edited and hashed only under its address on the lowest face; so are its plant candidate and its edit tile.

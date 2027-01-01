@@ -134,6 +134,13 @@ impl Beds {
     pub fn share(&self, half: i64) -> i64 {
         Q - self.all(|l| l.hold * half / (half + l.cap))
     }
+
+    /// Stage and support on the floodplain near a slow reach.
+    pub(super) fn wetland_stage(&self) -> Option<(i64, i64)> {
+        let support =
+            self.all(|l| (Q - crate::noise::smooth16(l.r, 30_000, 135_000)) * l.hold >> 16);
+        (support > 0).then(|| (self.all(|l| l.level - l.r / 50) - 330, support))
+    }
 }
 
 /// Half the bed's width and its depth (mm) by the class of the water, and the square term of the valley's floor (1/mm, Q40).

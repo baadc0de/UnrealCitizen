@@ -3069,6 +3069,7 @@ mod tests {
                 && a.klass == b.klass
                 && a.amp == b.amp
                 && a.cut == b.cut
+                && a.lakes == b.lakes
         );
     }
 

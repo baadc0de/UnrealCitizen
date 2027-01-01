@@ -111,7 +111,9 @@ fn paint_layers(fields: &super::SurfaceFields, local: &Local) -> SurfaceRecord {
     let dune = i64::from(fields.dune) * (210 + (255 - ramp(slope, 160, 620)) * 45 / 255) / 255;
     let sand = beach
         .max(shore)
-        .max(dune.max(dry_sand * (255 - local.bank) / 255));
+        .max(dune.max(dry_sand * (255 - local.bank) / 255))
+        * (255 - i64::from(fields.marsh) * 4 / 5)
+        / 255;
     let bedrock = fields
         .landscape
         .and_then(|id| BEDROCK.get(usize::from(id)))

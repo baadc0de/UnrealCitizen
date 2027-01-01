@@ -59,6 +59,8 @@ impl Biome {
 /// Land properties at the paint post, before choosing layers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LandFields {
+    /// Local strength of the marsh surface.
+    pub marsh: u8,
     pub rock_kind: RockKind,
     pub soil_kind: SoilKind,
     pub soil_depth_mm: u16,
@@ -151,6 +153,7 @@ impl Local {
         let waterlogging = flat
             * (floodplain * 2 / 3 + bank / 3 + rain + hollow / 5)
                 .max(lake_bank)
+                .max(i64::from(fields.marsh))
                 .min(255)
             / 255;
         let moisture = (24 + rain * 2 + bank * 2 / 3 + waterlogging / 4 + hollow / 6
@@ -183,6 +186,7 @@ impl Local {
         };
         Self {
             land: LandFields {
+                marsh: fields.marsh,
                 rock_kind: fields.rock_kind,
                 soil_kind,
                 soil_depth_mm: soil_depth as u16,

@@ -1,9 +1,9 @@
 //! Height envelopes from map texels and piece ranges.
 use super::{
-    CHANNEL_SHIFT, CHANNEL_SHIFT_M, CREST_HALF_MM, Ground, INLET_SHIFT_M, MAP_SHIFT_PER_MILLE,
-    NONE, PIECE_SPACING, Q, ROUGHNESS_MM, SMALL_CREST_HALF_MM, SMALL_SCALE_SHIFT, STARTS,
-    big_strength, fine_strength, octave_strength, relief::MAX_DRY_RELIEF_MM, rivers, small_amp,
-    small_wall_strength,
+    CHANNEL_SHIFT, CHANNEL_SHIFT_M, CREST_HALF_MM, Ground, INLET_SHIFT_M, LAKE,
+    MAP_SHIFT_PER_MILLE, NONE, PIECE_SPACING, Q, ROUGHNESS_MM, SMALL_CREST_HALF_MM,
+    SMALL_SCALE_SHIFT, STARTS, big_strength, fine_strength, marsh::MARSH_RELIEF_MM,
+    octave_strength, relief::MAX_DRY_RELIEF_MM, rivers, small_amp, small_wall_strength,
 };
 use crate::{Node, PostAddr};
 
@@ -62,6 +62,7 @@ impl Ground {
         let mut big = [0i32; 2];
         let mut small = [0i32; 2];
         let mut near_edge = false;
+        let mut wet = false;
         for g in 0..6 {
             let a = g / 2;
             let sign = if g & 1 == 0 { 1 } else { -1 };
@@ -93,6 +94,7 @@ impl Ground {
                 for ti in i0 - 1..=i1 + 2 {
                     let k = self.index(g, ti, tj);
                     let texel = self.map[k];
+                    wet |= texel.link & (LAKE | rivers::LINK) != 0;
                     lo = lo.min(texel.h.into());
                     hi = hi.max(texel.h.into());
                     amp = amp.max(texel.amplitude());
@@ -135,7 +137,14 @@ impl Ground {
         };
         let crest = |x: i64, half: i64| x * half / (half + x);
         let octave = ROUGHNESS_MM * octave_strength(amp_q8, fine_k) / (64 << 8) + 2;
-        let fine = octave + MAX_DRY_RELIEF_MM;
+        let extra = if lo <= 18_000 && hi >= -18_000 {
+            MARSH_RELIEF_MM + 12_500
+        } else if wet {
+            MARSH_RELIEF_MM + 4000
+        } else {
+            0
+        };
+        let fine = octave + MAX_DRY_RELIEF_MM + extra;
         let low = lo
             - (tangent + 7) / 8
             - MAP_ROUNDING_MM
