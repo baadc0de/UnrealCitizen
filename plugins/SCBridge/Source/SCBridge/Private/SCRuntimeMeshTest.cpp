@@ -6,6 +6,7 @@
 // typed. The options, the planet tile and the rings layout (SCRuntimeMeshTest.h) need no world and no Nanite, so tests
 // check them where no game runs (SCRuntimeMeshTestTests.cpp); the command itself is the guarded half below.
 #include "SCRuntimeMeshTest.h"
+#include "Components/DirectionalLightComponent.h"
 #include "CoreMinimal.h"
 #include "GPUProfiler.h"
 #include "HAL/IConsoleManager.h"
@@ -17,6 +18,17 @@ DEFINE_LOG_CATEGORY_STATIC(LogSCRuntimeMesh, Log, All);
 
 namespace SCRuntimeMeshTest
 {
+void FSunTurn::Take(UDirectionalLightComponent& Light)
+{
+    Sun = &Light;
+    Original = Light.GetComponentQuat();
+}
+
+void FSunTurn::Restore()
+{
+    if (Sun.IsValid()) Sun->SetWorldRotation(Original);
+    Sun.Reset();
+}
 // Relief in cm over world position: hills with finer bumps on them. Any smooth function stands in for the planet's
 // heights (WP-W9 section 4); the real ones come from uc-planet, which is not linked here.
 float Relief(float X, float Y)
@@ -692,7 +704,6 @@ FBareMesh BuildBareMesh(const FJob& Job)
 #include "Algo/Count.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
-#include "Components/DirectionalLightComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -770,9 +781,11 @@ public:
     FTest(UWorld& InWorld, const SCRuntimeMeshTest::FOptions& InOptions, UMaterialInterface* InMaterial)
         : World(&InWorld), Title(InOptions.KindWord()), Material(InMaterial), BudgetMs(InOptions.BudgetMs), Workers(InOptions.Workers),
           FramesBefore(InOptions.FramesBefore), Sections(InOptions.Sections), CameraMps(InOptions.CameraMps),
-          bRings(InOptions.Kind == SCRuntimeMeshTest::EKind::Rings), bPlanet(bRings || InOptions.bPlanet), bPlain(InOptions.bPlain),
+          bRings(InOptions.Kind == SCRuntimeMeshTest::EKind::Rings), bPlanet(InOptions.UsesPlanetTiles()), bPlain(InOptions.bPlain),
           OutPath(InOptions.OutPath)
     {
+        if (bPlanet)
+            UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_OPTIONS test=%ls ignored=%ls", *Title, InOptions.IgnoredMeshOptions());
         Work->bPlain = InOptions.bPlain;
         Work->Options.bCards = InOptions.bCards;
         Work->Options.bCollision = InOptions.bCollision;
@@ -797,6 +810,7 @@ public:
         Blas.End();
         Clipmap.Release();
         EndCsvCapture();
+        if (World.IsValid() && !World->bIsTearingDown) LevelSun.Restore();
         if (Camera.IsValid() && World.IsValid() && !World->bIsTearingDown)
         {
             if (Player.IsValid() && Player->GetViewTarget() == Camera.Get())
@@ -961,7 +975,7 @@ private:
             PoseCamera(0.0);
         }
         UE_LOGF(LogSCRuntimeMesh, Display, "RUNTIME_MESH_START test=%ls tiles=%d workers=%d tile=%ls plain=%d sections=%d collision=%d camera_mps=%.0f",
-            *Title, Work->Jobs.Num(), Workers, bPlanet ? TEXT("planet") : TEXT("bare"), bPlain, Sections, Work->Options.bCollision, CameraMps);
+            *Title, Work->Jobs.Num(), Workers, bPlanet ? TEXT("planet") : TEXT("bare"), bPlain, Sections, !bPlanet && Work->Options.bCollision, CameraMps);
         Blas.MarkDuring();
         for (int32 Worker = 0; Worker < FMath::Min(Workers, Work->Jobs.Num()); ++Worker)
             SCRuntimeMesh::Launch([Work = Work] {
@@ -1058,7 +1072,8 @@ private:
         // Stop BLAS accumulation before the views run so only the tiles' installation window is counted.
         Blas.End();
         Sun = FindSun(*World);
-        if (!Sun.IsValid()) Sun = AddSun(*World, 2500.0f);
+        if (Sun.IsValid()) LevelSun.Take(*Sun);
+        else Sun = AddSun(*World, 2500.0f);
         if (!Camera.IsValid()) LookThroughCamera();
         if (!Sun.IsValid() || !Camera.IsValid())
         {
@@ -1283,7 +1298,7 @@ private:
         }
         const int32 N = FMath::Max(1, Components.Num());
         // What was measured alone and what beside the camera: camera_mps=0 stands still (WP-W9 section 4).
-        const double TilesPerSecond = LastPlaceSeconds > 0 ? Finished / LastPlaceSeconds : 0.0;
+        const double TilesPerSecond = LastPlaceSeconds > 0 ? Components.Num() / LastPlaceSeconds : 0.0;
         const FString PlainPart = bPlain
             ? FString::Printf(TEXT(" | plain: describe_ms=%.2f build_ms=%.2f rt_setup_ms=%.2f"),
                 SumDescribeMs / N, SumPlainBuildMs / N, SumRtSetupMs / N)
@@ -1328,6 +1343,7 @@ private:
 
     TArray<FView> Views; // of `rings`; empty until they begin
     TWeakObjectPtr<UDirectionalLightComponent> Sun;
+    SCRuntimeMeshTest::FSunTurn LevelSun;
     FString OutPath;
     FFrameTimes ViewTimes;
     double ViewStart = 0;
