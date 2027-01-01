@@ -3,7 +3,7 @@ use crate::archive::Archive;
 use crate::climate_library::{Kit, Library, MeshKey, asset_path, missing, read_body};
 use crate::{CancelToken, DecomposedOptions, Session};
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use starbreaker_3d::planet::biome::{
     layer_textures, medium_normal_path, projection_layer_textures,
@@ -18,6 +18,19 @@ use std::io::Write;
 use std::path::{Component, Path};
 
 pub use crate::climate_library::Key;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Biome {
+    Forest,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum BiomePatchRequest {
+    Preset { biome: Biome, seed: u64 },
+    Point(Key),
+}
 
 #[path = "kit_geometry.rs"]
 mod geometry;
@@ -77,6 +90,52 @@ impl Session {
         Ok(bytes)
     }
 
+    /// Export the kit for one climate point together with a viewer patch, in a single tar.
+    pub fn export_biome_patch_mem(&self, request: BiomePatchRequest, cancel: Option<&CancelToken>) -> Result<Vec<u8>> {
+        self.checkpoint(cancel, 0.0, "Reading biome records")?;
+        let p4k = &self.loaded()?.p4k;
+        let library = Library::from_archive(p4k)?;
+        let key = match request {
+            BiomePatchRequest::Point(key) => key,
+            BiomePatchRequest::Preset { biome: Biome::Forest, seed } => {
+                let mut forest = None;
+                // Top-level bodies in each system. Nested containers are places on a body.
+                let prefix = "data/objectcontainers/pu/system/";
+                for path in self.search_environments(prefix, usize::MAX) {
+                    let is_body = path.to_ascii_lowercase().strip_prefix(prefix)
+                        .is_some_and(|suffix| suffix.split('/').count() == 2);
+                    if !is_body { continue; }
+                    self.checkpoint(cancel, 0.03, "Finding a forest climate")?;
+                    if let Ok((body, _)) = read_body(p4k, &path, None)
+                        && let Some(key) = library.forest_key(&path, &body, seed)
+                    {
+                        forest = Some(key);
+                        break;
+                    }
+                }
+                forest.context("the archive has no forest climate")?
+            }
+        };
+        let (body, ground_tint) = read_body(p4k, &key.body, Some(&key))?;
+        let key_bytes = serde_json::to_vec(&key)?;
+        let mut kit = library.select_point(key, self.build_id(), &body, true)?;
+        kit.ground_tint_srgb = ground_tint;
+        let (mut package, written) = self.build_kit(kit, cancel)?;
+        let valley = uc_valley::Valley::parse(&key_bytes, &written.manifest)?;
+        let patch = valley.bake_patch(|fraction, phase| self.checkpoint(cancel, 0.92 + 0.06 * fraction, phase))?;
+        package.files.extend(
+            patch.into_iter().chain([("kit.json", written.manifest)]).map(|(path, bytes)| ExportedFile {
+                relative_path: path.into(),
+                bytes,
+                kind: ExportedFileKind::PackageManifest,
+            }),
+        );
+        self.checkpoint(cancel, 0.98, "Building biome package")?;
+        let bytes = crate::package::to_tar(package)?;
+        self.checkpoint(cancel, 1.0, "Publishing biome patch")?;
+        Ok(bytes)
+    }
+
     fn build_body_kit(
         &self,
         path: &str,
@@ -120,9 +179,14 @@ impl Session {
             })
             .collect();
 
-        let options = DecomposedOptions::default()
-            .geometry
-            .upstream(ExportKind::Decomposed);
+        let patch = kit.version == 2 && kit.body.is_none();
+        let mut geometry = DecomposedOptions::default().geometry;
+        if patch {
+            // A whole place has a tighter build and texture budget than an inspected asset.
+            geometry.lod = 2;
+            geometry.mip = 1;
+        }
+        let options = geometry.upstream(ExportKind::Decomposed);
         let average = |paths: &BTreeSet<String>, field, missing_fields: &mut Vec<_>| {
             let mut sum = [0u64; 3];
             let mut pixels = 0u64;
@@ -165,7 +229,7 @@ impl Session {
                 &placed,
                 "kit",
                 &options,
-                true,
+                !patch,
                 (cancel.is_some() || callback.is_some()).then_some(&mesh_progress),
             )
         });
@@ -375,7 +439,7 @@ pub(crate) fn complete_meshes(
             proxy,
         )
         .with_context(|| format!("reading kit geometry {id}"))?;
-        if kit.body.is_some() {
+        if kit.version == 2 {
             mesh.material.clone_from(&source.material);
             mesh.material_sidecar = placement["material_sidecar"].as_str().map(str::to_owned);
         }

@@ -151,9 +151,9 @@ shrubs/boulders (600–1,200 m), cover/grass/aquatic (80 m / 30 m, unshadowed) �
 ## 6. Outdoors as many places
 
 A viewer place becomes **`(biome, weather, hour)`** in `FSCOutdoors` + `FSCSky` (Picker UI + `/outdoors` and `/sky` RPC), keeping today's
-zero-import plain `M_SC_Outdoors` ground as the instant default. On first selection of a biome, the viewer calls a new `sc_export_kit`
-entry point in `scbridge-ffi` / `ISCArchive` to export that biome's kit from the user's own Star Citizen LIVE 5.0 install (no game data
-ships), runs `uc-valley`'s ~2 km patch generator (flat 72 m ship pad + biome hills + 4 km far ring), renders ground via the reworked
+zero-import plain `M_SC_Outdoors` ground as the instant default. The viewer calls `sc_export_biome_patch` / `ISCArchive::ExportBiomePatch`
+for the selected climate from the user's installation. The v2 kit and the files from `uc-valley`'s ~2 km patch generator (flat pad
+to 72 m from the centre, biome hills and a far ring to 4 km) share a tar. The viewer renders ground via the reworked
 `M_SC_Ground` arrays, and caches Nanite plant/rock meshes through `SCRuntimeMesh`.
 
 **First three biomes:** (1) **Forest (temperate, soil 3)** — proven in `valley_meadow`, showcases dense canopy, wind, god rays and rain;
@@ -165,6 +165,21 @@ Mie lift + low visibility, no rain — desert, arid prairie), and **low mist** (
 **Time to first picture & disk:** first pick takes **~15–25 s** (kit export 4–8 s + 2 km bake <0.5 s + parallel `SCRuntimeMesh` build of
 35–85 meshes 10–15 s, progress shown over plain ground); cached reloads take **<1.5 s**. Standalone kit disk is **~300–350 MB**,
 deduplicated in cache to **~550–650 MB** for the first 3 biomes and **~0.9–1.1 GB** (incl. processed Nanite meshes) for all 9.
+
+### 6.1 What the viewer can build
+
+| Step | Works at runtime | What it needs | Cost measured |
+|---|---|---|---|
+| Static Nanite build | Yes | The viewer's `SCMeshBuilder` builds and installs static meshes in Win64 game targets. Forest plants use triangle Nanite at authored LOD 2, with a height-based bend and leaf hinges from cut alpha cards. | Pending the forest witness |
+| Skinned Nanite build | Encoder only | `NaniteBuilder` takes bone indices and weights. The valley path needs `USkeletalMesh::Build`, the imported LOD model and the skeletal builder to produce the instancing bone map, fallback and render buffers. A packaged viewer has no equivalent of that pipeline. | No runtime asset build |
+| Assembly parts | Encoder only | `BuildAssemblyPart` accepts prepared geometry and `Build` accepts assembly nodes. The skeletal assembly path needs per-part geometry, material remaps and a common bone map and reference pose. The runtime static wrapper uses individual meshes. | No assembly build |
+| Wind tracks | Playback and blend | The transform provider can allocate and blend tracks at runtime from cooked clips. The valley writes animation data with the editor's animation controller and compresses the clips during prep. | No runtime clip bake |
+| Instanced skinned components | Yes with ready assets | `UInstancedSkinnedMeshComponent` needs an installed skinned render asset and provider data. The forest uses instanced static components with the shared wind collection. | Pending the forest witness |
+| Ground texture arrays | Yes | The importer reads the selected DDS mips, packs smoothness and height, and uploads three transient mipmapped arrays. `M_SC_Ground` reads them with the tile layer atlas. The viewer uses BGRA8 arrays up to 1024². | Pending the forest witness |
+| Scatter | Yes | `uc-valley` emits transforms and per-instance data for the core and ring. The importer groups them by kit mesh, material and cover. | 2.21 s to scatter 107,645 instances in the forest export |
+
+The first native forest export took 19.84 s on the shared machine, including 7.30 s to forecast cover. The 96.7 MiB tar uses the
+authored LOD 2 and drops one texture mip. Full-detail plant variants took over 12 s each to build in the editor host.
 
 ## 7. The work
 

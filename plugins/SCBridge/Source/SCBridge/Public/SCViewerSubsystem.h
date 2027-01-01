@@ -223,6 +223,9 @@ public:
     void SetSun(float Height, float Heading, bool bSave);
     void SetWeather(ESCSkyWeather Weather, bool bLow, bool bSave, TOptional<double> CloudTime = {});
     bool IsOutdoors() const { return Outdoors.IsValid(); }
+    void SetOutdoorsBiome(const FString& Biome);
+    FString GetOutdoorsBiome() const { return OutdoorsBiome; }
+    FString GetActiveOutdoorsBiome() const;
     bool IsSpace() const { return bSpace; }
     /** The space sun's illuminance (lux; viewer choice, `sc.Space.Sun`, a scenario's `sun_lux`). */
     void SetSpaceSunLux(float Lux);
@@ -277,11 +280,7 @@ public:
     {
         return EnvProgress && EnvProgress->IsCancelRequested() && (EnvExport.IsValid() || EnvParse.IsValid());
     }
-    bool IsEnvironmentLoading() const
-    {
-        return bEnvironmentPending || EnvJob.IsValid() || EnvExport.IsValid() || EnvParse.IsValid() || EnvPlaceInTicks > 0 ||
-               (EnvLevel && !Environment.IsValid());
-    }
+    bool IsEnvironmentLoading() const;
     /** The cooked level for an object container path (EnvironmentLevelPath, else a level cooked before WP-O1-4 under the
      *  name without the path hash), empty when none was cooked, the app does not use cooked levels, or -SCNoCooked. */
     static FString CookedEnvironmentLevel(const FString& Folder);
@@ -574,6 +573,7 @@ private:
     UPROPERTY() TObjectPtr<ASCFirstPersonCharacter> FirstPerson;
     void StepEnvironment();
     void StepOutdoors();
+    void StepOutdoorsBiome();
     void BeginEnvironmentImport(TSharedPtr<FSCPackageSource> Source);
     void PlaceEnvironment();
     int32 EnvPlaceInTicks = 0;
@@ -624,6 +624,8 @@ private:
     void UnloadShipLevel();
     TWeakObjectPtr<ASCVehicle> Environment;
     TSharedPtr<FSCOutdoors> Outdoors; // while the ship stands there; Environment is empty then
+    FString OutdoorsBiome = TEXT("plain");
+    TOptional<uint32> OutdoorsArchiveGeneration;
     /** What the orbit camera keeps in front of: the hangar, or the ground outdoors. */
     AActor* OrbitObstacle() const;
     void StepPlayerKit(bool bBlocking);

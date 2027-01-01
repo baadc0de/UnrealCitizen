@@ -450,19 +450,30 @@ impl<'a> Placement<'a> {
     }
 
     /// Colour of virtual ground cover, sampled on the same lattice on either side of the grid seams.
-    pub fn bake_cover(&mut self) -> Result<[Vec<u8>; 3]> {
+    pub fn bake_cover(&mut self, full_far_detail: bool, mut progress: impl FnMut(f32) -> Result<()>) -> Result<[Vec<u8>; 3]> {
         self.forecast = true;
+        let ring_half = self.terrain.spec(Grid::Ring).half();
         let mut samples = HashMap::new();
         let mut files = [Vec::new(), Vec::new(), Vec::new()];
-        for (grid, bytes) in [Grid::Core, Grid::Ring, Grid::Far]
+        for (index, (grid, bytes)) in [Grid::Core, Grid::Ring, Grid::Far]
             .into_iter()
             .zip(&mut files)
+            .enumerate()
         {
             let spec = self.terrain.spec(grid);
             for iy in 0..spec.posts {
+                if iy % 16 == 0 {
+                    progress((index as f32 + iy as f32 / spec.posts as f32) / 3.0)?;
+                }
                 for ix in 0..spec.posts {
                     let [x, y] = [spec.coord(ix), spec.coord(iy)];
-                    let base = [x, y].map(|v| v.div_euclid(8_000) * 8_000);
+                    // The viewer's distant ground only needs broad cover. Keep the fine samples on the join.
+                    let step = if !full_far_detail && grid == Grid::Far && x.abs().max(y.abs()) > ring_half {
+                        spec.step_mm * 4
+                    } else {
+                        8_000
+                    };
+                    let base = [x, y].map(|v| v.div_euclid(step) * step);
                     let mut sample = |dx, dy| {
                         let xy = [base[0] + dx, base[1] + dy];
                         if let Some(&known) = samples.get(&xy) {
@@ -472,18 +483,19 @@ impl<'a> Placement<'a> {
                         samples.insert(xy, value);
                         Ok(value)
                     };
-                    let [dx, dy] = [x, y].map(|v| i64::from(v.rem_euclid(8_000)));
+                    let [dx, dy] = [x, y].map(|v| i64::from(v.rem_euclid(step)));
                     let a = sample(0, 0)?;
                     let mut value = if dx == 0 && dy == 0 {
                         a
                     } else {
-                        let b = sample(8_000, 0)?;
-                        let c = sample(0, 8_000)?;
-                        let d = sample(8_000, 8_000)?;
+                        let b = sample(step, 0)?;
+                        let c = sample(0, step)?;
+                        let d = sample(step, step)?;
+                        let step = i64::from(step);
                         std::array::from_fn(|i| {
-                            let top = i64::from(a[i]) * (8_000 - dx) + i64::from(b[i]) * dx;
-                            let bottom = i64::from(c[i]) * (8_000 - dx) + i64::from(d[i]) * dx;
-                            round(top * (8_000 - dy) + bottom * dy, 64_000_000) as u8
+                            let top = i64::from(a[i]) * (step - dx) + i64::from(b[i]) * dx;
+                            let bottom = i64::from(c[i]) * (step - dx) + i64::from(d[i]) * dx;
+                            round(top * (step - dy) + bottom * dy, step * step) as u8
                         })
                     };
                     if grid == Grid::Core {

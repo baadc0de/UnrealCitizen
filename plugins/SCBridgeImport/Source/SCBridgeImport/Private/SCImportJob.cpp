@@ -375,7 +375,7 @@ void SerializeIndexGeometry(FArchive& Ar, FSCDerivedMesh& Mesh)
     Ar << Mesh.CollisionBytes;
 }
 
-bool SerializeEntityRecord(FArchive& Ar, FPreparedMesh& Slot, const FString& Key)
+bool SerializeEntityRecord(FArchive& Ar, FPreparedMesh& Slot, const FString& Key, bool bBiomeKit)
 {
     Ar.SetCustomVersions(FCurrentCustomVersions::GetAll());
     int32 Version = EntityIndexFormat;
@@ -385,6 +385,7 @@ bool SerializeEntityRecord(FArchive& Ar, FPreparedMesh& Slot, const FString& Key
     FSCDerivedMesh& Data = *Slot.Data;
     Ar << Data.ContentHash << Data.bHasGeometry << Data.RootMatrix << Data.AttachmentRootMatrix << Data.Nodes;
     Ar << Data.MaterialNames << Data.MaterialSourceNames << Data.CutLeafSlots << Data.Warnings;
+    if (bBiomeKit) Ar << Data.RigidLeafSlots;
     Ar << Data.bHasGamePhysics << Data.PhysicsShapes << Data.PhysicsFilteredShapes << Data.PhysicsFailedShapes << Slot.GamePhysicsTriangles;
     SerializeIndexArray(Ar, Data.GridVolumes, [](FArchive& A, FSCDerivedMesh::FGridVolume& V) { A << V.Node << V.Triangles; });
     SerializeIndexArray(Ar, Data.RigNodes, [](FArchive& A, FSCRigNode& N) { A << N.SourceName << N.Parent << N.GltfIndex << N.Local << N.World << N.bAnimate; });
@@ -1014,10 +1015,13 @@ void FSCImportJob::FState::Begin()
     Session = TEXT("/Temp/SC/") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
     if (ProcessedCacheOf(Options) && ProcessedCacheOf(Options)->IsEnabled() && !Options.CacheArchiveBuild.IsEmpty()
 #if SC_WITH_MESH_BUILDER
-        && GeometryStreamingOf(Options)
+        && (GeometryStreamingOf(Options) || Options.bBiomeKit)
 #endif
     )
+    {
         MeshCacheNamespace = FSCProcessedCache::Key(Options.CacheArchiveBuild, SCProcessedMeshCache::RenderFormat());
+        if (Options.bBiomeKit) MeshCacheNamespace += TEXT("|biome-2");
+    }
 #if WITH_DEV_AUTOMATION_TESTS
     // Compare the same valid warm packages with and without rebuilding CPU descriptions.
     bDeferCachedRigidGeometry = !FParse::Param(FCommandLine::Get(), TEXT("SCDisableDeferredRigidGeometry"));
@@ -1158,7 +1162,8 @@ bool FSCImportJob::FState::DeriveMesh(const FString& Path, FSCDerivedMesh& Data,
     TArray<const FSCMaterialSet*, TInlineAllocator<2>> Sets;
     for (const FString& Material : Paths)
         Sets.AddUnique(Manifest.Materials.FindByPredicate([&](const FSCMaterialSet& M) { return M.Path == Material; }));
-    return FSCMeshImporter::Derive(*Source, Path, Data, Error, Sets, &LeafCache, &ReadSeconds);
+    return FSCMeshImporter::Derive(*Source, Path, Data, Error, Sets, &LeafCache, &ReadSeconds, nullptr, 32, 0,
+        Options.bBiomeKit ? FSCMeshImporter::ELeafTurn::Patch : FSCMeshImporter::ELeafTurn::None);
 }
 
 bool FSCImportJob::FState::ReadEntityRecord(FMeshSlot& Slot)
@@ -1170,7 +1175,7 @@ bool FSCImportJob::FState::ReadEntityRecord(FMeshSlot& Slot)
     if (!Cache->ReadBlob(Key, Bytes)) return false;
     FMemoryReader Ar(Bytes, true);
     FPreparedMesh Record;
-    if (!SerializeEntityRecord(Ar, Record, Key) || !Ar.AtEnd()) return false;
+    if (!SerializeEntityRecord(Ar, Record, Key, Options.bBiomeKit) || !Ar.AtEnd()) return false;
     for (const auto& Pair : Record.Bindings)
         if (!ClipJson.IsValidIndex(Pair.Key)) return false;
     for (int32 Clip : Record.NonBoomerangClips)
@@ -1204,7 +1209,7 @@ void FSCImportJob::FState::WriteEntityRecord(FMeshSlot& Slot)
     const FString Key = FSCProcessedCache::Key(EntityIndexNamespace, Slot.Path);
     TArray64<uint8> Bytes;
     FMemoryWriter64 Ar(Bytes, true);
-    if (SerializeEntityRecord(Ar, Slot, Key) && Bytes.Num() < MAX_int32)
+    if (SerializeEntityRecord(Ar, Slot, Key, Options.bBiomeKit) && Bytes.Num() < MAX_int32)
         ProcessedCacheOf(Options)->WriteBlob(Key, TConstArrayView<uint8>(Bytes.GetData(), int32(Bytes.Num())));
 }
 
@@ -1254,6 +1259,7 @@ void FSCImportJob::FState::LaunchPrepare(FMeshSlot& Slot)
         const double PrepareStart = FPlatformTime::Seconds();
         ON_SCOPE_EXIT { Slot.PrepareSeconds = FPlatformTime::Seconds() - PrepareStart; };
         FSCDerivedMesh& Data = *Slot.Data;
+        if (Options.bBiomeKit) Data.bVoxelizePlant = false;
         const FString& Path = Slot.Path;
         TSet<int32> TranslucentSlots = Data.BlendedSlots;
         auto IsTranslucent = [](const FString& Family) {
@@ -2296,6 +2302,7 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                     C->SetRelativeTransform(FTransform(FSCMeshes::Transform(E.Mesh->RigNodes[Node].World).Inverse()));
                 }
                 C->ComponentTags.Add(FName(*I.MeshAsset));
+                if (Options.bBiomeKit) C->ComponentTags.Add(FName(*I.MaterialSidecar));
                 const bool bCollides = Options.bBuildCollision && (*Variants)[Variant]->GetPartial<FStaticMeshEngineData>().GetBodySetup() &&
                                        (*Variants)[Variant]->GetPartial<FStaticMeshEngineData>().GetBodySetup()->bCreatedPhysicsMeshes;
                 C->SetCollisionProfileName(bCollides ? TEXT("BlockAll") : TEXT("NoCollision"));
@@ -2361,6 +2368,13 @@ FSCSlicedStep FSCImportJob::FState::Assemble()
                         continue;
                     }
                     UMaterialInterface* Material = Sub ? Materials.Find(I.MaterialSidecar, I.PaletteId, Sub->Index, I.MeshAsset, Host, E.Mesh->CutLeafSlots.Contains(Slot)) : nullptr;
+                    if (Material && Options.bBiomeKit && E.Mesh->RigidLeafSlots.Contains(Slot))
+                        if (auto* Master = FSCMaterialBuilder::LoadMaster(TEXT("/SCBridge/Materials/M_SC_Vegetation_Patch.M_SC_Vegetation_Patch")))
+                        {
+                            auto* Leaves = UMaterialInstanceDynamic::Create(Master, V);
+                            Leaves->CopyMaterialUniformParameters(Material);
+                            Material = Leaves;
+                        }
                     UMaterialInterface* Screen = Material ? ScreenMaterial(Sub, Slot, Node, StaticSlotTriangles(Mesh, Slot), false, C) : nullptr;
                     if (Screen) Material = Screen;
                     // A split (decal/glass/glow) section without its instance is hidden, never drawn opaque.

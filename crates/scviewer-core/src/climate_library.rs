@@ -26,7 +26,7 @@ pub struct Key {
 
 #[derive(Serialize)]
 pub(crate) struct Kit {
-    version: u8,
+    pub version: u8,
     archive: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     key: Option<Key>,
@@ -556,7 +556,7 @@ fn growth_mode(r: &mut Fields<'_>, field: &str) -> Option<&'static str> {
     }
 }
 
-fn species(guid: String, r: &mut Fields<'_>, key: Option<&Key>) -> Option<Species> {
+fn species(guid: String, r: &mut Fields<'_>, key: Option<&Key>, land_only: bool) -> Option<Species> {
     let limits = SpeciesLimits::read(r)?;
     let no_soils: u64 = r.get("soilExclusionMask")?;
     let no_regions: u64 = r.get("seedExclusionMask")?;
@@ -579,7 +579,7 @@ fn species(guid: String, r: &mut Fields<'_>, key: Option<&Key>) -> Option<Specie
                 missing: r.missing,
             };
             let harvestable = v.get::<String>("ePromotionType")? == "eHarvestable";
-            if harvestable && key.is_some() {
+            if (harvestable && key.is_some()) || (land_only && v.value["bSpawnOceanSurface"] == true) {
                 return None;
             }
             let mut variant = Variant::read(&mut v, true)?;
@@ -747,6 +747,10 @@ impl Library {
     }
 
     pub fn select(&self, key: Key, archive: &str, body: &Value) -> Result<Kit> {
+        self.select_point(key, archive, body, false)
+    }
+
+    pub(crate) fn select_point(&self, key: Key, archive: &str, body: &Value, patch: bool) -> Result<Kit> {
         ensure!(
             key.soil < 64 && key.region < 64,
             "soil and region must index the exclusion masks"
@@ -774,7 +778,7 @@ impl Library {
                 &guid,
                 "uniqueClimateAssetsGUIDs",
                 &mut missing_fields,
-            ) && let Some(s) = species(guid, &mut r, Some(&key))
+            ) && let Some(s) = species(guid, &mut r, Some(&key), patch)
             {
                 species_list.push(s);
             }
@@ -836,6 +840,9 @@ impl Library {
         let mut seen_layers = BTreeSet::new();
         ground.retain(|layer| seen_layers.insert(layer.layer));
         let mut kit = Kit::new(archive, body)?;
+        if patch {
+            kit.version = 2;
+        }
         kit.key = Some(key);
         kit.species = species_list;
         kit.rocks = rocks;
@@ -843,6 +850,64 @@ impl Library {
         kit.missing = missing_fields;
         kit.index_meshes()?;
         Ok(kit)
+    }
+
+    /// Sample a climate in the authored overlap of land plants with living canopies.
+    pub(crate) fn forest_key(&self, path: &str, body: &Value, seed: u64) -> Option<Key> {
+        let guids = |field: &str| body[field].as_array();
+        let geology = guids("uniqueGeologySetGUIDs")?.iter().position(|guid| {
+            guid.as_str().is_some_and(|guid| self.0.contains_key(&("geology".into(), guid.to_ascii_lowercase())))
+        })?;
+        let soils: Vec<usize> = guids("uniqueSoilSetGUIDs")?.iter().take(64).enumerate().filter_map(|(i, guid)| {
+            let (_, soil) = self.0.get(&("soil".into(), guid.as_str()?.to_ascii_lowercase()))?;
+            let texture = soil["soilTextureSetGUID"].as_str()?.to_ascii_lowercase();
+            let (_, texture) = self.0.get(&("soiltextureset".into(), texture))?;
+            (soil["bStagnantWater"] != true && soil["bAcid"] != true && soil["bTrash"] != true && texture["bSand"] != true)
+                .then_some(i)
+        }).collect();
+        let regions = guids("uniqueSeedSetGUIDs")?.len().min(64);
+        let max_soil = scaled(body["fMaxSoilDepth"].as_f64()?, MM);
+        let mut missing = Vec::new();
+        let mut plants = Vec::new();
+        for guid in guids("uniqueClimateAssetsGUIDs")?.iter().filter_map(Value::as_str) {
+            let Some(mut record) = self.record("climasset", guid, "uniqueClimateAssetsGUIDs", &mut missing) else { continue };
+            let Some(plant) = species(guid.to_owned(), &mut record, None, true) else { continue };
+            let crown = plant.variants.iter().filter(|v| !v.harvestable && v.biome_tag != Some(0)).filter_map(|v| v.canopy_mm).max();
+            if let Some(crown) = crown.filter(|crown| *crown > 0) {
+                plants.push((plant, crown));
+            }
+        }
+        let middle = |limit: &Limit| limit.min.midpoint(limit.max);
+        let mut best = None;
+        let mut best_score = 0;
+        for (plant, _) in &plants {
+            for &soil in soils.iter().rev() {
+                for region in 0..regions {
+                    let limits = &plant.limits;
+                    let mut key = Key {
+                        seed, body: path.to_owned(), geology, soil, region,
+                        height_mm: middle(&limits.height_mm),
+                        temperature_mc: middle(&limits.temperature_mc),
+                        rain_mm: middle(&limits.rain_mm),
+                        soil_mm: middle(&limits.soil_mm).min(max_soil),
+                        season_ppm: scaled(0.5, PPM),
+                    };
+                    // At each other plant's best elevation, count the canopy that can share this climate.
+                    for (other, _) in &plants {
+                        key.height_mm = middle(&other.limits.height_mm);
+                        let score = plants.iter().filter(|(plant, _)| {
+                            (plant.no_soils >> soil) & 1 == 0 && (plant.no_regions >> region) & 1 == 0
+                                && plant.limits.vitality(&key) >= 0.4
+                        }).map(|(_, crown)| i64::from(*crown)).sum();
+                        if score > best_score {
+                            best_score = score;
+                            best = Some(key.clone());
+                        }
+                    }
+                }
+            }
+        }
+        best
     }
 
     fn ground(

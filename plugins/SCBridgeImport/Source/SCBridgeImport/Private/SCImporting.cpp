@@ -1,6 +1,7 @@
 // WP-O1-4c-3b: the importer's implementation of ISCImporting (SCImport.h).
 #include "SCImport.h"
 #include "SCImportJob.h"
+#include "SCBiomePatchImport.h"
 #include "SCImporter.h"
 #include "SCLightImporter.h"
 #include "SCProcessedCache.h"
@@ -17,6 +18,12 @@ public:
     virtual TSharedPtr<ISCImportJob> NewJob(TSharedRef<FSCImportedAssets> Assets, FSCImportOptions Options) override
     {
         return MakeShared<FSCImportJob>(MoveTemp(Assets), MoveTemp(Options));
+    }
+    virtual TSharedPtr<ISCBiomePatch> NewBiomePatch(UWorld& World, double FloorZ, const FString& KeyJson,
+        const FString& ArchiveBuild, TSharedRef<ISCArchive, ESPMode::ThreadSafe> Archive,
+        TSharedPtr<ISCProcessedCache, ESPMode::ThreadSafe> Cache) override
+    {
+        return SCBiomePatchImport::Start(World, FloorZ, KeyJson, ArchiveBuild, MoveTemp(Archive), MoveTemp(Cache));
     }
     virtual int32 CountRetainedObjects(const FSCImportedAssets& Assets) const override { return FSCImportJob::CountRetainedObjects(Assets); }
     virtual TSharedPtr<ISCProcessedCache, ESPMode::ThreadSafe> NewProcessedCache(const FString& Root, int64 CapBytes) override

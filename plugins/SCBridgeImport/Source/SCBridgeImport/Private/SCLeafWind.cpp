@@ -108,7 +108,7 @@ FAtlas Split(const FSCCoverage& Coverage, uint8 Limit)
 
 int32 Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
     const TMap<FTriangleID, int32>& Faces, const TMap<FTriangleID, int32>& Owners,
-    TConstArrayView<FIntPoint> Tags, const SCTreeSkeleton::FTree& Tree, bool bStalkOnly, bool bLegacy, bool& bUnsafe)
+    TConstArrayView<FIntPoint> Tags, const SCTreeSkeleton::FTree* Tree, bool bStalkOnly, bool bLegacy, bool& bUnsafe)
 {
     FStaticMeshAttributes Attr(Mesh);
     auto UVs = Attr.GetVertexInstanceUVs();
@@ -198,8 +198,8 @@ int32 Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
         if (FVector::DotProduct(Z, FVector(Normals[V[0]])) < 0) Z = -Z;
         const FVector Centre = OnCard(Island.Centre);
         const int32 Part = Chart.Part;
-        const FVector Base = Tree.Bones[0].Pivot;
-        const FVector PartFoot = Tree.Parts.IsValidIndex(Part) ? Tree.Parts[Part].Foot : Base;
+        const FVector Base = Tree ? Tree->Bones[0].Pivot : FVector::ZeroVector;
+        const FVector PartFoot = !Tree ? Centre : Tree->Parts.IsValidIndex(Part) ? Tree->Parts[Part].Foot : Base;
         const FVector Foot = Island.bAttached ? OnCard(Island.Foot) : PartFoot - Z * FVector::DotProduct(PartFoot - P, Z);
         const FVector X = (Centre - Foot).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, Dv.GetSafeNormal());
         const FVector Y = FVector::CrossProduct(Z, X).GetSafeNormal();
@@ -215,7 +215,7 @@ int32 Apply(FMeshDescription& Mesh, FPolygonGroupID Group, const FAtlas& Atlas,
             }
         Residual = FMath::Max(Residual, Error);
         if (Error > .05) { bUnsafe = true; continue; }
-        const auto StalkWeights = bStalkOnly ? SCTreeBoneGeometry::RootWeights(Tree, Foot.Z) : SCTreeSkeleton::FWeights{};
+        const auto StalkWeights = bStalkOnly ? SCTreeBoneGeometry::RootWeights(*Tree, Foot.Z) : SCTreeSkeleton::FWeights{};
         const uint32 Seed = HashCombineFast(GetTypeHash(FIntPoint(Part, Pair.Key.Y)),
             GetTypeHash(FIntVector(FMath::RoundToInt(Foot.X * .25), FMath::RoundToInt(Foot.Y * .25),
                 FMath::RoundToInt(Foot.Z * .25)))) & 31;
