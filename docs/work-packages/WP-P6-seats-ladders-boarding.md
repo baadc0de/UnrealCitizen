@@ -132,12 +132,13 @@ after mounting. The loop pose follows the clip's root rise in both directions. T
 origin of repeated rung cross-sections. The climb uses that spacing from half to twice the clip's rise per rung.
 The bottom mount hands off to the climb phase with the matching foot pose, and the top exit chooses its clip the same way.
 At a top approach, the mount's root motion and the clear shaft choose the contact face.
+The approach sweep follows the deck plane and switches to climbing width at the opening.
 Ladders with the authored static collision exception check the shaft during top entry and exit so the
 clips can cross the deck edge. Top dismount chooses only enabled sides and hands off to walking at a
 checked standing position. After a bottom or top entry, E returns to the standing approach. After an airborne
 catch, E lets go from the current contact. Where the standing capsule overlaps the ladder proxy, the
 player clears it along a short path on the climbing side. A blocked release keeps the player on the ladder and
-the prompt explains why. The Climb prompt checks the path to the selected ladder.
+the prompt explains why. The Climb prompt tries reachable entries in order until one has a clear path.
 
 On a slideable ladder, Shift+S enters a slide through the foot-specific `LadderSlideV2` clip. Descent starts
 at `SlideEnterFinished`, then turns into the loop. Releasing either key plays the stop clip. A clear bottom
@@ -179,7 +180,7 @@ whole climbing cycle on the C2's and the Reclaimer's ladder: the nearest finger 
 gets on there. In the ladder's Unreal frame the climber stands at +X: outward is +X for Front, +Y for Left and -Y for Right,
 which are the climber's left and right. An entry is offered while the feet are within a rung of its height, the player is
 within its radius and within its approach angle of the outward direction, and he looks at it within its facing angle
-(StarCitizen.exe 4.10.201.48085 sub_145be1fc0). Ends come first, then the nearest middle deck in reach.
+(StarCitizen.exe 4.10.201.48085 sub_145be1fc0). Clear ends come first, then the nearest clear middle deck in reach.
 Each side has its own clip, `LadderGetOnV2` with
 `midleft`, `midright` or `midfront`. The body is swept along that clip's path, and only a free way is offered, by E and by
 walking. The sweep follows the deck plane of a tilted ship and uses walking width until it reaches the shaft. A usable, a door, its pad or a
@@ -196,7 +197,8 @@ steps off, and as deep in the floor when he gets on.
 
 Getting off exists to the left and to the right (`LadderGetOffV2`), at a side that the record enters from. From 2 m below the deck to a
 rung above it, E climbs to the contact and plays the clip. It takes the nearest clear deck, preferring the side the player
-looks toward at equal height. Middle and top exits need a floor within a step and space for the standing capsule.
+looks toward at equal height. Middle and top exits need a walkable floor and space for the standing capsule.
+The top exit can search down to the expected deck height when the clip ends more than a step above it.
 The prompt names the side. His head
 turns back ahead over the clip, which turns the body to the deck. Elsewhere on the ladder E is what it was.
 From further below the client can also use the top's clip here (sub_1459c22c0). That one goes up 2.09 to 2.14 m for a

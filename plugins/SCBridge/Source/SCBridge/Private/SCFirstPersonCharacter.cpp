@@ -1196,7 +1196,8 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
         return P;
     }
     // A ladder E would mount (a ladder has no prompt of its own in the data; the action is the viewer's word for it).
-    if (Ladder && Ladder->CanMount(*this))
+    FString LadderRefusal;
+    if (Ladder && Ladder->CanMount(*this, &LadderRefusal))
     {
         P.Key = TEXT("ladder:mount");
         Add(TEXT("Climb"));
@@ -1227,7 +1228,16 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     }
     FSCInteractionPick Pick;
     const int32 Door = Vehicle->FindInteraction(Eye, View, InteractReach, this, &Pick);
-    if (Door == INDEX_NONE) return P;
+    if (Door == INDEX_NONE)
+    {
+        if (!LadderRefusal.IsEmpty())
+        {
+            P.Key = TEXT("ladder:blocked");
+            Add(TEXT("Ladder blocked"), false, LadderRefusal);
+            Pin(AimPoint(InteractReach));
+        }
+        return P;
+    }
     int32 Aim = INDEX_NONE;
     FString Node;
     FVector Button;

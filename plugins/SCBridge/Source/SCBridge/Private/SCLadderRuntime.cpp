@@ -154,7 +154,8 @@ FTransform AlignedAction(const ASCFirstPersonCharacter& Character, const FSCPlay
 
 bool FSCLadderRuntime::OwnsMovement() const { return Phase != EPhase::Walk; }
 
-FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonCharacter& Character, bool bAutomatic) const
+FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonCharacter& Character, bool bAutomatic,
+    FMount* Plan, FString* Refusal) const
 {
     if (!Character.Vehicle || !Character.Body->HasBody() || Character.bNoclip || Character.bIsCrouched ||
         Character.bMenuOpen || Character.bTeleportMenuOpen || RemountDelay > 0.f) return {};
@@ -167,9 +168,7 @@ FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonC
     const FVector Forward = Heading.Vector();
     const FVector Input = (Forward * Character.Move.X + FRotationMatrix(Heading).GetUnitAxis(EAxis::Y) * Character.Move.Y).GetSafeNormal();
     if (bAutomatic && Input.IsNearlyZero()) return {};
-    FApproach Best, BestMiddle;
-    double BestDistance = TNumericLimits<double>::Max();
-    double BestMiddleDistance = TNumericLimits<double>::Max();
+    FApproaches Candidates;
     ASCVehicle* Hangar = Character.GetHangar();
     for (ASCVehicle* Vehicle : {Character.Vehicle.Get(), Hangar == Character.Vehicle ? nullptr : Hangar})
     {
@@ -186,12 +185,11 @@ FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonC
             {
                 const FVector Towards = Frame.TransformPosition(Target) - Feet;
                 const double Distance = Towards.SizeSquared();
-                if (Distance >= BestDistance || Distance > FMath::Square(Radius)) return;
+                if (Distance > FMath::Square(Radius)) return;
                 const FVector Direction = (Frame.TransformPosition(FVector(0, 0, Target.Z)) - Feet).GetSafeNormal2D();
                 if (!Direction.IsNearlyZero() && (!Faces(Forward, Direction, FacingAngle) ||
                     (bAutomatic && !Faces(Input, Direction, ApproachAngle)))) return;
-                Best = {I, Vehicle, Entry, Sign, At};
-                BestDistance = Distance;
+                Candidates.Add({I, Vehicle, Entry, Sign, At, INDEX_NONE, Distance});
             };
             const double Top = Data.Height * 100.0;
             if (bGround)
@@ -204,15 +202,9 @@ FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonC
                         FVector(Params.RadiusOffset * 100.f, 0, bTop ? Top : 0), Radius * 100,
                         Params.FacingAngle, Params.ApproachAngle, 0);
                 }
-                // Ends take precedence over middle decks (StarCitizen.exe 4.10.201.48085 sub_145bef4d0).
-                if (Best.Index != INDEX_NONE || Local.SizeSquared2D() >= BestMiddleDistance) continue;
-                const int32 Middle = FindMiddleEntry(Ladder, Local, Frame.InverseTransformVectorNoScale(Forward),
+                AddMiddleApproaches(Candidates, {I, Vehicle, EEntry::Middle, MiddleFacing}, Ladder,
+                    Local, Frame.InverseTransformVectorNoScale(Forward),
                     bAutomatic ? Frame.InverseTransformVectorNoScale(Input) : FVector::ZeroVector);
-                if (Middle != INDEX_NONE)
-                {
-                    BestMiddle = {I, Vehicle, EEntry::Middle, MiddleFacing, 0.f, Middle};
-                    BestMiddleDistance = Local.SizeSquared2D();
-                }
             }
             else if (Local.Z > Data.StopBottom * 100.0 && Local.Z < Top &&
                 FMath::Abs(Local.Y) <= Character.GetCapsuleComponent()->GetScaledCapsuleRadius() && Data.MiddleForward > 0)
@@ -225,33 +217,60 @@ FSCLadderRuntime::FApproach FSCLadderRuntime::FindApproach(const ASCFirstPersonC
             }
         }
     }
-    if (Best.Index != INDEX_NONE) return Best;
-    return !bAutomatic && BestMiddle.Index != INDEX_NONE && Character.AimsAtInteraction() ? FApproach{} : BestMiddle;
+    if (Candidates.IsEmpty()) return {};
+    // Ends take precedence over middle decks (StarCitizen.exe 4.10.201.48085 sub_145bef4d0).
+    Candidates.StableSort([](const FApproach& A, const FApproach& B)
+    {
+        const bool bMiddleA = A.Entry == EEntry::Middle, bMiddleB = B.Entry == EEntry::Middle;
+        if (bMiddleA != bMiddleB) return bMiddleB;
+        if (A.Distance != B.Distance) return A.Distance < B.Distance;
+        return A.HeightError < B.HeightError;
+    });
+    const FTransform BodyOffset = LadderBodyOffset(Character);
+    const TCHAR* NearestReason = nullptr;
+    double ReasonDistance = TNumericLimits<double>::Max();
+    for (const FApproach& Approach : Candidates)
+    {
+        if (!bAutomatic && Approach.Entry == EEntry::Middle && Character.AimsAtInteraction()) break;
+        const FSCLadderAnchor& Ladder = Approach.Vehicle->LadderAnchors[Approach.Index];
+        const TCHAR* Reason = nullptr;
+        if (const auto Mount = CheckMount(Character, Ladder, Approach, BodyOffset, Reason))
+        {
+            if (Plan) *Plan = *Mount;
+            return Approach;
+        }
+        if (Refusal && Approach.Distance < ReasonDistance)
+        {
+            NearestReason = Reason;
+            ReasonDistance = Approach.Distance;
+        }
+    }
+    if (Refusal && NearestReason) *Refusal = NearestReason;
+    return {};
 }
 
-int32 FSCLadderRuntime::FindMiddleEntry(const FSCLadderAnchor& Ladder,
+void FSCLadderRuntime::AddMiddleApproaches(FApproaches& Candidates, FApproach Approach, const FSCLadderAnchor& Ladder,
     const FVector& Feet, const FVector& Forward, const FVector& Input) const
 {
     // StarCitizen.exe 4.10.201.48085 sub_145be1fc0: feet within a rung of the entry point and within its radius, the player
     // within the approach angle of the entry's outward direction, and the point within the facing angle of his view.
     const auto& Entries = Ladder.Data.MidEntries;
     const FVector Look = Forward.GetSafeNormal2D(), Walk = Input.GetSafeNormal2D();
-    int32 Best = INDEX_NONE;
-    double BestHeightError = TNumericLimits<double>::Max();
+    Approach.Distance = Feet.SizeSquared2D();
     for (int32 Side = 0; Side < UE_ARRAY_COUNT(MiddleSides); ++Side)
         for (int32 I = 0; I < Entries.Num(); ++I)
         {
             const FSCLadderMidEntry& Entry = Entries[I];
             const double HeightError = FMath::Abs(Feet.Z - Entry.Rung * RecordRung);
-            if (Entry.Direction != MiddleSides[Side] || HeightError > RecordRung || HeightError >= BestHeightError) continue;
+            if (Entry.Direction != MiddleSides[Side] || HeightError > RecordRung) continue;
             const FVector Away = Feet + MiddleOutward[Side] * (Entry.RadiusOffset * 100.f);
             const FVector From = Away.GetSafeNormal2D();
             if (From.IsZero() || Away.Size2D() > Entry.Radius * 100.f || !Faces(From, MiddleOutward[Side], Entry.ApproachAngle) ||
                 !Faces(Look, -From, Entry.FacingAngle) || (!Walk.IsZero() && !Faces(Walk, -From, Entry.FacingAngle))) continue;
-            Best = I;
-            BestHeightError = HeightError;
+            Approach.MidEntry = I;
+            Approach.HeightError = HeightError;
+            Candidates.Add(Approach);
         }
-    return Best;
 }
 
 bool FSCLadderRuntime::HaveClips(ASCFirstPersonCharacter& Character, const FSCLadderDefinition& Data)
@@ -287,7 +306,7 @@ bool FSCLadderRuntime::HaveClips(ASCFirstPersonCharacter& Character, const FSCLa
 }
 
 bool FSCLadderRuntime::FindTopContact(const ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder,
-    const FTransform& BodyOffset, FMount& Mount) const
+    const FTransform& BodyOffset, FMount& Mount, const TCHAR*& Reason) const
 {
     const FSCPlayerClip* Clip = LoadedClip(Character, Ladder.Data, MountTop);
     const float Top = Ladder.Data.Height * 100.f;
@@ -298,6 +317,7 @@ bool FSCLadderRuntime::FindTopContact(const ASCFirstPersonCharacter& Character, 
         FMath::Max(0.f, Top - float(Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
     if (Mount.Height < 0.f || Mount.Height > Top) return false;
 
+    Reason = TEXT("The ladder shaft is blocked");
     double Best = TNumericLimits<double>::Max();
     for (const float Side : {1.f, -1.f})
     {
@@ -305,10 +325,36 @@ bool FSCLadderRuntime::FindTopContact(const ASCFirstPersonCharacter& Character, 
         const FTransform Entry = Motion.Inverse() * Contact;
         const double Distance = FVector::DistSquared2D(Entry.GetLocation(), Character.GetActorLocation());
         if (Distance >= Best || TopPathBlocked(Character, Ladder, Mount.Height, Side, BodyOffset, Mount.TopOffset)) continue;
+        if (TopApproachBlocked(Character, Ladder, Contact.GetLocation()))
+        {
+            Reason = TEXT("No clear path across the deck");
+            continue;
+        }
         Best = Distance;
         Mount.FacingSign = Side;
     }
     return Best < TNumericLimits<double>::Max();
+}
+
+bool FSCLadderRuntime::TopApproachBlocked(const ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder,
+    const FVector& Contact) const
+{
+    const FVector From = Character.GetActorLocation();
+    if (!Ladder.Data.bIgnoreStaticCollision) return PathBlocked(Character, Ladder, From, Contact, true);
+
+    const auto* Capsule = Character.GetCapsuleComponent();
+    const FPlane Deck = DeckPlane(Ladder, From, Capsule->GetScaledCapsuleHalfHeight());
+    if (Deck.Z <= UE_KINDA_SMALL_NUMBER) return true;
+    FVector Mouth(Contact.X, Contact.Y, From.Z);
+    Mouth.Z += (Deck.PlaneDot(From) - Deck.PlaneDot(Mouth)) / Deck.Z;
+    // Keep walking clearance on the deck. Near the mouth, allow the capsule the cage admits.
+    const FVector Across = Mouth - From;
+    const double Distance = Across.Size();
+    const double Width = 2. * Capsule->GetScaledCapsuleRadius();
+    if (Distance <= Width) return PathBlocked(Character, Ladder, From, Mouth, true, Deck);
+    const FVector Edge = Mouth - Across * (Width / Distance);
+    return PathBlocked(Character, Ladder, From, Edge, false, Deck) ||
+        PathBlocked(Character, Ladder, Edge, Mouth, true, Deck);
 }
 
 bool FSCLadderRuntime::TopPathBlocked(const ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder,
@@ -401,7 +447,7 @@ TOptional<FSCLadderRuntime::FStepOff> FSCLadderRuntime::FindLanding(const ASCFir
     return FStepOff{bRight, At, State, Target.GetRelativeTransform(Ladder.Anchor->GetComponentTransform())};
 }
 
-TOptional<FVector> FSCLadderRuntime::StandingPlace(const ASCFirstPersonCharacter& Character, const FVector& Centre) const
+TOptional<FVector> FSCLadderRuntime::StandingPlace(const ASCFirstPersonCharacter& Character, const FVector& Centre, double ExtraDrop) const
 {
     // ResolveSpawn also asks for a free way of two capsule widths from there, which a deck beside a ladder need not have.
     const auto* Capsule = Character.GetCapsuleComponent();
@@ -412,9 +458,11 @@ TOptional<FVector> FSCLadderRuntime::StandingPlace(const ASCFirstPersonCharacter
     const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
     const UWorld& World = *Character.GetWorld();
     FHitResult Floor;
-    if (!World.LineTraceSingleByChannel(Floor, Centre - Feet + Reach, Centre - Feet - Reach, ECC_Pawn, Params, Responses) ||
-        Floor.ImpactNormal.Z < Movement->GetWalkableFloorZ()) return {};
-    const FVector Stands = Floor.ImpactPoint + Feet + FVector::UpVector * UCharacterMovementComponent::MAX_FLOOR_DIST;
+    if (!World.LineTraceSingleByChannel(Floor, Centre - Feet + Reach, Centre - Feet - Reach - FVector::UpVector * ExtraDrop,
+        ECC_Pawn, Params, Responses) || !Movement->IsWalkable(Floor)) return {};
+    // The lower hemisphere needs more vertical clearance where it touches a ramp.
+    const double SlopeClearance = Capsule->GetScaledCapsuleRadius() * (1. / Floor.ImpactNormal.Z - 1.);
+    const FVector Stands = Floor.ImpactPoint + Feet + FVector::UpVector * (SlopeClearance + UCharacterMovementComponent::MAX_FLOOR_DIST);
     if (World.OverlapBlockingTestByChannel(Stands, FQuat::Identity, ECC_Pawn, Capsule->GetCollisionShape(), Params, Responses)) return {};
     return Stands;
 }
@@ -478,6 +526,7 @@ float FSCLadderRuntime::ClimbSample(const FSCPlayerClip& Clip, float Shift) cons
 
 void FSCLadderRuntime::StartAction(const FSCLadderAnchor& Ladder, FName State, EPhase NewPhase)
 {
+    bBlendClimb = NewPhase == EPhase::Climb && Phase == EPhase::Mount;
     Phase = NewPhase;
     Action = State;
     ActionClock = 0;
@@ -486,17 +535,16 @@ void FSCLadderRuntime::StartAction(const FSCLadderAnchor& Ladder, FName State, E
         *Ladder.EntityId, *State.ToString(), *Ladder.Data.Actions.FindChecked(State).Clip.ToString(), Height);
 }
 
-bool FSCLadderRuntime::CanMount(const ASCFirstPersonCharacter& Character) const
+bool FSCLadderRuntime::CanMount(const ASCFirstPersonCharacter& Character, FString* Refusal) const
 {
-    const FApproach Approach = FindApproach(Character, false);
-    if (Approach.Index == INDEX_NONE || (bClipLoadFailed && Kit.Get() == Character.Body->GetKit())) return false;
-    const FSCLadderAnchor& Ladder = Approach.Vehicle->LadderAnchors[Approach.Index];
-    return CheckMount(Character, Ladder, Approach, LadderBodyOffset(Character)).IsSet();
+    if (bClipLoadFailed && Kit.Get() == Character.Body->GetKit()) return false;
+    return FindApproach(Character, false, nullptr, Refusal).Index != INDEX_NONE;
 }
 
 TOptional<FSCLadderRuntime::FMount> FSCLadderRuntime::CheckMount(const ASCFirstPersonCharacter& Character,
-    const FSCLadderAnchor& Ladder, const FApproach& Approach, const FTransform& BodyOffset) const
+    const FSCLadderAnchor& Ladder, const FApproach& Approach, const FTransform& BodyOffset, const TCHAR*& Reason) const
 {
+    Reason = TEXT("No clear path to the ladder");
     const auto& Data = Ladder.Data;
     const bool bTop = Approach.Entry == EEntry::Top;
     const bool bAirCatch = Approach.Entry == EEntry::Jump || Approach.Entry == EEntry::Fall;
@@ -552,39 +600,47 @@ TOptional<FSCLadderRuntime::FMount> FSCLadderRuntime::CheckMount(const ASCFirstP
     }
     const FSCLadderAction* Motion = Data.Actions.Find(Mount.Action);
     if (!Motion || Motion->Speed <= 0.f) return {};
-    if (bTop && !FindTopContact(Character, Ladder, BodyOffset, Mount)) return {};
+    if (bTop)
+    {
+        if (!FindTopContact(Character, Ladder, BodyOffset, Mount, Reason)) return {};
+        return Mount;
+    }
     if (Mount.Height < 0.f || Mount.Height > Data.Height * 100.f) return {};
-    FVector Target = ClimbingFrame(Ladder, Mount.Height, Mount.FacingSign, BodyOffset, Mount.TopOffset).GetLocation();
-    // The top clip crosses the deck before descending into the shaft. The shaft was checked above.
-    const bool bCrossesDeck = bTop && Data.bIgnoreStaticCollision;
-    if (bCrossesDeck) Target.Z = From.Z;
-    if (PathBlocked(Character, Ladder, From, Target, !bAirCatch && !bCrossesDeck)) return {};
+    const FVector Target = ClimbingFrame(Ladder, Mount.Height, Mount.FacingSign, BodyOffset, Mount.TopOffset).GetLocation();
+    if (PathBlocked(Character, Ladder, From, Target, !bAirCatch)) return {};
     return Mount;
 }
 
-bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FApproach& Approach)
+bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, bool bAutomatic)
 {
-    if (!Approach.Vehicle || !Approach.Vehicle->LadderAnchors.IsValidIndex(Approach.Index)) return false;
-    const FSCLadderAnchor& Ladder = Approach.Vehicle->LadderAnchors[Approach.Index];
-    if (!Ladder.Anchor.IsValid()) return false;
-    if (!HaveClips(Character, Ladder.Data)) return bLoading &&
-        CheckMount(Character, Ladder, Approach, LadderBodyOffset(Character)).IsSet();
+    if (bClipLoadFailed && Kit.Get() == Character.Body->GetKit()) return false;
+    FMount Mount;
+    FApproach Approach = FindApproach(Character, bAutomatic, &Mount);
+    if (Approach.Index == INDEX_NONE) return false;
+    const bool bWasLoading = bLoading;
+    if (!HaveClips(Character, Approach.Vehicle->LadderAnchors[Approach.Index].Data)) return bLoading;
+    if (bWasLoading)
+    {
+        // The freshly loaded clips replace the provisional reach and path estimates.
+        Approach = FindApproach(Character, bAutomatic, &Mount);
+        if (Approach.Index == INDEX_NONE) return false;
+        if (!HaveClips(Character, Approach.Vehicle->LadderAnchors[Approach.Index].Data)) return bLoading;
+    }
 
+    const FSCLadderAnchor& Ladder = Approach.Vehicle->LadderAnchors[Approach.Index];
     const auto& Data = Ladder.Data;
-    const FTransform BodyOffset = LadderBodyOffset(Character);
     const FSCPlayerClip& Loop = *Clips.FindChecked(Data.Actions.FindChecked(Climb).Clip);
-    const auto Mount = CheckMount(Character, Ladder, Approach, BodyOffset);
-    if (!Mount || Mount->ClipRise <= UE_KINDA_SMALL_NUMBER) return false;
+    if (Mount.ClipRise <= UE_KINDA_SMALL_NUMBER) return false;
     const ESCWeaponState Weapon = Character.Body->GetWeaponState();
     if (Weapon == ESCWeaponState::Armed) Character.Body->RequestSlot(INDEX_NONE);
     if (Weapon != ESCWeaponState::Unarmed) return true;
 
-    BodyInActor = BodyOffset;
-    Cycle = Mount->Cycle;
-    RungTopOffset = Mount->TopOffset;
-    Height = Mount->Height;
+    BodyInActor = LadderBodyOffset(Character);
+    Cycle = Mount.Cycle;
+    RungTopOffset = Mount.TopOffset;
+    Height = Mount.Height;
     ClimbPhase = 0.f;
-    FacingSign = Mount->FacingSign;
+    FacingSign = Mount.FacingSign;
     const bool bAirCatch = Approach.Entry == EEntry::Jump || Approach.Entry == EEntry::Fall;
     // Convert clip rise to the mesh's rung spacing. Invert the sampled curve to keep
     // the climb in phase with the rungs when the pinned root advances at a different rate.
@@ -593,13 +649,13 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
     for (int32 Frame = 1, Last = FMath::CeilToInt(Loop.Duration * Loop.Fps); Frame <= Last; ++Frame)
     {
         const float Time = FMath::Min(Frame / Loop.Fps, Loop.Duration);
-        const float Rise = float(RootMotion(Character, Loop, Time).GetLocation().Z) * (Cycle / Mount->ClipRise);
+        const float Rise = float(RootMotion(Character, Loop, Time).GetLocation().Z) * (Cycle / Mount.ClipRise);
         ClimbHeights.Add(FMath::Clamp(Rise, ClimbHeights.Last(), Cycle));
     }
     if (Approach.Entry == EEntry::Bottom)
     {
         const auto& Animator = Character.Body->GetAnimator();
-        const auto& Entry = *Clips.FindChecked(Data.Actions.FindChecked(Mount->Action).Clip);
+        const auto& Entry = *Clips.FindChecked(Data.Actions.FindChecked(Mount.Action).Clip);
         const auto Mounted = Animator.ActionFootLead(Entry, Entry.Duration);
         const auto Current = Animator.ActionFootLead(Loop, ClimbSample(Loop));
         const auto Other = Animator.ActionFootLead(Loop, ClimbSample(Loop, Cycle * .5f));
@@ -635,7 +691,7 @@ bool FSCLadderRuntime::TryMount(ASCFirstPersonCharacter& Character, const FAppro
     bSavedControllerYaw = Character.bUseControllerRotationYaw;
     Character.bUseControllerRotationYaw = false;
     bManualPending = false;
-    StartAction(Ladder, Mount->Action, EPhase::Mount);
+    StartAction(Ladder, Mount.Action, EPhase::Mount);
     return true;
 }
 
@@ -648,6 +704,9 @@ bool FSCLadderRuntime::PathBlocked(const ASCFirstPersonCharacter& Character, con
     Character.AddGridIgnores(Params, To, Capsule->GetScaledCapsuleHalfHeight());
     float Radius = Capsule->GetScaledCapsuleRadius();
     float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+    // The cage may cut into a shoulder of the capsule.
+    if (bOnLadder && Ladder.Data.bIgnoreStaticCollision)
+        Radius = FMath::Min(Radius, Ladder.Data.HorizontalOffset * 50.f);
     if (Deck && Deck->Z > UE_KINDA_SMALL_NUMBER)
     {
         const double Clearance = FMath::Min(Deck->PlaneDot(From), Deck->PlaneDot(To)) / Deck->Z;
@@ -657,10 +716,6 @@ bool FSCLadderRuntime::PathBlocked(const ASCFirstPersonCharacter& Character, con
         To.Z += Shorter;
         HalfHeight -= float(Shorter);
     }
-    // The cage may cut into a shoulder of the capsule. Preserve a vertical sweep through the
-    // climbing line so that the authored static-collision exception still stops at a hatch.
-    if (bOnLadder && Ladder.Data.bIgnoreStaticCollision)
-        Radius = FMath::Min(Radius, Ladder.Data.HorizontalOffset * 50.f);
     const FCollisionShape Shape = FCollisionShape::MakeCapsule(Radius, HalfHeight - UE_KINDA_SMALL_NUMBER);
     UWorld& World = *Character.GetWorld();
     const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
@@ -692,7 +747,21 @@ bool FSCLadderRuntime::TryDismount(ASCFirstPersonCharacter& Character, const FSC
         FTransform Target = RootMotion(Character, Clip, Clip.Duration) * Current;
         if (bTop)
         {
-            const auto Stands = StandingPlace(Character, Target.GetLocation());
+            const FTransform Anchor = Ladder.Anchor->GetComponentTransform();
+            const FVector Up = Anchor.GetUnitAxis(EAxis::Z);
+            double ExtraDrop = 0.;
+            if (Up.Z >= Character.GetCharacterMovement()->GetWalkableFloorZ())
+            {
+                const FVector Feet = Target.GetLocation() -
+                    FVector::UpVector * Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+                const FVector Top = Anchor.TransformPosition(FVector(0, 0, Data.Height * 100.));
+                const double AboveDeck = (Feet - Top).Dot(Up) / Up.Z;
+                const double Rise = (Target.GetLocation() - Current.GetLocation()).Dot(Up);
+                // Reach the deck plane plus a step. Bound the extension by the clip's rise and the measured rung offset.
+                const double Limit = (FMath::Max(0., Rise) + FMath::Abs(RungTopOffset)) / Up.Z;
+                ExtraDrop = FMath::Clamp(AboveDeck, 0., Limit);
+            }
+            const auto Stands = StandingPlace(Character, Target.GetLocation(), ExtraDrop);
             if (!Stands) continue;
             Target.SetLocation(*Stands);
         }
@@ -933,7 +1002,7 @@ bool FSCLadderRuntime::Interact(ASCFirstPersonCharacter& Character)
         else if (Phase == EPhase::Look) StartAction(Host->LadderAnchors[Active], Climb, EPhase::Climb);
         return true;
     }
-    const bool bHandled = TryMount(Character, FindApproach(Character, false));
+    const bool bHandled = TryMount(Character, false);
     bManualPending = bHandled && !OwnsMovement();
     return bHandled;
 }
@@ -982,6 +1051,7 @@ void FSCLadderRuntime::StopSlide(const FSCLadderAnchor& Ladder)
 
 void FSCLadderRuntime::RefreshClimbPose(ASCFirstPersonCharacter& Character, const FSCLadderAnchor& Ladder)
 {
+    bBlendClimb = false;
     const auto* Loop = Clips.FindChecked(Ladder.Data.Actions.FindChecked(Climb).Clip).Get();
     ApplyLook(Character, FVector2D::ZeroVector);
     Character.Body->SetSeatAction(Loop, ClimbSample(*Loop), 1.f, 0.f);
@@ -993,7 +1063,7 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
     {
         UpdateAirbornePose(Character, Delta);
         RemountDelay = FMath::Max(RemountDelay - Delta, 0.f);
-        if (!TryMount(Character, FindApproach(Character, !bManualPending))) bManualPending = false;
+        if (!TryMount(Character, !bManualPending)) bManualPending = false;
         return;
     }
     if (!Host.IsValid() || Host->IsActorBeingDestroyed() ||
@@ -1088,7 +1158,8 @@ void FSCLadderRuntime::Tick(ASCFirstPersonCharacter& Character, float Delta)
 
     const FSCLadderAction& Motion = Data.Actions.FindChecked(Action);
     const FSCPlayerClip* Clip = Clips.FindChecked(Motion.Clip).Get();
-    const float Blend = Phase != EPhase::Look && Motion.Blend > 0.f ? FMath::Min(ActionClock / Motion.Blend, 1.f) : 1.f;
+    const bool bBlend = Phase != EPhase::Look && (Phase != EPhase::Climb || bBlendClimb);
+    const float Blend = bBlend && Motion.Blend > 0.f ? FMath::Min(ActionClock / Motion.Blend, 1.f) : 1.f;
     float Sample = FMath::Min(ActionClock * Motion.Speed, Clip->Duration);
     const FSCPlayerClip* BodyClip = Clip;
     TOptional<FVector> HeadDirection;
