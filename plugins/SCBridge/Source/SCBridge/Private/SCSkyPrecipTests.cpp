@@ -80,7 +80,40 @@ bool FSCWeatherRainTest::RunTest(const FString&)
     {
         const bool bHasCamVel = Mpc->VectorParameters.ContainsByPredicate(
             [](const FCollectionVectorParameter& P) { return P.ParameterName == TEXT("WeatherCamVel"); });
+        const bool bHasSkyAmb = Mpc->VectorParameters.ContainsByPredicate(
+            [](const FCollectionVectorParameter& P) { return P.ParameterName == TEXT("WeatherSkyAmbient"); });
         TestTrue(TEXT("MPC_SCWeather has WeatherCamVel"), bHasCamVel);
+        TestTrue(TEXT("MPC_SCWeather has WeatherSkyAmbient"), bHasSkyAmb);
+    }
+
+    // 1b. Sky ambient light for rain: positive in daylight storm, dimmer and warmer at sunset, strictly 0 at night and when sky is off.
+    {
+        FSCSkyState S;
+        S.bOn = true;
+        S.Clouds.Weather = ESCSkyWeather::Storm;
+        S.ToSun = FSCOutdoors::ToSun(28.f, 135.f);
+        const FLinearColor DayAmb = FSCSky::ComputeSkyAmbient(S, FSCSky::SunLux, 1.f, FLinearColor::White);
+        S.ToSun = FSCOutdoors::ToSun(2.5f, 155.f);
+        const FLinearColor SunsetAmb = FSCSky::ComputeSkyAmbient(S, FSCSky::SunLux, 1.f, FLinearColor::White);
+        S.ToSun = FSCOutdoors::ToSun(-12.f, 155.f);
+        const FLinearColor NightAmb = FSCSky::ComputeSkyAmbient(S, FSCSky::SunLux, 1.f, FLinearColor::White);
+        S.bOn = false;
+        S.ToSun = FSCOutdoors::ToSun(28.f, 135.f);
+        const FLinearColor OffAmb = FSCSky::ComputeSkyAmbient(S, FSCSky::SunLux, 1.f, FLinearColor::White);
+        TestTrue(TEXT("day storm sky ambient is positive"), DayAmb.R > 100.f && DayAmb.B >= DayAmb.R);
+        TestTrue(TEXT("sunset sky ambient is positive, dimmer than day, and warmer"),
+                 SunsetAmb.R > 1.f && SunsetAmb.R < DayAmb.R && SunsetAmb.R > SunsetAmb.B);
+        TestTrue(TEXT("night storm sky ambient is strictly zero (never glows)"),
+                 NightAmb.Equals(FLinearColor(0.f, 0.f, 0.f, 0.f), 1e-6f));
+        TestTrue(TEXT("sky off ambient is strictly zero"), OffAmb.Equals(FLinearColor(0.f, 0.f, 0.f, 0.f), 1e-6f));
+    }
+
+    // 1c. Rain preset: ~9 m/s fall speed, 0.15-0.35 m standing streak length, dense first-30 m drop counts.
+    {
+        const FSCSkyPrecipStyle Rain = FSCSkyPrecipStyle::Rain();
+        TestNearlyEqual(TEXT("rain fall speed is 9 m/s"), Rain.FallSpeedCmS, 900.f, 1e-3f);
+        TestTrue(TEXT("standing rain streak sits in 15..35 cm"), Rain.LengthCm >= 18.f && Rain.LengthCm <= 30.f);
+        TestTrue(TEXT("Epic drop count >= 12000 for storm density"), FSCSkyPrecip::ResolveDropCount(3, false) >= 12000);
     }
 
     // 2. Quality table drop counts (Low / quality 0 -> 0; Epic -> 4000) and sc.Weather.RainDrops override.

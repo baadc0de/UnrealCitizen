@@ -55,7 +55,7 @@ public:
     UPROPERTY(Config) bool bLowCloudQuality = false;
     /** Falling precipitation drop counts per sg.EffectsQuality level (Low..Cinematic, 0..4); Low is 0 (no drops). */
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings")
-    TArray<int32> WeatherPrecipCounts = {0, 1500, 2500, 4000, 6000};
+    TArray<int32> WeatherPrecipCounts = {0, 5000, 9000, 16000, 20000};
     /** Look (2026-11-12): every ship light casts shadows (MegaLights ray-traced), not only the authored casters. Only
      *  while MegaLights is active: without it (no hardware ray tracing) each caster is a virtual shadow map, so only the
      *  authored casters cast (FSCLights::EveryLightCasts; holistic review REND-7). */

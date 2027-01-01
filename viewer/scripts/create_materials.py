@@ -2297,7 +2297,7 @@ WEATHER_SCALARS = (
     "ShelterActive", "ShelterInvWidth", "ShelterTopOffset", "ShelterSpan", "ShelterBias",
     "Wetness", "Drying", "RainIntensity", "SnowAmount", "SnowIntensity", "WeatherTime", "PuddleRoughnessFloor",
 )
-WEATHER_VECTORS = ("ShelterOriginHi", "ShelterOriginLo", "ShelterRight", "ShelterForward", "ShelterUp", "WeatherWind", "WeatherCamVel")
+WEATHER_VECTORS = ("ShelterOriginHi", "ShelterOriginLo", "ShelterRight", "ShelterForward", "ShelterUp", "WeatherWind", "WeatherCamVel", "WeatherSkyAmbient")
 WEATHER_SURFACE_HLSL = """[branch] if ((Wetness <= 0.001 && SnowAmount <= 0.001) || (Exterior <= 0.001 && Ship <= 0.001) || (Ship > 0.5 && ShelterActive <= 0.5))
 {
     OutRoughness = Roughness;
@@ -2735,13 +2735,13 @@ if (dropActive <= 0.001)
     return float3(0.0, 0.0, 0.0);
 }
 
-// Three non-commensurate world-locked shells (all exact divisors of 65,536 cm and strictly inside the 80 m shelter map).
-// Thinner near the camera (22%) and richer across mid/far shells (38% / 40%) for natural depth without lens clutter.
-float3 B = (layer < 0.22) ? float3(1024.0, 1024.0, 1024.0)
-         : ((layer < 0.60) ? float3(2048.0, 2048.0, 1638.4)
-                           : float3(4096.0, 4096.0, 2048.0));
+// Three world-locked shells concentrated in the first 30 m (all exact divisors of 65,536 cm and strictly inside the 80 m shelter map).
+float3 B = (layer < 0.25) ? float3(819.2, 819.2, 819.2)
+         : ((layer < 0.65) ? float3(1638.4, 1638.4, 1638.4)
+                           : float3(3276.8, 3276.8, 2048.0));
 
 float sizeSeed = frac(layer * 17.31 + sx * 7.13);
+float alphaSeed = frac(layer * 43.17 + sy * 19.73);
 float dropFall = FallSpeed * lerp(0.80, 1.25, sizeSeed);
 float3 windB = float3(dot(WeatherWind.xyz, ShelterRight.xyz), dot(WeatherWind.xyz, ShelterForward.xyz), 0.0) * WindDriftScale;
 float3 velB = windB + float3(0.0, 0.0, -dropFall);
@@ -2765,7 +2765,7 @@ float3 relVel = velWorld - camVel;
 float relLen = length(relVel);
 float3 axis = relLen > 1.0 ? (relVel / relLen) : -ShelterUp.xyz;
 
-float lenStanding = SpriteLength * lerp(0.65, 1.45, sizeSeed);
+float lenStanding = SpriteLength * lerp(0.62, 1.45, sizeSeed);
 float lenFlight = clamp(speedMS * 2.2, max(lenStanding, 55.0), 380.0);
 float streakLen = lerp(lenStanding, lenFlight, flightBlend);
 float halfLen = 0.5 * streakLen;
@@ -2808,8 +2808,8 @@ if (hB < sh + 2.0)
 
 float3 midOff = 0.5 * (pA + pB);
 float dist = length(midOff);
-// Keep a clean near-camera exclusion so no sprite cuts through the lens, and stay thin nearby.
-float nearFade = smoothstep(100.0, 260.0, dist);
+// Keep a clean near-camera exclusion so no sprite cuts through the lens, and stay fine nearby.
+float nearFade = smoothstep(85.0, 220.0, dist);
 if (nearFade <= 0.001)
 {
     OutAlpha = 0.0;
@@ -2828,20 +2828,21 @@ float3 fallback = abs(dot(viewDir, ShelterUp.xyz)) < 0.95 ? cross(ShelterUp.xyz,
 float3 side = sideLen > 0.05 ? (sideRaw / sideLen) : normalize(fallback);
 float3 upFallback = normalize(cross(viewDir, side));
 
-// Minimum screen width (~2 px at 1080p) avoids TSR aliasing; energy-attenuate when clamped so far drops stay fine.
-float nearThin = lerp(0.55, 1.0, smoothstep(100.0, 450.0, dist));
-float baseHalfW = 0.5 * SpriteWidth * nearThin * lerp(0.70, 1.35, sizeSeed) * lerp(1.0, 1.25, flightBlend);
-float minHalfW = dist * 0.00115;
+// Fine ~1 px screen floor avoids TSR aliasing while keeping streaks thin; varied opacity across drops.
+float nearThin = lerp(0.55, 1.0, smoothstep(85.0, 380.0, dist));
+float baseHalfW = 0.5 * SpriteWidth * nearThin * lerp(0.60, 1.40, sizeSeed) * lerp(1.0, 1.35, flightBlend);
+float minHalfW = dist * 0.00055;
 float halfW = max(baseHalfW, minHalfW);
 float thinAtten = saturate(baseHalfW / max(halfW, 1e-4));
 
 float vAlong = UV0.y;
 float uSide = UV0.x * 2.0 - 1.0;
-float headOnPad = (1.0 - smoothstep(0.05, 0.35, sideLen)) * halfW * 3.2;
+float headOnPad = (1.0 - smoothstep(0.05, 0.35, sideLen)) * halfW * 3.0;
 float3 quadPos = lerp(pA, pB, vAlong) + side * (uSide * halfW) + upFallback * ((vAlong * 2.0 - 1.0) * headOnPad);
 
-OutAlpha = SpriteOpacity * dropActive * nearFade * edgeFade * lerp(0.60, 1.20, sizeSeed)
-         * pow(thinAtten, 0.35) * lerp(1.0, 1.25, flightBlend);
+float opacityVar = lerp(0.28, 1.15, alphaSeed * alphaSeed);
+OutAlpha = SpriteOpacity * dropActive * nearFade * edgeFade * opacityVar
+         * pow(thinAtten, 0.45) * lerp(1.0, 1.35, flightBlend);
 return quadPos;"""
 
 PRECIP_PS_HLSL = """if (VertexAlpha <= 0.001 || ShelterActive < 0.5) return 0.0;
@@ -2885,7 +2886,7 @@ float age = frac(WeatherTime * lifeRate + phase);
 float jx = frac(sin(cycle * 127.1 + layer * 311.7) * 43758.5453);
 float jy = frac(sin(cycle * 269.5 + sx * 183.3) * 43758.5453);
 
-float2 B = float2(3276.8, 3276.8);
+float2 B = float2(2048.0, 2048.0);
 float3 camTile = CamRelPos + ShelterOriginLo.xyz;
 float2 camB = float2(dot(camTile, ShelterRight.xyz), dot(camTile, ShelterForward.xyz));
 float2 baseB = float2(frac(sx + jx), frac(sy + jy)) * B;
@@ -2910,7 +2911,7 @@ float stepUV = 350.0 * ShelterInvWidth;
 float dN1 = Texture2DSampleLevel(ShelterTex, ShelterTexSampler, saturate(uvS + float2(stepUV, 0.0)), 0).r;
 float dN2 = Texture2DSampleLevel(ShelterTex, ShelterTexSampler, saturate(uvS + float2(0.0, stepUV)), 0).r;
 float isHardElevated = step(35.0, max(dN1, dN2) - d);
-float duty = lerp(0.50, 0.95, isHardElevated);
+float duty = lerp(0.42, 0.85, isHardElevated);
 if (frac(cycle * 0.381966 + layer) > duty * PrecipAmount)
 {
     OutSplash = float2(0.0, 0.0);
@@ -2919,9 +2920,10 @@ if (frac(cycle * 0.381966 + layer) > duty * PrecipAmount)
 
 float surfaceH = ShelterTopOffset - d;
 float camH = dot(CamRelPos, ShelterUp.xyz);
-float3 baseOff = horizOff + ShelterUp.xyz * ((surfaceH + 1.5) - camH);
+// Place splash right on the wet surface (+0.3 cm) and fade out completely by 12 m.
+float3 baseOff = horizOff + ShelterUp.xyz * ((surfaceH + 0.3) - camH);
 float dist = length(baseOff);
-float distFade = smoothstep(35.0, 95.0, dist) * (1.0 - smoothstep(1100.0, 1600.0, dist));
+float distFade = smoothstep(35.0, 90.0, dist) * (1.0 - smoothstep(650.0, 1200.0, dist));
 if (distFade <= 0.001)
 {
     OutSplash = float2(0.0, 0.0);
@@ -2933,14 +2935,15 @@ float3 sideRaw = cross(ShelterUp.xyz, viewDir);
 float sideLen = length(sideRaw);
 float3 side = sideLen > 0.05 ? (sideRaw / sideLen) : ShelterRight.xyz;
 
+// Strictly <= 6 cm wide (halfW <= 3.0 cm) and <= 4 cm tall for ordinary raindrops.
 float sizeSeed = frac(layer * 29.7 + sy * 13.1);
-float halfW = lerp(3.5, 8.0, sizeSeed) * lerp(0.65, 1.30, age);
-float height = lerp(6.0, 14.0, sizeSeed);
+float halfW = lerp(1.5, 3.0, sizeSeed) * lerp(0.60, 1.0, age);
+float height = lerp(2.2, 4.0, sizeSeed);
 float uSide = UV0.x * 2.0 - 1.0;
 float vUp = 1.0 - UV0.y;
 float3 quadPos = baseOff + side * (uSide * halfW) + ShelterUp.xyz * (vUp * height);
 
-OutSplash = float2(0.95 * distFade * groundFade * lerp(0.85, 1.25, isHardElevated), age);
+OutSplash = float2(0.36 * distFade * groundFade * lerp(0.85, 1.18, isHardElevated), age);
 return quadPos;"""
 
 SPLASH_PS_HLSL = """float alpha = SplashData.x;
@@ -2955,14 +2958,25 @@ float pixOpen = smoothstep(-2.0, 4.0, hP - (ShelterTopOffset - dP));
 
 float x = UV0.x * 2.0 - 1.0;
 float y = 1.0 - UV0.y;
-float env = sin(age * 3.14159265) * (1.0 - 0.25 * age);
-float arcY = 3.2 * age * (1.0 - age) + 0.10;
-// Three tiny ballistic crown droplets + soft base impact mist.
-float d1 = exp(-(dot(float2(x - 0.46 * age, y - arcY * 0.85), float2(x - 0.46 * age, y - arcY * 0.85))) * 20.0);
-float d2 = exp(-(dot(float2(x + 0.46 * age, y - arcY * 0.85), float2(x + 0.46 * age, y - arcY * 0.85))) * 20.0);
-float d3 = exp(-(dot(float2(x, y - arcY * 1.08), float2(x, y - arcY * 1.08))) * 22.0);
-float baseRing = exp(-((abs(x) - 0.36 * age) * (abs(x) - 0.36 * age) * 14.0 + y * y * 20.0)) * 0.70;
-float crown = saturate(max(max(d1, d2), max(d3, baseRing)));
+// Guaranteed zero on all four quad borders so motion blur or mip edges never clip into rectangles.
+float edgeMask = smoothstep(0.0, 0.16, UV0.x) * smoothstep(1.0, 0.84, UV0.x)
+               * smoothstep(0.0, 0.14, y) * smoothstep(1.0, 0.84, y);
+float lift = sin(age * 3.14159265);
+float env = lift * pow(max(1.0 - age, 0.0), 0.35);
+float spread = lerp(0.18, 0.62, age);
+float peakY = lerp(0.18, 0.66, lift);
+
+// Continuous thin flared water cup + three tiny pinpoint crown droplets (no disconnected base bar).
+float cupW = abs(x) / max(spread, 0.05);
+float cupH = peakY * (0.35 + 0.65 * smoothstep(0.0, 1.0, cupW));
+float cup = exp(-pow((y - cupH * 0.55) / max(cupH * 0.45, 0.08), 2.0) * 2.6) * smoothstep(1.22, 0.72, cupW) * 0.38;
+float2 p1d = float2(x + spread, y - peakY * 0.86);
+float2 p2d = float2(x - spread, y - peakY * 0.86);
+float2 p3d = float2(x, y - peakY * 1.02);
+float p1 = exp(-dot(p1d, p1d) * 95.0);
+float p2 = exp(-dot(p2d, p2d) * 95.0);
+float p3 = exp(-dot(p3d, p3d) * 110.0);
+float crown = saturate(max(cup, max(max(p1, p2), p3) * 0.85)) * edgeMask;
 return saturate(alpha * env * crown * pixOpen);"""
 
 
@@ -3001,13 +3015,13 @@ def weather_precip_master():
         PRECIP_VS_HLSL, f3, outputs=(("OutAlpha", f1),),
         UV0=uv0, UV1=uv1, UV2=uv2, CamRelPos=cam_rel, ShelterOriginLo=origin_lo, ShelterTex=tex,
         PrecipAmount=g.scalar("PrecipAmount", 0.0, "Weather"),
-        FallSpeed=g.scalar("FallSpeed", 1350.0, "Weather"),
+        FallSpeed=g.scalar("FallSpeed", 900.0, "Weather"),
         WindDriftScale=g.scalar("WindDriftScale", 1.0, "Weather"),
         FlutterAmp=g.scalar("FlutterAmp", 0.0, "Weather"),
         FlutterFreq=g.scalar("FlutterFreq", 0.0, "Weather"),
-        SpriteWidth=g.scalar("SpriteWidth", 1.8, "Weather"),
-        SpriteLength=g.scalar("SpriteLength", 68.0, "Weather"),
-        SpriteOpacity=g.scalar("SpriteOpacity", 0.85, "Weather"),
+        SpriteWidth=g.scalar("SpriteWidth", 0.65, "Weather"),
+        SpriteLength=g.scalar("SpriteLength", 24.0, "Weather"),
+        SpriteOpacity=g.scalar("SpriteOpacity", 0.55, "Weather"),
         **mpc_s, **mpc_v,
     )
     g.out(*vs, MP.MP_WORLD_POSITION_OFFSET)
@@ -3021,8 +3035,11 @@ def weather_precip_master():
         ShelterTopOffset=mpc_s["ShelterTopOffset"],
         ShelterRight=mpc_v["ShelterRight"], ShelterForward=mpc_v["ShelterForward"], ShelterUp=mpc_v["ShelterUp"],
     )
-    # Cool neutral silver-grey albedo (~0.60): reads brighter than dark hulls and darker than bright overcast sky, never glows.
-    slab = g.slab(g.const3((0.52, 0.57, 0.64)), g.const3((0.04, 0.04, 0.04)), None, g.const(0.85), front=False)
+    # Full volumetric lighting (including local night lamps) + physical sky ambient bounce (0 at night) so drops never darken bright sky.
+    sky_amb = g.op(unreal.MaterialExpressionComponentMask,
+                   g.collection("WeatherSkyAmbient", vector=True, of=Graph.weather_collection),
+                   names=("",), r=True, g=True, b=True, a=False)
+    slab = g.slab(g.const3((0.95, 0.97, 1.0)), g.const3((0.04, 0.04, 0.04)), None, g.const(0.85), emissive=sky_amb, front=False)
     g.weight(slab, ps_alpha)
     return g.save()
 
@@ -3064,7 +3081,10 @@ def weather_splash_master():
         ShelterTopOffset=mpc_s["ShelterTopOffset"],
         ShelterRight=mpc_v["ShelterRight"], ShelterForward=mpc_v["ShelterForward"], ShelterUp=mpc_v["ShelterUp"],
     )
-    slab = g.slab(g.const3((0.76, 0.80, 0.86)), g.const3((0.04, 0.04, 0.04)), None, g.const(0.85), front=False)
+    sky_amb = g.mul(g.op(unreal.MaterialExpressionComponentMask,
+                         g.collection("WeatherSkyAmbient", vector=True, of=Graph.weather_collection),
+                         names=("",), r=True, g=True, b=True, a=False), g.const(1.10))
+    slab = g.slab(g.const3((0.92, 0.95, 1.0)), g.const3((0.04, 0.04, 0.04)), None, g.const(0.85), emissive=sky_amb, front=False)
     g.weight(slab, ps_alpha)
     return g.save()
 

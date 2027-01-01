@@ -79,7 +79,7 @@ constexpr const TCHAR* ScalarNames[] = {
 };
 constexpr const TCHAR* VectorNames[] = {
     TEXT("ShelterOriginHi"), TEXT("ShelterOriginLo"), TEXT("ShelterRight"), TEXT("ShelterForward"), TEXT("ShelterUp"),
-    TEXT("WeatherWind"), TEXT("WeatherCamVel"),
+    TEXT("WeatherWind"), TEXT("WeatherCamVel"), TEXT("WeatherSkyAmbient"),
 };
 
 // Session wetness override (sc.Weather.Wetness <0..1|auto>) and active shelter instances notified on change.

@@ -102,6 +102,9 @@ public:
     float CoverAbove(const FVector& Position) const;
     /** The direction to the sun that is drawn after Shown when Wanted is asked for: Shown until the two are a step apart. */
     static FVector Step(const FVector& Shown, const FVector& Wanted);
+    /** Physical scene-linear sky ambient radiance (cd/m2) from sun, sky light and cloud weather; strictly 0 at night. */
+    static FLinearColor ComputeSkyAmbient(const FSCSkyState& State, float SunIntensityLux, float SkyLightIntensity,
+                                          const FLinearColor& SkyLightColor);
 
 private:
     void Install(UWorld& World, const FVector* BodyCamera);
@@ -134,6 +137,7 @@ private:
     TArray<TWeakObjectPtr<AActor>> Made;
     TArray<TFunction<void()>> PutBack;
     TOptional<FVector> ToSun;
+    FLinearColor CachedSkyAmbient = FLinearColor(0.f, 0.f, 0.f, 0.f);
     TSharedPtr<class FSCStoredLight> StoredLight;
     FSCSkyShelter Shelter;
     FSCSkyPrecip Precip;

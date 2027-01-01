@@ -16,15 +16,15 @@ struct FSCSkyState;
 /** Shared precipitation field parameters so PR 4 snow reuses the same mesh, wrapping and shader. */
 struct SCBRIDGE_API FSCSkyPrecipStyle
 {
-    float FallSpeedCmS = 1350.f;
+    float FallSpeedCmS = 900.f;
     float WindDriftScale = 1.0f;
     float FlutterAmpCm = 0.f;
     float FlutterFreqRadS = 0.f;
-    float WidthCm = 1.8f;
-    float LengthCm = 68.f;
+    float WidthCm = 0.65f;
+    float LengthCm = 24.f;
     /** 0 = tapered rain streak, 1 = soft round snow flake. */
     float SpriteShape = 0.f;
-    float Opacity = 0.85f;
+    float Opacity = 0.55f;
 
     static FSCSkyPrecipStyle Rain() { return FSCSkyPrecipStyle{}; }
     static FSCSkyPrecipStyle Snow()
@@ -52,13 +52,13 @@ public:
     static constexpr const TCHAR* PrecipMaterialPath = TEXT("/SCBridge/Materials/M_SC_WeatherPrecip.M_SC_WeatherPrecip");
     static constexpr const TCHAR* SplashMaterialPath = TEXT("/SCBridge/Materials/M_SC_WeatherSplash.M_SC_WeatherSplash");
 
-    // Three world-locked shell sizes, all exact divisors of OriginGridCm (65,536 cm) and strictly inside the 80 m shelter window.
+    // Three world-locked shell sizes concentrated in the first 30 m; all exact divisors of OriginGridCm (65,536 cm).
     inline static const FVector ShellBoxCm[3] = {
-        FVector(1024.0, 1024.0, 1024.0),
-        FVector(2048.0, 2048.0, 1638.4),
-        FVector(4096.0, 4096.0, 2048.0),
+        FVector(819.2, 819.2, 819.2),
+        FVector(1638.4, 1638.4, 1638.4),
+        FVector(3276.8, 3276.8, 2048.0),
     };
-    inline static const FVector SplashBoxCm = FVector(3276.8, 3276.8, 2048.0);
+    inline static const FVector SplashBoxCm = FVector(2048.0, 2048.0, 2048.0);
     /** Speed band (m/s) over which falling drops cross-fade into travel-aligned flight streaks. */
     static constexpr float FlightFadeStartMS = 40.f;
     static constexpr float FlightFadeEndMS = 80.f;

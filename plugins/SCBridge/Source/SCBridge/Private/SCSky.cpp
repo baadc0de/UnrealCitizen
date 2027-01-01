@@ -225,6 +225,30 @@ FVector FSCSky::Step(const FVector& Shown, const FVector& Wanted)
     return Apart < StepDegrees - 1e-6 ? Shown : Wanted;
 }
 
+FLinearColor FSCSky::ComputeSkyAmbient(const FSCSkyState& State, float SunIntensityLux, float SkyLightIntensity,
+                                       const FLinearColor& SkyLightColor)
+{
+    if (!State.bOn || SunIntensityLux <= 0.f || SkyLightIntensity <= 0.f) return FLinearColor(0.f, 0.f, 0.f, 0.f);
+    const FVector Up = State.Up.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+    const FVector SunDir = State.ToSun.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+    const float SunUp = float(FMath::Clamp(SunDir | Up, -1.0, 1.0));
+    const float SunDeg = FMath::RadiansToDegrees(FMath::Asin(SunUp));
+    // Strictly zero once civil twilight ends so night precipitation never glows.
+    const float DayMask = FMath::SmoothStep(-4.0f, 2.5f, SunDeg);
+    if (DayMask <= 0.f) return FLinearColor(0.f, 0.f, 0.f, 0.f);
+
+    static constexpr float WeatherFactor[4] = {1.0f, 0.72f, 0.42f, 0.22f};
+    const float CloudScale = WeatherFactor[FMath::Clamp(int32(State.Clouds.Weather), 0, 3)];
+    const float ElevScale = FMath::Lerp(0.035f, 1.0f, FMath::Pow(FMath::Clamp(SunUp, 0.f, 1.f), 0.72f));
+    const float WarmBlend = 1.f - FMath::SmoothStep(1.5f, 14.0f, SunDeg);
+    const FLinearColor CoolTint(0.88f, 0.93f, 1.00f, 1.f);
+    const FLinearColor SunsetTint(1.06f, 0.76f, 0.74f, 1.f);
+    const FLinearColor Tint = FMath::Lerp(CoolTint, SunsetTint, WarmBlend) * SkyLightColor;
+    // Physical scene-linear sky radiance (cd/m2) matching SkyAtmosphere + cloud deck luminance.
+    const float Lum = SunIntensityLux * 0.125f * SkyLightIntensity * CloudScale * ElevScale * DayMask;
+    return FLinearColor(Tint.R * Lum, Tint.G * Lum, Tint.B * Lum, Lum);
+}
+
 void FSCSky::Apply(const FSCSkyState& State)
 {
     if (bBodySky) return;
@@ -246,11 +270,17 @@ void FSCSky::Apply(const FSCSkyState& State)
     }
     ApplyClouds(State);
     ApplyRays(State);
+    const float CurSunLux = Sun.IsValid() ? Sun->GetLightComponent()->Intensity : SunLux;
+    const float CurSkyInt = SkyLight.IsValid() ? SkyLight->GetLightComponent()->Intensity : 1.f;
+    const FLinearColor CurSkyCol = SkyLight.IsValid() ? SkyLight->GetLightComponent()->GetLightColor() : FLinearColor::White;
+    CachedSkyAmbient = ComputeSkyAmbient(State, CurSunLux, CurSkyInt, CurSkyCol);
     // The sky drives the shelter height capture and precipitation field on behalf of active weather.
     if (UWorld* World = Installed.Get())
     {
-        Shelter.Apply(*World, State);
-        Precip.Apply(*World, State);
+        FSCSkyState WithAmbient = State;
+        WithAmbient.Weather.SkyAmbient = CachedSkyAmbient;
+        Shelter.Apply(*World, WithAmbient);
+        Precip.Apply(*World, WithAmbient);
     }
 }
 
@@ -258,8 +288,10 @@ void FSCSky::UpdateWeather(const FSCSkyWeatherState& Weather)
 {
     if (UWorld* World = Installed.Get())
     {
-        Shelter.UpdateWeather(*World, Weather);
-        Precip.UpdateWeather(*World, Weather);
+        FSCSkyWeatherState WithAmbient = Weather;
+        WithAmbient.SkyAmbient = CachedSkyAmbient;
+        Shelter.UpdateWeather(*World, WithAmbient);
+        Precip.UpdateWeather(*World, WithAmbient);
     }
 }
 

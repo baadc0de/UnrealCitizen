@@ -61,6 +61,8 @@ struct SCBRIDGE_API FSCSkyWeatherState
     float SnowIntensity = 0.f;
     float WeatherTime = 0.f;
     FVector WindCmS = FVector::ZeroVector;
+    /** Scene-linear sky ambient radiance (cd/m2) driven by FSCSky so falling drops match sky light (0 at night). */
+    FLinearColor SkyAmbient = FLinearColor(0.f, 0.f, 0.f, 0.f);
 };
 
 /**
