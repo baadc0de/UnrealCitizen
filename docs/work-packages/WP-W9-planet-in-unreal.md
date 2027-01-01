@@ -165,7 +165,7 @@ A bad body, node or detail answers `UC_INVALID`: `uc-planet` panics on them [P],
 
 The record: shares of four layers (soil, scree, rock, sand), living cover, litter, moisture, warmth. The rule is in whole numbers and gives shares, each taking from what the ones before leave. Every threshold is [A], written with its unit, and **set by eye on the crate's own pictures in pull request E**, before any Unreal material exists.
 
-Run the `view` example with `--paint` for the hills, orbit and four comparison places. The layer thresholds live in `uc-planet/src/paint.rs`. The painter and the material read `viewer/scripts/planet_palette.json`. Smooth 32 m and 128 m patches vary moisture in the body frame. The daily sun term compares the post's normal with level ground at the same place.
+Run the `view` example with `--paint` for the hills, orbit and four comparison places. The layer thresholds live in `uc-planet/src/paint.rs`. The painter and the material read `crates/uc-planet/planet_palette.json`. Smooth 32 m and 128 m patches vary moisture in the body frame. The daily sun term compares the post's normal with level ground at the same place.
 
 **E's Rust cost [M].** In a reserved release run on the 1,000 km body (`7b78d91c`), 24 finest tiles took 4.362 ms median to make and a further 1.148 ms median to paint on one thread. The respective p99s were 8.921 and 1.202 ms. One 1,024² orbit face took 1.132 s on eight threads after the body bake.
 
