@@ -1067,7 +1067,7 @@ float released = smoothstep(0.49, 0.87, phase);
 float2 dir = run * rsqrt(max(dot(run, run), 1e-4));
 float flow = smoothstep(0.02, 0.35, length(run));
 float2 cross = float2(-dir.y, dir.x);
-float2 d = frac(q) - lerp(0.29, 0.71, r.xy);
+float2 d = frac(q) - lerp(0.19, 0.81, r.xy);
 d -= dir * (released * released) * (0.17 - 0.08 * fast) * flow;
 float radius = lerp(0.045, 0.174, r.w) * (0.67 + 0.33 * size);
 float2 dp = d + 0.17 * float2(d.y, -d.x) * (2 * r.z - 1);
@@ -1084,7 +1084,7 @@ float trail = saturate(1 - abs(lane) / width)
             * smoothstep(-0.27 + 0.15 * fast, -0.044, along) * (1 - smoothstep(0, 0.035, along))
             * smoothstep(-0.32, 0.55, sin(89 * along + 13 * r.y)) * (0.25 + 0.75 * released) * flow;
 slope -= cross * (lane / width) * trail * 0.45;
-float show = smoothstep(r.x * 0.68, r.x * 0.68 + 0.24, Amount);
+float show = smoothstep(r.x * 0.68, r.x * 0.68 + 0.24, Amount) * smoothstep(0.13, 0.23, r.z);
 float footprint = max(length(ddx(q)), length(ddy(q)));
 show *= 1 - smoothstep(radius * 0.5, radius * 2.1, footprint);
 float lens = smoothstep(0, 0.52, max(bead, join));
