@@ -18,6 +18,7 @@
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SSlider.h"
+#include "Widgets/Layout/SUniformGridPanel.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
@@ -484,29 +485,24 @@ TArray<FSCCatalogEntry> SSCViewerPicker::OwnPlaces(bool bOutdoors)
 
 TSharedRef<SWidget> SSCViewerPicker::MakeWeatherRow(TFunction<void(ESCSkyWeather)> Select)
 {
-    auto Rows = SNew(SVerticalBox);
-    auto Top = SNew(SHorizontalBox);
-    auto Bottom = SNew(SHorizontalBox);
-    const bool bCompact = FSCOutdoors::AreBiomesEnabled();
-    Rows->AddSlot().AutoHeight()[Top];
-    if (bCompact) Rows->AddSlot().AutoHeight().Padding(0, 3, 0, 0)[Bottom];
-    const FText Labels[] = {LOCTEXT("Clear", "Clear"), LOCTEXT("Broken", "Broken"),
-        LOCTEXT("Deck", "Deck"), LOCTEXT("Storm", "Storm")};
-    const FText FullLabels[] = {Labels[0], LOCTEXT("BrokenCloud", "Broken cloud"), LOCTEXT("ClosedDeck", "Closed deck"), Labels[3]};
+    auto Row = SNew(SUniformGridPanel).SlotPadding(FMargin(2, 0)); // two rows of three: six names do not fit beside each other
+    const FText Labels[] = {LOCTEXT("Clear", "Clear"), LOCTEXT("Broken", "Broken cloud"),
+        LOCTEXT("Deck", "Closed deck"), LOCTEXT("Storm", "Storm"),
+        LOCTEXT("Snow", "Snow"), LOCTEXT("Blizzard", "Blizzard")};
     for (uint8 I = 0; I < UE_ARRAY_COUNT(Labels); ++I)
     {
         const auto Weather = ESCSkyWeather(I);
-        (!bCompact || I < 2 ? Top : Bottom)->AddSlot().FillWidth(1).Padding(2, 0)
+        Row->AddSlot(I % 3, I / 3)
         [
             SNew(SButton).ButtonStyle(&FlatButton()).HAlign(HAlign_Center)
             .OnClicked_Lambda([Select, Weather] { Select(Weather); return FReply::Handled(); })
-            [Txt(bCompact ? Labels[I] : FullLabels[I], Label(), TAttribute<FSlateColor>::CreateLambda([Weather] {
+            [Txt(Labels[I], Label(), TAttribute<FSlateColor>::CreateLambda([Weather] {
                 return USCViewerSettings::Get()->OutdoorsWeather.Equals(FSCOutdoors::WeatherId(Weather))
                     ? FSlateColor(Accent()) : FSlateColor(Ink());
             }))]
         ];
     }
-    return Rows;
+    return Row;
 }
 
 TSharedRef<SWidget> SSCViewerPicker::MakeBiomeChoice()

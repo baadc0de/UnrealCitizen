@@ -87,6 +87,39 @@ fn lerp(p: i64, q: i64, w: i64) -> i64 {
     p + (((q - p) * w) >> 22)
 }
 
+/// Three Q15 displacements share the hashes of one body-frame lattice.
+#[inline]
+pub(crate) fn vector<const M: u32>(seed: u64, p: [i64; 3]) -> [i64; 3] {
+    let c = p.map(|x| (x >> M) as u64);
+    let [u, v, w] = p.map(lattice_fade::<M>);
+    let hash = |x: u64, y: u64, z: u64| {
+        mix(seed ^ ((x & MASK as u64) | ((y & MASK as u64) << 21) | ((z & MASK as u64) << 42)))
+    };
+    let [x, y, z] = c;
+    let x1 = x.wrapping_add(1);
+    let y1 = y.wrapping_add(1);
+    let z1 = z.wrapping_add(1);
+    let row = |y, z| [hash(x, y, z), hash(x1, y, z)];
+    let [a, b] = [row(y, z), row(y1, z)];
+    let [c, d] = [row(y, z1), row(y1, z1)];
+    let mix = |x, y, t| x + ((y - x) * t >> 16);
+    std::array::from_fn(|i| {
+        let at = |r: [u64; 2]| {
+            let byte = |s: u64| i64::from((s >> (i * 8)) as i8) << 8;
+            mix(byte(r[0]), byte(r[1]), u)
+        };
+        mix(mix(at(a), at(b), v), mix(at(c), at(d), v), w)
+    })
+}
+
+fn lattice_fade<const M: u32>(x: i64) -> i64 {
+    const Q: i64 = 65536;
+    let t = (x >> (M - 16)) & (Q - 1);
+    let t2 = t * t >> 16;
+    let t3 = t2 * t >> 16;
+    t3 * (10 * Q - 15 * t + 6 * t2) >> 16
+}
+
 pub(crate) fn smooth16(x: i64, lo: i64, hi: i64) -> i64 {
     let t = ((x - lo) * 65536).div_euclid(hi - lo).clamp(0, 65536);
     (t * t * (3 * 65536 - 2 * t)) >> 32

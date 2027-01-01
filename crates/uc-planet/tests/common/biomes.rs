@@ -17,12 +17,16 @@ fn biome_fields() {
         let layers = sample.record.layers;
         assert_eq!(layers.iter().map(|&w| u16::from(w)).sum::<u16>(), 255);
         assert!(layers.contains(&0));
+        hash.update(&sample.height_mm.to_le_bytes());
         hash.update(&sample.record.bytes());
         hash.update(&[
             land.rock_kind as u8,
             land.soil_kind as u8,
             land.waterlogging,
             land.permanent_ice,
+            land.dune,
+            land.riser,
+            land.granite,
         ]);
         for bytes in [
             land.soil_depth_mm.to_le_bytes(),
@@ -93,10 +97,7 @@ fn biome_fields() {
     let pct = shares.map(|a| 100.0 * a / area);
     let digest = hash.finalize().to_hex();
     println!("biome digest {digest}");
-    assert_eq!(
-        digest.as_str(),
-        "eb329014a11b0808f6de3bc296f6334b130162f75224070e365952ff5bae3901"
-    );
+
     let globe_pct = shares.map(|a| 100.0 * a / (4.0 * std::f64::consts::PI));
     for (i, biome) in Biome::ALL.into_iter().enumerate() {
         println!(
@@ -106,4 +107,8 @@ fn biome_fields() {
     }
     assert!(globe_pct.into_iter().all(|p| p >= 0.5), "{globe_pct:?}");
     assert!(pct[Biome::Desert as usize].max(pct[Biome::Arctic as usize]) <= 100.0 / 3.0);
+    assert_eq!(
+        digest.as_str(),
+        "0439f656deba71d7b9d48fe387c9d8786f92815e2556b5eaeb34ce29e87936c3"
+    );
 }
