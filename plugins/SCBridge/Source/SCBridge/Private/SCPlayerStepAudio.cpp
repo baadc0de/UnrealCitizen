@@ -147,8 +147,10 @@ void USCPlayerBodyComponent::StepSounds(const FSCAnimatorInput& Input)
         return;
     }
 
-    const FVector Direction = Leader->GetComponentTransform()
-        .InverseTransformVectorNoScale(C->GetActorQuat().RotateVector(Input.Velocity)).GetSafeNormal2D();
+    FVector Direction = Animator.FootTravelDirection();
+    if (Direction.IsNearlyZero())
+        Direction = Leader->GetComponentTransform()
+            .InverseTransformVectorNoScale(C->GetActorQuat().RotateVector(Input.Velocity)).GetSafeNormal2D();
     for (int32 I = 0; I < UE_ARRAY_COUNT(FootContacts); ++I)
     {
         FSCFootContact& Contact = FootContacts[I];
@@ -222,7 +224,8 @@ void USCPlayerBodyComponent::PlayJumpLanding(const FHitResult& Hit, float Speed)
 
 void USCPlayerBodyComponent::PlayJumpSound(const FSCJumpViewSounds& Sounds, const FVector& Position, TOptional<float> LandingSpeed) const
 {
-    if (!Kit || !Leader || SeatClip) return;
+    // The impact can arrive while a jump-off still shows its airborne action.
+    if (!Kit || !Leader || (SeatClip && !LandingSpeed)) return;
     const ASCFirstPersonCharacter* C = Character();
     const bool bLocalPlayer = C->IsPlayerControlled() && C->IsLocallyControlled();
     const auto& Sound = bLocalPlayer && !bThirdPerson ? Sounds.FirstPerson : Sounds.ThirdPerson;

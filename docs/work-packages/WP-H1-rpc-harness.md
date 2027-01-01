@@ -79,10 +79,10 @@ process (and the game that a package's bootstrap executable started, also when o
 
 ## Idle and settled
 
-- **Idle**: nothing loads (ship, environment, archive), no vehicle instance is spawning, no box package is loading, the
+- **Idle**: nothing loads (ship, environment, archive, player body), no vehicle instance is spawning, no box package is loading, the
   cargo scenario has been placed, no job is active, no grid is extending or retracting, every drone is docked, no box
   is off its grid, and no RPC answer is pending (waits aside). The causes are the `reasons` keys: `loading`,
-  `vehicle_spawning`, `environment`, `archive`, `cargo_packages`, `cargo_scenario`, `cargo_jobs`,
+  `vehicle_spawning`, `environment`, `archive`, `player_kit`, `cargo_packages`, `cargo_scenario`, `cargo_jobs`,
   `cargo_grid_access`, `cargo_drones`, `cargo_boxes_moving`, `cargo_boxes_settling` (loose boxes falling or coming to rest, WP-K2), `planet`, `rpc:<path>`.
 - **Settled**: idle, and for 0.5 s nothing has moved faster than 1 cm/s (simulated boxes, drones, vehicles, the
   first-person pawn) and nothing is left to stream or compile (`unsettled` keys: `moving`, `camera` (it moved more than 0.5 cm or 0.05° in the last frame), `streaming`, `shaders`,

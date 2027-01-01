@@ -566,6 +566,7 @@ void FSCPlayerAnimator::EvaluateSource(FSource& S, const FSCAnimatorInput& Input
     if (!Space) return;
     TArray<TPair<int32, float>> Weights;
     FSCBlendSampler::Weights(*Space, FSCBlendSampler::LocomotionParams(*Space, Input.Speed, Input.TravelAngle), Weights);
+    const int32 Travel = Space->Dimension(TravelAngleParam);
     // Examples share one normalised phase (in step); the phase rate is the weighted rate of the examples.
     float Rate = 0, Accumulated = 0;
     for (const auto& W : Weights)
@@ -579,6 +580,9 @@ void FSCPlayerAnimator::EvaluateSource(FSource& S, const FSCAnimatorInput& Input
         else BlendInto(Out, Scratch2, W.Value / (Accumulated + W.Value));
         Accumulated += W.Value;
         Rate += W.Value * E.PlaybackScale / C->Duration;
+        if (bAdvance && Travel != INDEX_NONE)
+            FootTravel += S.Weight * W.Value *
+                ForwardCS.RotateAngleAxis(-FMath::RadiansToDegrees(E.Params[Travel]), FVector::UpVector);
     }
     S.Time = FMath::Fmod(S.Time + Dt * Rate, 1.f);
 }
@@ -667,6 +671,7 @@ void FSCPlayerAnimator::Tick(const FSCAnimatorInput& Input)
             if (Sources[I].Weight < 1e-3f) Sources.RemoveAt(I);
     }
     float Accumulated = 0;
+    FootTravel = FVector::ZeroVector;
     for (FSource& S : Sources)
     {
         EvaluateSource(S, Input, Scratch, true);
@@ -813,6 +818,22 @@ FTransform FSCPlayerAnimator::ActionRootDelta(const FSCPlayerClip& Clip, float S
         ParentSpace *= RefPose[Parent];
     return (Start * ParentSpace).Inverse() * (End * ParentSpace);
 }
+
+TOptional<double> FSCPlayerAnimator::ActionFootLead(const FSCPlayerClip& Clip, float Seconds) const
+{
+    if (!Kit || Kit->Footsteps.Bones.Num() != 2) return {};
+    const int32 First = Bone(Kit->Footsteps.Bones[0].ToString()), Second = Bone(Kit->Footsteps.Bones[1].ToString());
+    if (First == INDEX_NONE || Second == INDEX_NONE) return {};
+    auto Height = [&](int32 Joint)
+    {
+        FTransform Frame = FTransform::Identity;
+        for (int32 B = Joint; B != INDEX_NONE; B = Parents[B])
+            Frame *= B == RootMotion ? RefPose[B] : Clip.SampleBone(B, Seconds, RefPose[B]);
+        return Frame.GetLocation().Z;
+    };
+    return Height(First) - Height(Second);
+}
+
 FVector FSCPlayerAnimator::ActionLook(const FSCPlayerClip& Clip, float Seconds, float RootRotationReference) const
 {
     const int32 Camera = Kit ? Bone(Kit->CameraBone) : INDEX_NONE;
