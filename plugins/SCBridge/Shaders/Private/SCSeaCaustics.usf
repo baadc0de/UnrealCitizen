@@ -26,7 +26,7 @@ void CausticRaysCS(uint2 start : SV_DispatchThreadID)
     float2 heading = ray.xy / (max(0.30, -ray.z) * SC_CAUSTIC_TILE_M);
     [unroll] for (uint level = 0; level < 4; ++level)
     {
-        uint2 hit = uint2(frac(uv + SCShoreCausticDepths[level] * heading) * SC_CAUSTIC_SIDE);
+        uint2 hit = uint2(frac(uv + SCShoreCausticDepths[level] * heading) * SC_CAUSTIC_SIDE) & (SC_CAUSTIC_SIDE - 1);
         InterlockedAdd(RayCounts[uint3(hit, level)], 1);
     }
 }

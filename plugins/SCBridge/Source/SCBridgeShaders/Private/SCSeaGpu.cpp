@@ -116,6 +116,9 @@ class FSCSeaFoamStepCS : public FGlobalShader
         SHADER_PARAMETER(float, ShoreInfluence)
         SHADER_PARAMETER(float, ShoreSeconds)
         SHADER_PARAMETER(float, ShoreHeightM)
+        SHADER_PARAMETER(FVector3f, ShoreEyeM)
+        SHADER_PARAMETER(float, ShoreLeafPostM)
+        SHADER_PARAMETER(FVector4f, ShorePostFades)
         SHADER_PARAMETER(uint32, ShoreSide)
         SHADER_PARAMETER_SAMPLER(SamplerState, FieldSampler)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<float4>, Breaking)
@@ -399,6 +402,9 @@ void AddFoamStep(FRDGBuilder& Graph, uint64 Seed, const FSCSeaFoamView& View, co
         Pass->ShoreSide = FSCSeaShorePatch::Side;
         Pass->ShoreSeconds = float(WaveLoopTick(Step.Tick)) / 60.f;
         Pass->ShoreHeightM = State.SignificantHeightM;
+        Pass->ShoreEyeM = FVector3f(View.CameraM - Anchor);
+        Pass->ShoreLeafPostM = View.ShoreLeafPostM;
+        Pass->ShorePostFades = View.ShorePostFades;
     }
     Pass->ShoreDepth = Shore;
     FSCSeaFoamStepCS::FPermutationDomain Permutation;
@@ -567,14 +573,28 @@ FSCSeaFrame FSCSeaGpu::Update(UObject& Owner, uint64 Seed, uint64 Tick, const FS
         const FVector Site = Up * View.SeaRadiusM;
         if (!Sea.Caustics || FVector::DistSquared(Site, Sea.CausticAnchorM) > FMath::Square(256.0))
         {
-            if (!Sea.Caustics) Sea.Caustics.Reset(NewTarget(Owner, 3, CausticSide));
+            const bool bNewFrame = !Sea.Caustics;
+            if (bNewFrame) Sea.Caustics.Reset(NewTarget(Owner, 3, CausticSide));
+            const FVector X(Frame.AxisX), Y(Frame.AxisY);
+            if (!bNewFrame)
+            {
+                // Preserve both tile lookups at the new origin before rebasing the split position.
+                const FVector Delta = (Site - Sea.CausticAnchorM) / 8.0;
+                const double U = Delta | X, V = Delta | Y;
+                const auto Wrap = [](double Value) { return float(Value - FMath::FloorToDouble(Value)); };
+                Frame.Phases = FVector4f(Wrap(Frame.Phases.X + U), Wrap(Frame.Phases.Y + V),
+                    Wrap(Frame.Phases.Z + 0.64 * U - 0.57 * V), Wrap(Frame.Phases.W + 0.57 * U + 0.64 * V));
+            }
             Sea.CausticAnchorM = Site;
             const FVector Grid = Site / MeshCellM;
             Frame.Cell = FIntVector(FMath::FloorToInt(Grid.X), FMath::FloorToInt(Grid.Y), FMath::FloorToInt(Grid.Z));
             Frame.Offset = FVector3f(Grid - FVector(Frame.Cell));
-            const FVector Reference = FMath::Abs(Up.Z) < 0.9 ? FVector::UpVector : FVector::ForwardVector;
-            Frame.AxisX = FVector3f((Reference ^ Up).GetSafeNormal());
-            Frame.AxisY = FVector3f(Up ^ FVector(Frame.AxisX));
+            if (bNewFrame || ((X ^ Y) | Up) < 0.999)
+            {
+                const FVector Reference = FMath::Abs(Up.Z) < 0.9 ? FVector::UpVector : FVector::ForwardVector;
+                Frame.AxisX = FVector3f((Reference ^ Up).GetSafeNormal());
+                Frame.AxisY = FVector3f(Up ^ FVector(Frame.AxisX));
+            }
             Frame.Texture = Sea.Caustics.Get();
             Sea.bHasCaustics = false;
         }

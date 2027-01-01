@@ -116,6 +116,8 @@ void UCPlanetSea::ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSea
         Material.SetVectorParameterValue(TEXT("ShoreCausticOffset"), FLinearColor(Caustics.Offset));
         Material.SetVectorParameterValue(TEXT("ShoreCausticX"), FLinearColor(Caustics.AxisX));
         Material.SetVectorParameterValue(TEXT("ShoreCausticY"), FLinearColor(Caustics.AxisY));
+        Material.SetVectorParameterValue(TEXT("ShoreCausticPhases"),
+            FLinearColor(Caustics.Phases.X, Caustics.Phases.Y, Caustics.Phases.Z, Caustics.Phases.W));
     }
     if (Frame.Foam.Texture)
     {

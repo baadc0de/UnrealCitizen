@@ -156,9 +156,9 @@ float3 visible = float3(1.0 - smoothstep(5.0, 20.0, softPixel),
         SCShoreWaveAmplitude(Depth, 7.0), SCShoreWaveAmplitude(Depth, 2.5));
     damp *= SCShoreExposedSwell(Depth, exposure);
     [branch] if (bedDetail > 0.0)
-        damp.z = max(damp.z, 0.19 * bedDetail * smoothstep(0.0, 0.055, WaterM));
+        damp.z = max(damp.z, bedDetail * SCShoreFineFilm(Depth, WaterM));
     variance += dot(BandSlope * damp * damp, 1.0 - visible * visible);
-    [branch] if (distanceFade > 0.0 && Depth > 0.0)
+    [branch] if (any(damp * visible > 0.0))
     {
         FSCSeaBlend blend = SCSeaCells(origin, p);
         float stretch = Depth < 16.0 ? saturate(4.0 * ShoreSlope * shoreDrive *
@@ -298,7 +298,7 @@ float shoreFoamHistory = 0.0;
         {
             float3 relative = 256.0 * (float3(origin - int3(round(CausticCell))) + p - CausticOffset);
             float2 uv = float2(dot(relative, CausticX), dot(relative, CausticY)) / SC_CAUSTIC_TILE_M;
-            float2 gradient = SCShoreShortSlope(uv, ShoreSeconds);
+            float2 gradient = SCShoreShortSlope(frac(uv + CausticPhases.xy), ShoreSeconds);
             float3 slope = gradient.x * CausticX + gradient.y * CausticY;
             swash = lerp(swash, -0.54 * float2(dot(slope, TangentX), dot(slope, TangentY)), rayRipple);
         }
@@ -389,11 +389,12 @@ float3 n = normalize(up + TangentX * tangentSlope.x + TangentY * tangentSlope.y)
     {
         float3 relative = 256.0 * (float3(origin - int3(round(CausticCell))) + p - CausticOffset) + bedOffset;
         float2 uv = float2(dot(relative, CausticX), dot(relative, CausticY)) / SC_CAUSTIC_TILE_M;
-        float rays = SCShoreRayLight(CausticMap, CausticMapSampler, uv, bedDepth, pixelM);
+        float rays = SCShoreRayLight(CausticMap, CausticMapSampler, uv + CausticPhases.xy, bedDepth, pixelM);
         float repeat = 0.36 * smoothstep(3.0, 17.0, Metres);
         [branch] if (repeat > 0.0)
         {
-            float2 rotated = float2(dot(uv, float2(0.64, -0.57)), dot(uv, float2(0.57, 0.64))) + float2(0.37, 0.11);
+            float2 rotated = float2(dot(uv, float2(0.64, -0.57)), dot(uv, float2(0.57, 0.64)))
+                + float2(0.37, 0.11) + CausticPhases.zw;
             rays = lerp(rays, SCShoreRayLight(CausticMap, CausticMapSampler, rotated, bedDepth, pixelM), repeat);
         }
         sand *= lerp(1.0, rays, focus);

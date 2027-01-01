@@ -25,9 +25,9 @@ void FoamProbeCS(uint3 id : SV_DispatchThreadID)
         float glint = SCSeaGlintPattern(Film, FieldSampler, int3(0, 0, 3906), p, float3(0, 0, 1), 1.8);
         float3 at = SCShorePosition(int3(0, 0, 3906), p);
         float seconds = 87.25;
-        float age = SCShoreProfile(0.65, 0.03, 1.8,
-            SCShoreBreakerWave(at, seconds, SCShoreWave(at, seconds, SCShoreSet(at, seconds))), 0.75).Age;
-        Result[id.xy] = float4(coast, glint, age, 0);
+        float age;
+        float2 birth = BirthAtShore(0.65, 0.03, at, seconds, 10.0, 1.8, 0.25, 0.0, length(pM), age);
+        Result[id.xy] = float4(coast, glint, age, birth.x);
         return;
     }
     float2 localM = (float2(id.xy) + 0.5 - 256.0) * 1.6;

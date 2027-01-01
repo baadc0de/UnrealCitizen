@@ -35,6 +35,7 @@ struct FSCShore
     float ArcM;
     float Thin;
     float SwashAge;
+    float BreakerAge;
 };
 
 struct FSCWetBeach
@@ -66,7 +67,8 @@ float SCShoreNoise(float3 grid, uint mask)
 
 float SCShoreBackwashLace(float depth, float slope, float3 p, float seconds, float wind, float height, float wave)
 {
-    [branch] if (wind < 2.5 || slope > 0.18 || depth > 0.75) return 0.0;
+    float beach = SCShoreLaceSlope(slope);
+    [branch] if (wind < 2.5 || beach <= 0.0 || depth > 0.75) return 0.0;
     float timeSinceBore = frac(wave - 0.19 + 0.13 * depth) * 6.4;
     float lace = 0.0;
     [unroll] for (int back = 0; back < 3; ++back)
@@ -79,7 +81,7 @@ float SCShoreBackwashLace(float depth, float slope, float3 p, float seconds, flo
         lace = max(lace, sheet * SCShoreLaceAge(age) * smoothstep(0.18, 0.73, strength) * (1.0 - 0.25 * back));
     }
     float patches = smoothstep(0.26, 0.72, SCShoreNoise(0.50 * p, 4095u));
-    return 0.59 * lace * smoothstep(2.5, 4.8, wind) * lerp(0.23, 1.0, patches);
+    return 0.59 * lace * beach * smoothstep(2.5, 4.8, wind) * lerp(0.23, 1.0, patches);
 }
 
 FSCShore SCShoreSurface(float depth, float slope, float3 p, float seconds, float wind, float height, float pixelM,
@@ -98,6 +100,7 @@ FSCShore SCShoreSurface(float depth, float slope, float3 p, float seconds, float
     float breakerWave = breakerDetail > 0.0 ? lerp(wave, SCShoreBreakerWave(p, seconds, wave), breakerDetail) : wave;
     FSCShoreProfile profile = SCShoreProfile(depth, slope, height, breakerWave, postM);
     float age = profile.Age;
+    shore.BreakerAge = age;
     float pixelPhase = min(0.24, pixelM * waveCount / max(surfM, 1.0));
     float time = seconds * (6.2831853 / 1024.0);
     float eventPhase = 6.2831853 * frac(fmod(profile.Event, 160.0) * (67.0 / 160.0));
@@ -152,6 +155,15 @@ FSCShore SCShoreSurface(float depth, float slope, float3 p, float seconds, float
     if (laceFade > 0.0)
         shore.Foam = max(shore.Foam, SCShoreBackwashLace(depth, slope, p, seconds, wind, height, wave) * laceFade);
     return shore;
+}
+
+float2 BirthAtShore(float depth, float slope, float3 p, float seconds, float wind, float height,
+                   float pixelM, float postM, float metres, out float age)
+{
+    FSCShore shore = SCShoreSurface(depth, slope, p, seconds, wind, height, pixelM, postM,
+        1.0 - smoothstep(70.0, 170.0, metres));
+    age = shore.BreakerAge;
+    return float2(0.62, 0.33) * shore.Fresh;
 }
 
 FSCWetBeach SCShoreWetBeach(float depth, float slope, float3 p, float seconds, float wind, float height, float pixelM, float biasM)

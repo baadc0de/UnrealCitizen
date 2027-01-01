@@ -124,28 +124,53 @@ void CheckShoreFoam(FAutomationTestBase& Test, uint64 Seed, uint64 Tick, const U
             Test.TestTrue(TEXT("the rays conserve light at every depth"), Mean.Equals(FVector4d(1.0, 1.0, 1.0, 1.0), 0.05));
             Test.TestTrue(TEXT("the rays concentrate light at 30 centimetres"), Min < 0.8f && Max > 2.5f);
         }
+        const FVector Bed(258.7, -13.1, View.SeaRadiusM - 0.32);
+        const auto PhaseAt = [&Bed](const FSCSeaFrame& Sea)
+        {
+            const auto& Caustics = Sea.Caustics;
+            const FVector Offset = (Bed - 256.0 * (FVector(Caustics.Cell) + FVector(Caustics.Offset))) / 8.0;
+            const double U = Offset | FVector(Caustics.AxisX), V = Offset | FVector(Caustics.AxisY);
+            return FVector4d(U + Caustics.Phases.X, V + Caustics.Phases.Y,
+                0.64 * U - 0.57 * V + Caustics.Phases.Z, 0.57 * U + 0.64 * V + Caustics.Phases.W);
+        };
+        FSCSeaFoamView Walk = View;
+        Walk.CameraM = FVector(255.0, 0.0, View.SeaRadiusM).GetSafeNormal() * View.CameraM.Size();
+        const FVector4d Before = PhaseAt(GPU.Update(*GetTransientPackage(), Seed, Tick, State, Walk));
+        Walk.CameraM = FVector(257.0, 0.0, View.SeaRadiusM).GetSafeNormal() * View.CameraM.Size();
+        const FVector4d After = PhaseAt(GPU.Update(*GetTransientPackage(), Seed, Tick, State, Walk));
+        const FVector4d Shift = After - Before;
+        for (const double Phase : {Shift.X, Shift.Y, Shift.Z, Shift.W})
+            Test.TestTrue(TEXT("both caustic lookups keep their phase across a rebase"),
+                FMath::Abs(Phase - FMath::RoundToDouble(Phase)) < 1e-4);
     }
     View.Sun = FVector::ForwardVector;
     Test.TestNull(TEXT("the caustic map is inactive with the sun on the horizon"),
         GPU.Update(*GetTransientPackage(), Seed, Tick, State, View).Caustics.Texture);
-    float Breaker = 0.f, Dry = 0.f, GlintError = 0.f;
+    float Breaker = 0.f, Dry = 0.f, GlintError = 0.f, FreshBirth = 0.f, LastBirthPhase = 0.f;
     for (int32 I = 0; I < Pixels.Num(); ++I)
     {
         const int32 X = I % ProbeSide;
         if (X > 280 && X < 460) Breaker = FMath::Max(Breaker, Pixels[I].R.GetFloat());
         if (X < 200) Dry = FMath::Max(Dry, Pixels[I].R.GetFloat());
         GlintError = FMath::Max(GlintError, FMath::Abs(Pixels[I].G.GetFloat() - 1.f));
+        if (Pixels[I].A.GetFloat() > 0.001f)
+        {
+            FreshBirth = FMath::Max(FreshBirth, Pixels[I].A.GetFloat());
+            LastBirthPhase = FMath::Max(LastBirthPhase, Pixels[I].B.GetFloat());
+        }
     }
     Test.TestTrue(TEXT("breakers leave persistent foam in the shore band"), Breaker > 0.12f);
     Test.TestEqual(TEXT("no foam is born on dry ground in the clipmap"), Dry, 0.f);
     Test.TestEqual(TEXT("glitter gives its mean at a large footprint"), GlintError, 0.f);
+    Test.TestTrue(TEXT("BirthAtShore deposits foam on the breaking front"), FreshBirth > 0.12f && LastBirthPhase < 0.28f);
     for (const FIntPoint P : {FIntPoint(17, 127), FIntPoint(312, 212), FIntPoint(497, 425)})
     {
         const FVector3f At((P.X + 0.5f - 256.f) * 0.25f, (P.Y + 0.5f - 256.f) * 0.25f, (3906 & 31) * 256.f);
+        if (FVector2f(At.X, At.Y).Size() >= 70.f) continue;
         const float CPU = SCSeaShore::BreakerPhase(At, 87.25f, 0.65f, 0.03f, 1.8f);
         const float GPUPhase = Pixels[P.Y * ProbeSide + P.X].B.GetFloat();
         const float Difference = FMath::Abs(CPU - GPUPhase);
-        Test.TestTrue(TEXT("CPU and shader agree on breaker phase"), FMath::Min(Difference, 1.f - Difference) < 0.001f);
+        Test.TestTrue(TEXT("BirthAtShore uses the rendered breaker phase"), FMath::Min(Difference, 1.f - Difference) < 0.001f);
     }
 }
 

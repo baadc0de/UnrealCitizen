@@ -647,6 +647,7 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Famil
     }
 
     FSCSeaFrame Frame;
+    const float SeaLeafPostM = UCPlanetSea::LeafSpacingM(SelectionBody.RadiusM, SelectionBody.LeafLevel);
     const SCSeaSpectrum::FSeaState State(WindSpeedMps);
     TSharedPtr<const FSCSeaShorePatch> DrawnShore;
     if (EyeM && ClosestSeaM < 260.0 && FSCSeaGpu::IsSupported())
@@ -673,6 +674,8 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Famil
         FSCSeaFoamView FoamView{EyeM.GetValue(), WindDirection, ClosestSeaM < 1800.0 ? SeaRadiusM : 0.0};
         FoamView.Shore = DrawnShore;
         FoamView.ShoreInfluence = ShoreInfluence;
+        FoamView.ShoreLeafPostM = SeaLeafPostM;
+        FoamView.ShorePostFades = FVector4f(SeaFadeStartM[2], SeaFadeEndM[2], SeaFadeStartM[1], SeaFadeEndM[1]);
         if (bNearShallows)
         {
             FoamView.Sun = SunToDirection.GetSafeNormal();
@@ -691,7 +694,7 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Famil
     const FVector PrevWind = Frame.PreviousDisplacement != Frame.Displacement ? RenderedSeaWind : WindDirection;
     UCPlanetSea::ApplySpectrum(*SeaMaterial, Frame, State, LoadParams.Seed, WindDirection, PrevWind,
                               SeaFadeStartM, SeaFadeEndM);
-    SeaMaterial->SetScalarParameterValue(TEXT("SeaLeafPostM"), UCPlanetSea::LeafSpacingM(SelectionBody.RadiusM, SelectionBody.LeafLevel));
+    SeaMaterial->SetScalarParameterValue(TEXT("SeaLeafPostM"), SeaLeafPostM);
     const float ShoreTime = float(Tick % SCSeaSpectrum::PeriodTicks) / 60.f;
     const FLinearColor ShoreState(ShoreTime, WindSpeedMps, State.SignificantHeightM);
     if (Family && LastShoreRenderFrame != GFrameCounter)

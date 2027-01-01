@@ -21,6 +21,26 @@ float SCShoreLaceAge(float seconds)
     return smoothstep(0.25f, 1.10f, seconds) * (1.0f - smoothstep(3.0f, 17.0f, seconds));
 }
 
+float SCShoreGroundDetail(float depth, float slope, float wet)
+{
+    return wet * smoothstep(-1.35f, -1.23f, depth) * smoothstep(0.002f, 0.008f, slope);
+}
+
+float SCShoreGroundFoamDetail(float pixelM)
+{
+    return 1.0f - smoothstep(0.030f, 0.095f, pixelM);
+}
+
+float SCShoreLaceSlope(float slope)
+{
+    return 1.0f - smoothstep(0.11f, 0.24f, slope);
+}
+
+float SCShoreFineFilm(float depth, float water)
+{
+    return 0.19f * smoothstep(-0.15f, 0.0f, depth) * smoothstep(0.0f, 0.055f, water);
+}
+
 // Rounded walls grow in the same ranked field used for cover.
 float2 SCShoreFoamMass(float amount, float rank, float lip)
 {

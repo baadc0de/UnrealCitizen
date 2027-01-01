@@ -2163,20 +2163,20 @@ def ground_master():
         float3 sand = lerp(saturatedSand, sediment, edge);
         float shoreDetail = smoothstep(0.45, 2.3, Wind) * (1.0 - smoothstep(48.0, 88.0, Distance * 0.01));
         float3 foamAlbedo = 0.61;
-        [branch] if (shoreDetail > 0.0 && pixelM < 0.12)
+        float sandDetail = shoreDetail * SCShoreGroundDetail(Shore.x, Shore.y, wet);
+        [branch] if (sandDetail > 0.0 && pixelM < 0.12)
+            sand *= lerp(1.0, SCShoreSand(at, Shore.x, Shore.y, 1.0, pixelM), Layers.w * sandDetail);
+        float reliefDetail = shoreDetail * SCShoreGroundFoamDetail(pixelM) * smoothstep(0.010, 0.020, rim);
+        [branch] if (reliefDetail > 0.0)
         {
-            sand *= lerp(1.0, SCShoreSand(at, Shore.x, Shore.y, wet, pixelM), Layers.w * shoreDetail);
-            [branch] if (rim > 0.012)
-            {
-                float rank = SCShoreFilmRank(Film, FilmSampler, at, up, SCShoreFilmMip(pixelM), 0.0);
-                FSCShoreFoamRelief relief = SCShoreFoamRelief(Film, FilmSampler, at, up, TileX, TileY,
-                    rim, 0.0, rank, ViewDir, SunDir, Distance * 0.01, pixelM);
-                float3 n = normalize(up + TileX * relief.Slope.x + TileY * relief.Slope.y);
-                OutLight = shoreDetail * SCShoreFoamLight(relief.Mass, relief.Shade, n, up, ViewDir, SunDir, Sunlight, SunLux);
-                rim = lerp(rim, relief.Mass.y, shoreDetail);
-                foamAlbedo *= 0.60 + 0.17 * relief.Shade + 0.23 * relief.Bubbles;
-                OutNormal = normalize(OutNormal + float3(relief.Slope * (rim * shoreDetail), 0.0));
-            }
+            float rank = SCShoreFilmRank(Film, FilmSampler, at, up, SCShoreFilmMip(pixelM), 0.0);
+            FSCShoreFoamRelief relief = SCShoreFoamRelief(Film, FilmSampler, at, up, TileX, TileY,
+                rim, 0.0, rank, ViewDir, SunDir, Distance * 0.01, pixelM);
+            float3 n = normalize(up + TileX * relief.Slope.x + TileY * relief.Slope.y);
+            OutLight = reliefDetail * SCShoreFoamLight(relief.Mass, relief.Shade, n, up, ViewDir, SunDir, Sunlight, SunLux);
+            rim = lerp(rim, relief.Mass.y, reliefDetail);
+            foamAlbedo *= lerp(1.0, 0.60 + 0.17 * relief.Shade + 0.23 * relief.Bubbles, reliefDetail);
+            OutNormal = normalize(OutNormal + float3(relief.Slope * (rim * reliefDetail), 0.0));
         }
         return lerp(sand, foamAlbedo, rim);
         """, f3, outputs=(("OutRough", f1), ("OutNormal", f3), ("OutLight", f3)),
@@ -2328,6 +2328,7 @@ def planet_sea_master():
                        CausticOffset=g.vector("ShoreCausticOffset", (0.0, 0.0, 0.0), "Sea"),
                        CausticX=g.vector("ShoreCausticX", (1.0, 0.0, 0.0), "Sea"),
                        CausticY=g.vector("ShoreCausticY", (0.0, 1.0, 0.0), "Sea"),
+                       CausticPhases=(g.vector("ShoreCausticPhases", (0.0, 0.0, 0.0, 0.0), "Sea")[0], "RGBA"),
                        SunDir=sun_dir, SunLux=sun_lux, Sunlight=sun_light,
                        ShoreSky=g.vector("ShoreSkyRadiance", (0.0, 0.0, 0.0), "Sea"),
                        ShoreSeconds=shore_time, WindSpeed=shore_wind, WaveHeight=shore_height, WaveOffsetM=wave_offset,

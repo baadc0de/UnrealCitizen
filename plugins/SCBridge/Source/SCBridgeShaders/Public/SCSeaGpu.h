@@ -30,6 +30,8 @@ struct FSCSeaFoamView
     float ShoreInfluence = 1.f;
     FVector Sun = FVector::UpVector;
     float DirectSun = 1.f;
+    float ShoreLeafPostM = 0.f;
+    FVector4f ShorePostFades = FVector4f(0.f, 1.f, 0.f, 1.f);
 };
 
 struct FSCSeaFoamFrame
@@ -58,6 +60,7 @@ struct FSCSeaFrame
         FVector3f Offset = FVector3f::ZeroVector;
         FVector3f AxisX = FVector3f::ForwardVector;
         FVector3f AxisY = FVector3f::RightVector;
+        FVector4f Phases = FVector4f(0.f, 0.f, 0.f, 0.f);
         float DirectSun = 0.f;
     } Caustics;
 };

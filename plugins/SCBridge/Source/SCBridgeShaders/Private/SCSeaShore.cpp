@@ -227,6 +227,25 @@ bool FSCSeaShallowsTest::RunTest(const FString&)
     TestTrue(TEXT("the bore leaves lace until the backwash has run out"),
         SCShoreLaceAge(0.f) == 0.f && SCShoreLaceAge(6.f) > 0.8f &&
         SCShoreLaceAge(12.f) > 0.25f && SCShoreLaceAge(18.f) == 0.f);
+    const auto CheckCrossing = [this](const TCHAR* Name, float Centre, auto Sample)
+    {
+        float Previous = Sample(Centre - 0.002f);
+        for (int32 Step = -19; Step <= 20; ++Step)
+        {
+            const float Next = Sample(Centre + 0.0001f * Step);
+            if (!TestTrue(Name, FMath::Abs(Next - Previous) < 0.01f)) break;
+            Previous = Next;
+        }
+    };
+    TestEqual(TEXT("dry sand gets no submerged detail"), SCShoreGroundDetail(-0.4f, 0.03f, 0.f), 0.f);
+    CheckCrossing(TEXT("sand detail fades above the beach"), -1.35f,
+        [](float D) { return SCShoreGroundDetail(D, 0.03f, 0.1f); });
+    CheckCrossing(TEXT("ground foam relief meets its filtered cover"), 0.12f, SCShoreGroundFoamDetail);
+    CheckCrossing(TEXT("backwash lace crosses a slope of 0.18 smoothly"), 0.18f, SCShoreLaceSlope);
+    CheckCrossing(TEXT("fine slopes continue under swash at the waterline"), 0.f,
+        [](float D) { return SCShoreFineFilm(D, 0.07f); });
+    TestTrue(TEXT("a swash sheet carries fine slopes on both sides of the waterline"), SCShoreFineFilm(-0.002f, 0.07f) > 0.f);
+    TestEqual(TEXT("dry sand carries no fine water slopes"), SCShoreFineFilm(-0.002f, 0.f), 0.f);
     for (float Rank : {0.f, 0.33f, 0.72f, 1.f})
         TestTrue(TEXT("empty water has zero foam height and cover"), SCShoreFoamMass(0.f, Rank, 1.f).IsZero());
     const FVector2f Lace = SCShoreFoamMass(0.36f, 0.85f, 0.f);
