@@ -1663,8 +1663,8 @@ TileNoise noise;
 float fine = noise.value(UV / 3.2, (int)round(Wrap / 3.2));
 float medium = noise.value((UV + 53) / 32, (int)round(Wrap / 32));
 float broad = noise.value(UV / Macro, (int)round(Wrap / Macro));
-return float2(0.84 + 0.16 * medium + 0.16 * broad,
-              0.17 * fine + 0.24 * medium + 0.18 * broad - 0.295);"""
+return float3(0.84 + 0.16 * medium + 0.16 * broad,
+              0.17 * fine + 0.24 * medium + 0.18 * broad - 0.295, fine);"""
 
 
 def part(g, value, channel):
@@ -1982,7 +1982,7 @@ def ground_master():
     dx, dy = gradients(uv0)
     detail = g.custom("return 1.0 - smoothstep(5000.0, 30000.0, D);", f1, D=distance)
     grain = g.custom("return lerp(0.32, 1.0, 1.0 - smoothstep(4000.0, 35000.0, D));", f1, D=distance)
-    macro = g.custom(GROUND_MACRO, f2, UV=uv, Wrap=wrap, Macro=macro_length)
+    macro = g.custom(GROUND_MACRO, f3, UV=uv, Wrap=wrap, Macro=macro_length)
 
     planet_up = g.normalize(world)
     up = planet_value(planet_up, g.const3((0.0, 0.0, 1.0)))
@@ -2084,7 +2084,7 @@ def ground_master():
     fine = g.gloss_to_roughness(g.lerp(g.const(0.0), out_smooth, detail))
     rough = g.sqrt(g.saturate(g.add(g.mul(fine, fine), g.scalar("Roughness", 0.8, "Ground"))))
     rough = g.lerp(rough, g.const(1.0), forest_bed)
-    # The patch puts distant canopy in UV2. Reuse the kit's distant vegetation tint and the ground's macro breakup.
+    # Break the canopy edge with the ground's 3.2 m noise and shade each crown with the kit's vegetation tint.
     use_canopy = planet_value(g.const(0.0), g.scalar("UseCanopyWeights", 0.0, "Ground"))
     canopy = g.mul(use_canopy, part(g, climate, "r"))
     far_ground = g.custom("""
@@ -2092,11 +2092,11 @@ def ground_master():
         return smoothstep(90000.0, 230400.0, min(DistanceM * DistanceM, dot(UV, UV)));
         """, f1, DistanceCm=distance, UV=uv)
     canopy_mix = g.custom("""
-        return saturate(Canopy * (1.0 + 2.8 * Breakup)) * Far;
-        """, f1, Canopy=canopy, Breakup=part(g, macro, "g"), Far=far_ground)
+        return smoothstep(0.1, 0.45, saturate(Canopy * 2.5) - 0.46 * Crown) * Far;
+        """, f1, Canopy=canopy, Crown=part(g, macro, "b"), Far=far_ground)
     canopy_colour = g.custom("""
-        return Vegetation * float3(0.46, 0.60, 0.45) * (1.0 + 2.0 * Breakup);
-        """, f3, Vegetation=cover, Breakup=part(g, macro, "g"))
+        return Vegetation * float3(0.26, 0.37, 0.27) * lerp(0.52, 1.30, Crown);
+        """, f3, Vegetation=cover, Crown=part(g, macro, "b"))
     albedo = g.lerp(albedo, canopy_colour, canopy_mix)
     rough = g.lerp(rough, g.const(0.96), canopy_mix)
     normal = g.custom("""
