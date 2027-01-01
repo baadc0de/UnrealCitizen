@@ -218,10 +218,13 @@ public:
     /** Space (WP-K3): no environment and the map's own hangar hidden, a sun instead of its lights, and no gravity in the
      *  world (what falls in a hangar floats). Off restores the hangar and the project's gravity. */
     void SetSpace(bool bInSpace);
-    /** The sun of the place Outdoors (USCViewerSettings::SunHeight and SunHeading): set now when the ship stands there, else when it comes
-     *  there. bSave writes the settings; a slider that is being dragged does not. */
-    void SetSun(float Height, float Heading, bool bSave);
-    void SetWeather(ESCSkyWeather Weather, bool bLow, bool bSave, TOptional<double> CloudTime = {}, bool bInstant = false);
+    /** Changes the supplied Outdoors settings for this session and optionally saves those fields. */
+    void SetSun(TOptional<float> Height, TOptional<float> Heading, bool bSave);
+    void SetWeather(TOptional<ESCSkyWeather> Weather, TOptional<bool> Low, bool bSave, TOptional<double> CloudTime = {}, bool bInstant = false);
+    float GetSunHeight() const;
+    float GetSunHeading() const;
+    ESCSkyWeather GetWeather() const;
+    bool IsLowCloudQuality() const;
     bool IsOutdoors() const { return Outdoors.IsValid(); }
     void SetOutdoorsBiome(const FString& Biome);
     bool CanBuildOutdoorsBiome() const;
@@ -645,6 +648,9 @@ private:
     void UnloadShipLevel();
     TWeakObjectPtr<ASCVehicle> Environment;
     TSharedPtr<FSCOutdoors> Outdoors; // while the ship stands there; Environment is empty then
+    TOptional<float> SessionSunHeight, SessionSunHeading;
+    TOptional<ESCSkyWeather> SessionWeather;
+    TOptional<bool> SessionCloudQuality;
     FString OutdoorsBiome = TEXT("plain");
     FString OutdoorsBiomeNotice;
     bool bCancellingOutdoorsBiome = false;

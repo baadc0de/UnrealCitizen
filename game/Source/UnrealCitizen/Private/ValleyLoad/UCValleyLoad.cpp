@@ -432,6 +432,7 @@ bool AUCValleyLoad::Run(const FString& Name, const FString& Setting, double Seco
     bVideoMemoryValid = false;
     Resolution = FIntRect(0, 0, 0, 0);
     PreviousStreamUs = LastWall = EndWall = NextWarningSample = StartWall = 0;
+    SunHeldFrames = SunMovedFrames = 0;
     PoseCamera(0);
     Player->SetViewTarget(Camera.Get());
     SettleFrames = 0;
@@ -639,7 +640,13 @@ void AUCValleyLoad::Tick(float DeltaSeconds)
         const double Turned = Elapsed * SunDegreesPerSecond;
         Direction.Yaw += Variant == TEXT("sun-steps") ? FMath::FloorToDouble(Turned / SunStepDegrees) * SunStepDegrees : Turned;
         const FQuat Light = bRepose ? GetActorQuat() * ReposeOrigin.GetRotation().Inverse() * Direction.Quaternion() : Direction.Quaternion();
+        const FRotator Before = Sun->GetActorRotation();
         Sun->SetActorRotation(Light);
+        if (Elapsed > 0.0)
+        {
+            if (Sun->GetActorRotation().Equals(Before, 1e-8)) ++SunHeldFrames;
+            else ++SunMovedFrames;
+        }
     }
     PoseCamera(Elapsed);
     if (bReposePictures && (WallSamples.Num() == 1 || ReposeOffset >= 0))
@@ -740,6 +747,8 @@ bool AUCValleyLoad::Finish(const TCHAR* Reason)
     }
     Settings->SetNumberField(TEXT("plants_end_cm"), CullEnd.Get(0));
     Settings->SetNumberField(TEXT("sun_degrees"), SunDegrees);
+    Settings->SetNumberField(TEXT("sun_held_frames"), SunHeldFrames);
+    Settings->SetNumberField(TEXT("sun_moved_frames"), SunMovedFrames);
     O->SetObjectField(TEXT("settings"), Settings);
 
     int32 Late = 0;

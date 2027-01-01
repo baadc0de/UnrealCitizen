@@ -59,6 +59,7 @@ Actions (each step has `at`; `setup` items have none):
 
 - `{ "camera": { … } }`: the `/camera` body as is (`mode`, `at` + `look_at` / `rot`, `focus`).
 - `{ "console": "sc.Look.SSDO off" }`: runs at the start of that frame.
+- `{ "sun_height": 5 }` sets the Outdoors sun elevation in degrees for the session.
 - `{ "move": { "from": Pose, "to": Pose, "seconds": s, "ease": "linear" | "inOut" } }`: `Pose` = `{ "at": [x,y,z],
   "lookAt": [x,y,z] }` or `{ "at", "rot" }`. Both poses aim the same way. `inOut` is smoothstep `u²(3−2u)`. In
   `setup`, only `from` is applied. Include `"seat": { "at", "rot" }` in `move` to move the primary ship between the poses and carry the camera at that ship-relative pose. The seat can supply `fov`.

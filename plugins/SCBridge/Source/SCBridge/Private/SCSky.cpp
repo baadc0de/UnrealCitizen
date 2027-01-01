@@ -9,6 +9,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/App.h"
 #include "SCViewerEngineFeatures.h"
 #if !defined(SCVIEWER_ENGINE_PLANET_SUN) || SCVIEWER_ENGINE_PLANET_SUN < 1
 #error "SCBridge needs the SCViewer fork of UE 6 (scripts/engine_pin.json) with the sun through the air (docs/07-sky-and-weather.md E1, E3): SCVIEWER_ENGINE_PLANET_SUN 1"
@@ -219,10 +220,62 @@ void FSCSky::Install(UWorld& World, const FVector* BodyCamera)
     UE_LOGF(LogSCSky, Display, "SKY installed world=%ls made=%d", *World.GetName(), Made.Num());
 }
 
-FVector FSCSky::Step(const FVector& Shown, const FVector& Wanted)
+namespace
 {
-    const double Apart = FMath::RadiansToDegrees(FMath::Atan2(FVector::CrossProduct(Shown, Wanted).Length(), FVector::DotProduct(Shown, Wanted)));
-    return Apart < StepDegrees - 1e-6 ? Shown : Wanted;
+double SunAngle(const FVector& A, const FVector& B)
+{
+    return FMath::RadiansToDegrees(FMath::Atan2(FVector::CrossProduct(A, B).Length(), A | B));
+}
+
+bool ShadowTipNeedsUpdate(const FVector& Shown, const FVector& Wanted, const FVector& Up)
+{
+    const double FromUp = Shown | Up, ToUp = Wanted | Up;
+    // No ground shadow below the horizon. Publish the crossing without projecting an infinite tip.
+    if (FromUp <= 0.0 || ToUp <= 0.0) return (FromUp > 0.0) != (ToUp > 0.0);
+
+    // Compare the two projected tips before dividing by their elevations. This covers heading as well as height.
+    constexpr double TipBudgetM = 0.1;
+    constexpr double CasterHeightM = 10.0;
+    return (Wanted * FromUp - Shown * ToUp).Length() * CasterHeightM >= TipBudgetM * (FromUp * ToUp);
+}
+}
+
+FVector FSCSunMotion::Update(const FVector& Direction, const FVector& Up, double TimeS)
+{
+    constexpr double StepDegrees = 0.1;
+    constexpr double FastDegreesPerSecond = 0.2;
+    // Wait a little longer than the last sample interval, including a 60 Hz clock sampled by a faster renderer.
+    const double StopDelayS = FMath::Clamp(1.2 * SampleIntervalS, 0.020, 0.10);
+    const double ElapsedS = TimeS - LastChangeS;
+    if (!Shown || ElapsedS < 0.0)
+    {
+        Shown = Wanted = Direction;
+        LastChangeS = TimeS;
+        SampleIntervalS = 0.0;
+        bStopped = false;
+    }
+    else if (Direction == Wanted)
+    {
+        if (ElapsedS >= StopDelayS)
+        {
+            Shown = Wanted;
+            bStopped = true;
+        }
+    }
+    else
+    {
+        // After a hold, measure the resumed movement against the previous cadence.
+        const double IntervalS = bStopped && SampleIntervalS > 0.0 ? FMath::Min(ElapsedS, SampleIntervalS) : ElapsedS;
+        const bool bFast = IntervalS > 0.0 && SunAngle(Wanted, Direction) > FastDegreesPerSecond * IntervalS;
+        if (SunAngle(*Shown, Direction) >= StepDegrees - 1e-9 ||
+            (bFast && ShadowTipNeedsUpdate(*Shown, Direction, Up)))
+            Shown = Direction;
+        Wanted = Direction;
+        LastChangeS = TimeS;
+        if (IntervalS > 0.0) SampleIntervalS = IntervalS;
+        bStopped = false;
+    }
+    return *Shown;
 }
 
 FLinearColor FSCSky::ComputeSkyAmbient(const FSCSkyState& State, float SunIntensityLux, float SkyLightIntensity,
@@ -255,7 +308,7 @@ void FSCSky::Apply(const FSCSkyState& State)
     if (ADirectionalLight* A = Sun.Get())
     {
         Show(A, A->GetLightComponent(), State.bOn);
-        TurnSun(State.ToSun);
+        TurnSun(State.ToSun, State.Up);
     }
     if (ASkyLight* A = SkyLight.Get()) Show(A, A->GetLightComponent(), State.bOn);
     if (ASkyAtmosphere* A = Air.Get())
@@ -299,6 +352,8 @@ void FSCSky::UpdateWeather(const FSCSkyWeatherState& Weather)
 
 void FSCSky::UpdateView(const FVector& Position, bool bImmediateShelter)
 {
+    if (!bBodySky && RayState && TurnSun(RayState->ToSun, RayState->Up))
+        ApplyClouds(*RayState);
     Shelter.UpdateView(Position, -1.0, bImmediateShelter);
     Precip.UpdateView(Position);
 }
@@ -340,7 +395,8 @@ void FSCSky::ApplyBody(const FVector& CameraCm, const FVector& WantedSun, float 
 {
     if (!bBodySky) return;
     if (ASkyLight* A = SkyLight.Get(); A && A->GetActorLocation() != CameraCm) A->SetActorLocation(CameraCm);
-    TurnSun(WantedSun);
+    const FVector Up = Air.IsValid() ? (CameraCm - Air->GetActorLocation()).GetSafeNormal() : FVector::UpVector;
+    TurnSun(WantedSun, Up);
     if (ADirectionalLight* A = Sun.Get(); A && A->GetLightComponent()->Intensity != Lux)
         A->GetLightComponent()->SetIntensity(Lux);
     if (const ASkyAtmosphere* A = Air.Get(); A && BodyAerialDepth)
@@ -366,15 +422,20 @@ void FSCSky::ApplyBodyWeather(const FVector& CameraCm, const FVector& Up, const 
     }
 }
 
-void FSCSky::TurnSun(const FVector& WantedSun)
+bool FSCSky::TurnSun(const FVector& WantedSun, const FVector& Up)
 {
     if (ADirectionalLight* A = Sun.Get())
     {
         const FVector Wanted = WantedSun.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
-        const FVector Next = ToSun.IsSet() ? Step(*ToSun, Wanted) : Wanted;
-        if (!ToSun.IsSet() || Next != *ToSun) A->SetActorRotation((-Next).Rotation());
-        ToSun = Next;
+        const auto Previous = SunMotion.GetShown();
+        // Offline frames advance at their authored rate. Live measurements use wall time.
+        const double Now = FApp::UseFixedTimeStep() ? FApp::GetCurrentTime() : FPlatformTime::Seconds();
+        const FVector Next = SunMotion.Update(Wanted, Up.GetSafeNormal(), Now);
+        if (Previous && Next == *Previous) return false;
+        A->SetActorRotation((-Next).Rotation());
+        return true;
     }
+    return false;
 }
 
 void FSCSky::Remove()
@@ -399,7 +460,7 @@ void FSCSky::Remove()
     StoredLight.Reset();
     Made.Reset();
     PutBack.Reset();
-    ToSun.Reset();
+    SunMotion = {};
     Installed.Reset();
     bBodySky = false;
     Sun.Reset();

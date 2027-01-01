@@ -105,8 +105,9 @@ private:
 
 void USCVolumetricFog::SetSky(TOptional<FSCVolumetricFogSky> Settings)
 {
+    const bool bSkyChanged = Sky.IsSet() != Settings.IsSet();
     Sky = Settings;
-    Refresh();
+    Refresh(bSkyChanged);
 }
 
 UExponentialHeightFogComponent* USCVolumetricFog::GetSkyFog() const
@@ -195,7 +196,7 @@ void USCVolumetricFog::RefreshHaze(IConsoleVariable*)
     Refresh();
 }
 
-void USCVolumetricFog::Refresh()
+void USCVolumetricFog::Refresh(bool bSkyChanged)
 {
     UWorld* World = GetWorld();
     const bool bHasHaze = !Volumes.IsEmpty() && IsHazeEnabled();
@@ -227,10 +228,22 @@ void USCVolumetricFog::Refresh()
     }
     CVars->SetCoarseGrid(this, bHasHaze && bLowQuality);
 
+    // The renderer uses the first visible height fog for volumetrics.
+    if (Sky)
+    {
+        for (TActorIterator<AExponentialHeightFog> It(World); It; ++It)
+        {
+            if (*It == Actor.Get() || !It->GetComponent()->GetVisibleFlag()) continue;
+            HiddenMapFog.Add(It->GetComponent());
+            It->GetComponent()->SetVisibility(false);
+        }
+    }
+    else RestoreMapFog();
+
     const FSCVolumetricFogSky& Fog = Sky ? *Sky : IndoorFog;
     if (!Actor->GetActorLocation().Equals(Fog.Origin, 1.0)) Actor->SetActorLocation(Fog.Origin);
     UExponentialHeightFogComponent* C = Actor->GetComponent();
-    if (Sky ? !FMath::IsNearlyEqual(C->FogDensity, Fog.Density, 1e-5f) : C->FogDensity != Fog.Density)
+    if (bSkyChanged || (Sky ? !FMath::IsNearlyEqual(C->FogDensity, Fog.Density, 1e-5f) : C->FogDensity != Fog.Density))
         C->SetFogDensity(Fog.Density);
     if (!FMath::IsNearlyEqual(C->FogHeightFalloff, Fog.HeightFalloff, 1e-4f)) C->SetFogHeightFalloff(Fog.HeightFalloff);
     if (!FMath::IsNearlyEqual(C->VolumetricFogScatteringDistribution, Fog.Phase, 1e-4f))
@@ -238,9 +251,21 @@ void USCVolumetricFog::Refresh()
     if (!FMath::IsNearlyEqual(C->VolumetricFogDistance, Fog.DistanceCm, 1.f)) C->SetVolumetricFogDistance(Fog.DistanceCm);
 }
 
+void USCVolumetricFog::RestoreMapFog()
+{
+    for (const auto& Fog : HiddenMapFog)
+        if (Fog.IsValid()) Fog->SetVisibility(true);
+    HiddenMapFog.Reset();
+}
+
 void USCVolumetricFog::Release()
 {
-    if (UWorld* World = GetWorld(); World && !World->bIsTearingDown && Actor.IsValid()) Actor->Destroy();
+    if (UWorld* World = GetWorld(); World && !World->bIsTearingDown)
+    {
+        if (Actor.IsValid()) Actor->Destroy();
+        RestoreMapFog();
+    }
+    else HiddenMapFog.Reset();
     Actor.Reset();
     if (CVars && !CVars.IsUnique()) CVars->SetCoarseGrid(this, false);
     CVars.Reset();

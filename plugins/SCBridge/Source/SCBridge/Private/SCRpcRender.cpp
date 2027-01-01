@@ -125,9 +125,16 @@ bool Triple(const TSharedPtr<FJsonObject>& O, const TCHAR* Key, FVector& V)
 bool ValidateAction(const TSharedPtr<FJsonObject>& A, FString& Error)
 {
     int32 NumActions = 0;
-    for (const TCHAR* Kind : {TEXT("move"), TEXT("orbit"), TEXT("camera"), TEXT("console")})
+    for (const TCHAR* Kind : {TEXT("move"), TEXT("orbit"), TEXT("camera"), TEXT("console"), TEXT("sun_height")})
         NumActions += A->HasField(Kind);
-    if (NumActions != 1) { Error = TEXT("each render action requires exactly one camera, console, move or orbit"); return false; }
+    if (NumActions != 1) { Error = TEXT("each render action requires exactly one camera, console, move, orbit or sun_height"); return false; }
+    if (A->HasField(TEXT("sun_height")))
+    {
+        double Height;
+        if (!A->TryGetNumberField(TEXT("sun_height"), Height) || !FMath::IsFinite(float(Height)))
+        { Error = TEXT("sun_height requires finite degrees"); return false; }
+        return true;
+    }
     if (A->HasField(TEXT("console")))
     {
         if (String(A, TEXT("console")).IsEmpty()) { Error = TEXT("console requires a nonempty command"); return false; }
@@ -390,6 +397,14 @@ bool FSCRpcRender::Apply(const TSharedPtr<FJsonObject>& A, double Elapsed, bool 
     if (A->TryGetStringField(TEXT("console"), Cmd))
     {
         if (bInstant) World->GetFirstPlayerController()->ConsoleCommand(Cmd);
+        return true;
+    }
+    double SunHeight;
+    if (A->TryGetNumberField(TEXT("sun_height"), SunHeight))
+    {
+        auto* Viewer = USCViewerSubsystem::Get(World.Get());
+        if (!Viewer || !Viewer->IsOutdoors()) { Error = TEXT("sun_height requires Outdoors"); return false; }
+        Viewer->SetSun(float(SunHeight), {}, false);
         return true;
     }
     const bool bOrbit = A->TryGetObjectField(TEXT("orbit"), Obj);
@@ -720,6 +735,8 @@ bool FSCRpcRenderRequestTest::RunTest(const FString&)
     TestFalse(TEXT("seat needs a relative rotation"), ValidateAction(Seat, Why));
     Orbit->SetStringField(TEXT("console"), TEXT("stat fps"));
     TestFalse(TEXT("ambiguous action"), ValidateAction(Orbit, Why));
+    TestTrue(TEXT("a capture can set the sun elevation per frame"), ValidateAction(Parse(TEXT(R"({"sun_height":3.05})")), Why));
+    TestFalse(TEXT("the sun elevation must be numeric"), ValidateAction(Parse(TEXT(R"({"sun_height":"night"})")), Why));
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCRpcRenderScheduleTest, "SCBridge.RpcRender.Schedule",

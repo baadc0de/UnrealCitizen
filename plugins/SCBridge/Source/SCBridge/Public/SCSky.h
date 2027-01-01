@@ -64,12 +64,25 @@ struct FSCSkyBody
     bool bAirless = false;
 };
 
+/** Holds the last drawn direction until the next sample needs a shadow update. */
+class SCBRIDGE_API FSCSunMotion
+{
+public:
+    FVector Update(const FVector& Direction, const FVector& Up, double TimeS);
+    const TOptional<FVector>& GetShown() const { return Shown; }
+
+private:
+    TOptional<FVector> Shown;
+    FVector Wanted = FVector::ZeroVector;
+    double LastChangeS = 0.0;
+    double SampleIntervalS = 0.0;
+    bool bStopped = false;
+};
+
 /** One sun, one sky light and one air: those that the world has (a prepared level's), or new ones. */
 class SCBRIDGE_API FSCSky
 {
 public:
-    /** The sun turns in steps, so that the shadow maps keep what they have drawn between two of them (measured, docs/07 section 10). */
-    static constexpr double StepDegrees = 0.1;
     /** The sun of the prepared levels: lux above the air on a clear day. */
     static constexpr float SunLux = 100000.f;
 
@@ -106,8 +119,6 @@ public:
     float CoverAbove(const FVector& Position) const;
     /** 1 under the height where clouds can be, whether there are any or not, to 0 above it. */
     float BelowClouds(const FVector& Position) const;
-    /** The direction to the sun that is drawn after Shown when Wanted is asked for: Shown until the two are a step apart. */
-    static FVector Step(const FVector& Shown, const FVector& Wanted);
     static float RainShaftCloudWeight(float Cover, float Thickness);
     /** Physical scene-linear sky ambient radiance (cd/m2) from sun, sky light and cloud weather; strictly 0 at night. */
     static FLinearColor ComputeSkyAmbient(const FSCSkyState& State, float SunIntensityLux, float SkyLightIntensity,
@@ -115,7 +126,7 @@ public:
 
 private:
     void Install(UWorld& World, const FVector* BodyCamera);
-    void TurnSun(const FVector& WantedSun);
+    bool TurnSun(const FVector& WantedSun, const FVector& Up);
     void ApplyClouds(const FSCSkyState& State);
     void RemoveClouds();
     void ApplyRainShafts(const FSCSkyState& State);
@@ -132,12 +143,8 @@ private:
     TSharedPtr<class FSCCloudSampling> CloudSampling;
     TOptional<FSCSkyState> RayState;
     FDelegateHandle RayToggleHandle;
-    TFunction<void()> RestoreRayLight;
-    TFunction<void()> RestoreRayAir;
-    float BaseMieScatteringScale = 0.f;
-    float BaseMieAnisotropy = 0.f;
-    float BaseSunVolumetricScattering = 1.f;
-    bool bRayAirSaved = false;
+    TSharedPtr<class FSCRayAir> RayAir;
+    TSharedPtr<class FSCRayLight> RayLight;
     TSharedPtr<class FSCAirRayCVars> AirRayCVars;
     TWeakObjectPtr<UWorld> Installed;
     bool bBodySky = false;
@@ -147,7 +154,7 @@ private:
     TWeakObjectPtr<ASkyAtmosphere> Air;
     TArray<TWeakObjectPtr<AActor>> Made;
     TArray<TFunction<void()>> PutBack;
-    TOptional<FVector> ToSun;
+    FSCSunMotion SunMotion;
     FLinearColor CachedSkyAmbient = FLinearColor(0.f, 0.f, 0.f, 0.f);
     TSharedPtr<class FSCStoredLight> StoredLight;
     FSCSkyShelter Shelter;
