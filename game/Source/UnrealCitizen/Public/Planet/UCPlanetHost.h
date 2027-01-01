@@ -27,6 +27,7 @@ class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class UStaticMesh;
 class UStaticMeshComponent;
+class UTexture2D;
 
 /** Load parameters for one planet session (/planet/load). */
 struct UNREALCITIZEN_API FUCPlanetLoadParams
@@ -187,6 +188,8 @@ private:
     void UpdateSea(uint64 Tick);
     void UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Family = nullptr);
     TSharedPtr<const FSCSeaShorePatch> UpdateShorePatch(const FVector& EyeM, double SeaRadiusM);
+    void SetShoreMaterialPatch(TSharedPtr<const FSCSeaShorePatch> Patch);
+    void ApplyShoreMaterialPatch(UMaterialInstanceDynamic& Material) const;
     FVector LocalHorizontalFromAzimuth(double AzimuthDeg) const;
     void RefreshAir();
     void ResolveGroundMaterial(FString& Detail);
@@ -261,11 +264,14 @@ private:
     bool bBodyRainActive = false;
     TSharedPtr<FSCSeaGpu> SeaGpu;
     TSharedPtr<const FSCSeaShorePatch> ShorePatch;
+    TSharedPtr<const FSCSeaShorePatch> MaterialShorePatch;
     TFuture<TSharedPtr<const FSCSeaShorePatch>> PendingShorePatch;
     TSharedPtr<FUCPlanetSeaView, ESPMode::ThreadSafe> SeaView;
     uint64 LastSeaRenderFrame = 0;
     FVector RenderedSeaWind = FVector::ForwardVector;
+    uint64 LastShoreRenderFrame = MAX_uint64;
     FLinearColor RenderedShoreState = FLinearColor::Black;
+    FLinearColor PreviousShoreState = FLinearColor::Black;
     float SeaFadeStartM[3] = {220.f, 120.f, 60.f};
     float SeaFadeEndM[3] = {380.f, 210.f, 110.f};
     bool bSceneInstalled = false;
@@ -280,6 +286,7 @@ private:
 
     UPROPERTY(Transient) TObjectPtr<UMaterialInterface> GroundMaterial;
     UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> SeaMaterial;
+    UPROPERTY(Transient) TObjectPtr<UTexture2D> ShoreExposureTexture;
     TWeakObjectPtr<ACameraActor> CameraActor;
     TWeakObjectPtr<AActor> OldViewTarget;
     TArray<TWeakObjectPtr<AActor>> SpawnedActors;

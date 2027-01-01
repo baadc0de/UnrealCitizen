@@ -1,4 +1,5 @@
 #include "SCSeaShore.h"
+#include "SCSeaGpu.h"
 #include "Math/UnrealMathUtility.h"
 
 namespace
@@ -14,6 +15,18 @@ using float3 = FVector3f;
 float dot(const float3& A, const float3& B) { return FVector3f::DotProduct(A, B); }
 
 #include "../../../Shaders/Private/SCSeaShoreScalar.ush"
+static_assert(SC_SHORE_RUNUP_LIMIT == SCSeaShore::RunupLimitM);
+
+FVector2f SamplePatch(const FSCSeaShorePatch& Patch, FVector2f P, FVector2f Outside)
+{
+    constexpr int32 ChartSide = FSCSeaShorePatch::Side;
+    if (P.X < 0.f || P.Y < 0.f || P.X >= ChartSide - 1 || P.Y >= ChartSide - 1) return Outside;
+    const int32 X = FMath::FloorToInt(P.X), Y = FMath::FloorToInt(P.Y);
+    const int32 I = Y * ChartSide + X;
+    const float U = P.X - X, V = P.Y - Y;
+    return FMath::Lerp(FMath::Lerp(Patch.DepthExposure[I], Patch.DepthExposure[I + 1], U),
+        FMath::Lerp(Patch.DepthExposure[I + ChartSide], Patch.DepthExposure[I + ChartSide + 1], U), V);
+}
 }
 
 SCSeaShore::FLimits SCSeaShore::Limits(float WindMps, float HeightM, float Slope, float SetStrength,
@@ -28,17 +41,61 @@ float SCSeaShore::PhaseShift(float DepthM, float Slope)
     return SCShorePhaseShift(DepthM, Slope);
 }
 
-float SCSeaShore::BreakerHeight(const FVector& BodyPositionM, float DepthM, float Slope, float WindMps,
-                                float HeightM, float Seconds)
+float SCSeaShore::Elevation(const FVector& BodyPositionM, float DepthM, float Slope, float WindMps,
+                            float HeightM, float Seconds)
 {
     const FVector Wrapped(FMath::Fmod(BodyPositionM.X, 8192.0), FMath::Fmod(BodyPositionM.Y, 8192.0),
                           FMath::Fmod(BodyPositionM.Z, 8192.0));
     const FVector3f P(Wrapped);
     const float Set = SCShoreSet(P, Seconds);
-    return SCShoreBreakerHeight(DepthM, Slope, WindMps, HeightM, Set, SCShoreWave(P, Seconds, Set));
+    return SCShoreElevation(DepthM, Slope, WindMps, HeightM, Set, SCShoreWave(P, Seconds, Set));
 }
 
 float SCSeaShore::WaveAmplitude(float DepthM, float DeepM)
 {
     return SCShoreWaveAmplitude(DepthM, DeepM);
+}
+
+void FSCSeaShorePatch::BuildExposure()
+{
+    check(DepthExposure.Num() == Side * Side);
+    for (int32 Y = 1; Y < Side - 1; ++Y)
+        for (int32 X = 1; X < Side - 1; ++X)
+        {
+            const int32 I = Y * Side + X;
+            const float Depth = DepthExposure[I].X;
+            if (Depth < -SC_SHORE_RUNUP_LIMIT || Depth > 16.f) continue;
+
+            const FVector2f P{float(X), float(Y)};
+            const FVector2f Gradient(DepthExposure[I + 1].X - DepthExposure[I - 1].X,
+                                    DepthExposure[I + Side].X - DepthExposure[I - Side].X);
+            const FVector2f Down = Gradient.GetSafeNormal();
+            if (Down.IsNearlyZero()) continue;
+            const FVector2f Across(-Down.Y, Down.X);
+            float Exposure = 0.f;
+            // A breaker needs a path to deeper water. An opposing bank hides a channel even at the same local slope.
+            for (float Splay : {-0.62f, 0.f, 0.62f})
+            {
+                const FVector2f Ray = (Down + Splay * Across).GetSafeNormal();
+                float Clear = 1.f;
+                float FarDepth = Depth;
+                for (float DistanceM : {12.f, 24.f, 40.f, 64.f})
+                {
+                    FarDepth = SamplePatch(*this, P + Ray * (DistanceM / StepM), FVector2f(Depth + 2.f, 1.f)).X;
+                    Clear = FMath::Min(Clear, FMath::SmoothStep(-0.45f, 0.25f, FarDepth));
+                }
+                Exposure += Clear * FMath::Lerp(0.45f, 1.f, FMath::SmoothStep(0.10f, 1.10f, FarDepth - Depth));
+            }
+            DepthExposure[I].Y = FMath::SmoothStep(0.24f, 0.89f, Exposure / 3.f);
+        }
+}
+
+float FSCSeaShorePatch::ExposureAt(const FVector& BodyPositionM) const
+{
+    const FVector Delta = BodyPositionM - CentreM;
+    constexpr float Half = 0.5f * (Side - 1);
+    const FVector2f P = FVector2f(Delta | AxisX, Delta | AxisY) / StepM + FVector2f(Half, Half);
+    const float Edge = FMath::Min(FMath::Min(P.X, Side - 1 - P.X), FMath::Min(P.Y, Side - 1 - P.Y));
+    if (DepthExposure.IsEmpty() || Edge <= 1.f) return 1.f;
+    return FMath::Lerp(1.f, SamplePatch(*this, P, FVector2f(0.f, 1.f)).Y, FMath::SmoothStep(1.f, 12.f, Edge));
 }

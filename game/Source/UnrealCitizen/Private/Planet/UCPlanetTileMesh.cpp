@@ -1,6 +1,7 @@
 // WP-W9 §5.1, §5.3, §5.8 (J2): uc-planet tile -> FSCTerrainTile -> FSCDerivedMesh + binary64 root-relative placement.
 #include "Planet/UCPlanetTileMesh.h"
 #include "Planet/UCPlanetSea.h"
+#include "SCSeaShore.h"
 #include "Planet/SCPlanetLattice.h"
 #include "SCTerrainLayerAtlas.h"
 #include "SCTerrainTile.h"
@@ -60,7 +61,8 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
     OutPlacement.StepM = float(double(StepMm) * 0.001);
     OutPlacement.Quads = Quads;
 
-    const bool bSea = SeaMm.IsSet() && UcTile.height_range_mm[0] < *SeaMm && BodyRadiusM + *SeaMm * 0.001 > 1.0;
+    const bool bSea = SeaMm.IsSet() && int64(UcTile.height_range_mm[0]) < int64(*SeaMm) + SCSeaShore::RunupLimitM * 1000.0 &&
+        BodyRadiusM + *SeaMm * 0.001 > 1.0;
     TArray<FVector2f> Shore;
     if (SeaMm.IsSet() && int64(UcTile.height_range_mm[0]) < int64(*SeaMm) + 1450 &&
         int64(UcTile.height_range_mm[1]) > int64(*SeaMm) - 16000)

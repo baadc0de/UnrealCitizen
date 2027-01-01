@@ -12,7 +12,10 @@ struct FSCSeaShorePatch
     FVector CentreM = FVector::ZeroVector;
     FVector AxisX = FVector::ForwardVector;
     FVector AxisY = FVector::RightVector;
-    TArray<float> DepthM;
+    // Signed depth in metres and the exposure to open water.
+    TArray<FVector2f> DepthExposure;
+    SCBRIDGESHADERS_API void BuildExposure();
+    SCBRIDGESHADERS_API float ExposureAt(const FVector& BodyPositionM) const;
 };
 
 struct FSCSeaFoamView

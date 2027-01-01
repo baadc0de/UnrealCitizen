@@ -62,10 +62,11 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
    of the broad sun lobe, with unresolved slopes setting its width. The glints take the attenuated sunlight and average out
    as the pixel footprint grows past a metre. The deep water tint is dark, troughs lose some reflected
    light, and thin crests transmit light. The sky shelter texture masks rain ripples.
-3. **Shore.** The tiles supply signed depth, beach slope and the bottom's layer weights. Water remains opaque and the bottom
-   colour fades with depth. Swell shoals, refracts and damps in the shallows. On gentle beaches the canonical tick drives
-   sets of breakers and the foam rim of the run-up sheet in `M_SC_Ground`. Wet sand dries below the peaks of the last minute.
-   Steep shores have a shorter foam line and backwash. Coastal foam decays in the same drifting clipmap as whitecaps.
+3. **Shore.** Signed depth, slope and bottom layers come from the tiles. The opaque water reflects the sky at grazing angles.
+   Ripples refract sunlight onto the bottom in the first few metres. A short bathymetry chart attenuates waves in sheltered channels.
+   The canonical tick drives asymmetric breaker profiles and overlapping swash on the same sea mesh. The profiles use travel
+   time on the local slope. `M_SC_Ground` uses the peak run-up of the last minute for wet sand and the last fronts for residual rims.
+   Steep shores have reflected waves and backwash. Coastal foam decays in the drifting whitecap map.
 4. **Engine wash & wake.** Run one camera/ship-centred `256²` or `512²` ping-pong height+foam RT (`64–128 m`, texel-snapped), read as
    gradient in PS and height in VS, trailing rearward along velocity behind fast ships (`≥ 60 m/s`). **Multi-ship limit:** one window
    follows the camera's ship; other ships get foam and spray without simulation. **Shared pressure interface (`FSCGroundWash` in `SCBridge`):**

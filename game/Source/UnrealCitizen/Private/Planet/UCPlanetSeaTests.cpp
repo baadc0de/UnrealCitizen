@@ -3,6 +3,7 @@
 #include "Planet/SCPlanetLattice.h"
 #include "Planet/SCPlanetSelection.h"
 #include "Planet/UCSky.h"
+#include "SCSeaGpu.h"
 #include "SCSeaShore.h"
 #include "Materials/Material.h"
 #if WITH_EDITOR
@@ -34,6 +35,42 @@ bool FUCPlanetSeaShoreTest::RunTest(const FString&)
     const FLimits Rock = Limits(10.f, 1.8f, 0.35f, 0.4f, 0.9f, 12.f);
     TestEqual(TEXT("rocks have no run-up"), Rock.RunupM, 0.f);
     TestEqual(TEXT("rocks have no wet beach"), Rock.WetM, 0.f);
+
+    const FVector PositionM(1000000.0, 0.0, 0.0);
+    float HighestSwash = 0.f;
+    float HighestBreaker = 0.f;
+    for (int32 I = 0; I < 128; ++I)
+    {
+        const float Time = I * 0.05f;
+        const float Swash = Elevation(PositionM, -0.07f, 0.03f, 10.f, 1.8f, Time);
+        HighestSwash = FMath::Max(HighestSwash, Swash);
+        HighestBreaker = FMath::Max(HighestBreaker, Elevation(PositionM, 0.9f, 0.03f, 10.f, 1.8f, Time));
+        TestNearlyEqual(TEXT("moving surface is continuous at the still-water line"),
+            Elevation(PositionM, -0.0001f, 0.03f, 10.f, 1.8f, Time),
+            Elevation(PositionM, 0.0001f, 0.03f, 10.f, 1.8f, Time), 0.001f);
+    }
+    TestTrue(TEXT("the film covers dry sand during run-up"), HighestSwash > 0.07f);
+    TestTrue(TEXT("a breaking crest stands above the former depth cap"), HighestBreaker > 0.55f * 0.9f);
+    TestEqual(TEXT("no sea lift on dry rock"), Elevation(PositionM, -0.07f, 0.35f, 10.f, 1.8f, 2.f), 0.f);
+
+    FSCSeaShorePatch Chart;
+    constexpr int32 Half = FSCSeaShorePatch::Side / 2;
+    const auto BuildChart = [&](bool bChannel)
+    {
+        Chart.DepthExposure.Reset();
+        for (int32 Y = -Half; Y <= Half; ++Y)
+            for (int32 X = -Half; X <= Half; ++X)
+            {
+                const float Distance = X * FSCSeaShorePatch::StepM;
+                const float Depth = 0.03f * (bChannel ? FMath::Min(Distance, 24.f - Distance) : Distance);
+                Chart.DepthExposure.Emplace(Depth, 1.f);
+            }
+        Chart.BuildExposure();
+    };
+    BuildChart(false);
+    TestTrue(TEXT("an open beach admits incoming waves"), Chart.ExposureAt(FVector::ZeroVector) > 0.9f);
+    BuildChart(true);
+    TestTrue(TEXT("an opposing bank shelters the channel"), Chart.ExposureAt(FVector::ZeroVector) < 0.1f);
     return true;
 }
 
@@ -147,6 +184,11 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
         NaniteCheck.InputColors.Contains(FColor(0, 0, 255, 0)));
 #endif
 
+    FSCDerivedMesh Apron;
+    TestTrue(TEXT("build the dry tile next to the still-water line"),
+        UCPlanetTileMesh::Describe(Tile, Posts, RadiusM, Apron, Placement, Error, 0));
+    TestEqual(TEXT("the run-up has a sea surface on the dry tile"), Apron.MaterialNames.Num(), 3);
+
     Tile.height_range_mm[0] = Tile.height_range_mm[1] = -1000;
     for (UcPlanetPost& Post : Posts) Post.height_mm = -1000;
     if (!TestTrue(TEXT("build a submerged tile"), UCPlanetTileMesh::Describe(Tile, Posts, RadiusM, Mesh, Placement, Error, 1000)))
@@ -181,7 +223,7 @@ bool FUCPlanetSeaPhaseTest::RunTest(const FString&)
     {
         const FSCPlanetNode Neighbour = SCPlanetLattice::StepNode(Node, 1, 0);
         const FVector Up = SCPlanetLattice::PostDirection(Node.Face, Node.Level + 6, (Node.I + 1) * Quads, Node.J * Quads + Quads / 2);
-        const FVector SharedPoint = Up * (RadiusM * 100.0 - 2.0);
+        const FVector SharedPoint = Up * (RadiusM * 100.0 - UCPlanetSea::SurfaceBiasCm);
         for (const FSCPlanetNode TileNode : {Node, Neighbour, Neighbour.Parent()})
         {
             UcPlanetTile Tile = UCSim::Record<UcPlanetTile>();

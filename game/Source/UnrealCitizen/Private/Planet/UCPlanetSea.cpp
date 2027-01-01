@@ -89,22 +89,24 @@ void UCPlanetSea::ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSea
 FVector UCPlanetSea::EvaluateWave(const FVector& BodyPositionM, float DepthM, float CameraDistanceM, int32 WpoTier,
                                  uint64 Seed, uint64 Tick, const FVector& Wind, float WindSpeedMps,
                                  const float (&FadeStartM)[WpoBandCount], const float (&FadeEndM)[WpoBandCount],
-                                 const FVector& ShoreGradient)
+                                 const FVector& ShoreGradient, float ShoreExposure)
 {
     using namespace SCSeaSpectrum;
-    if (DepthM <= 0.f || WpoTier <= 0 || WindSpeedMps <= 0.05f) return FVector::ZeroVector;
+    if (DepthM < -SCSeaShore::RunupLimitM || WpoTier <= 0) return FVector::ZeroVector;
 
     const FVector Grid = BodyPositionM / MeshCellM;
     const FIntVector Origin(FMath::FloorToInt(Grid.X), FMath::FloorToInt(Grid.Y), FMath::FloorToInt(Grid.Z));
     const FCellBlend Blend = CellBlend(Origin, FVector3f(Grid - FVector(Origin.X, Origin.Y, Origin.Z)));
     const FSeaState State(WindSpeedMps);
+    const double ExposedSwell = FMath::Lerp(ShoreExposure, 1.f, FMath::SmoothStep(8.f, 16.f, DepthM));
     const FVector Up = BodyPositionM.GetSafeNormal();
-    const FVector Refraction = -ShoreGradient.GetSafeNormal() * SCSeaShore::PhaseShift(DepthM, float(ShoreGradient.Size()));
+    const float Slope = float(ShoreGradient.Size());
+    const FVector Refraction = -ShoreGradient.GetSafeNormal() * SCSeaShore::PhaseShift(DepthM, Slope);
     FVector ChopM = FVector::ZeroVector;
     double HeightM = 0.0;
     for (const FCell& Cell : Blend.Cells)
     {
-        if (Cell.Weight <= 0.0) continue;
+        if (Cell.Weight <= 0.0 || DepthM <= 0.f || State.Energy <= 0.f) continue;
         const FVector PatchUp = FVector(Cell.Index.X, Cell.Index.Y, Cell.Index.Z).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, Up);
         const FVector Along = PatchWind(PatchUp, Wind);
         const FVector Across = FVector::CrossProduct(PatchUp, Along);
@@ -114,24 +116,26 @@ FVector UCPlanetSea::EvaluateWave(const FVector& BodyPositionM, float DepthM, fl
         {
             const double Fade = 1.0 - FMath::SmoothStep(FadeStartM[Cascade], FadeEndM[Cascade], CameraDistanceM);
             if (Fade <= 0.0) continue;
-            const double Scale = Cell.Weight * Fade * SCSeaShore::WaveAmplitude(DepthM, ShallowDepthM[Cascade]);
+            const double Scale = Cell.Weight * Fade * ExposedSwell * SCSeaShore::WaveAmplitude(DepthM, ShallowDepthM[Cascade]);
             const FVector2d UV = Local / LengthM[Cascade] + PatchOffset(Cell.Index, Seed, Cascade);
             const FVector Wave = SampleDisplacement(State, Seed, Cascade, UV, Tick, true);
             HeightM += Wave.Z * Scale;
-            ChopM += (Along * Wave.X + Across * Wave.Y) * Scale;
+            if (Cascade < 2) ChopM += (Along * Wave.X + Across * Wave.Y) * Scale;
         }
     }
 
-    const float Slope = float(ShoreGradient.Size());
-    if (DepthM < 4.f && Slope > 0.002f && Slope < 0.24f)
-    {
-        HeightM += (1.0 - FMath::SmoothStep(DefaultFadeStartM[0], DefaultFadeEndM[0], CameraDistanceM))
-            * SCSeaShore::BreakerHeight(BodyPositionM, DepthM, Slope, WindSpeedMps, State.SignificantHeightM,
-                                        float(Tick % PeriodTicks) / 60.f);
-    }
-    const double DepthCap = ShallowDepthCapRatio * DepthM;
+    const double DepthCap = ShallowDepthCapRatio * FMath::Max(0.f, DepthM);
     const double Damp = DepthCap / FMath::Sqrt(DepthCap * DepthCap + HeightM * HeightM + 1e-6);
-    return ((Up * HeightM + FVector::VectorPlaneProject(ChopM, Up)) * Damp).GetClampedToMaxSize(MaxWpoDisplacementCm * 0.01);
+    HeightM *= Damp;
+    if (DepthM < 4.f && Slope > 0.002f)
+    {
+        HeightM += (1.0 - FMath::SmoothStep(FadeStartM[0], FadeEndM[0], CameraDistanceM))
+            * SCSeaShore::Elevation(BodyPositionM, DepthM, Slope, WindSpeedMps * ShoreExposure,
+                                    State.SignificantHeightM * ShoreExposure,
+                                    float(Tick % PeriodTicks) / 60.f);
+    }
+    const FVector Choppy = FVector::VectorPlaneProject(ChopM, Up) * (Damp * FMath::SmoothStep(0.20f, 3.0f, DepthM));
+    return (Up * HeightM + Choppy).GetClampedToMaxSize(MaxWpoDisplacementCm * 0.01);
 }
 
 void UCPlanetSea::DescribeShore(TConstArrayView<UcPlanetPost> Posts, int32 SeaMm, TArray<FVector2f>& Shore)
@@ -163,11 +167,10 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
     constexpr int32 Side = Quads + 1;
     constexpr double WaveCellCm = double(SCSeaSpectrum::MeshCellM) * 100.0;
     // Keep an exactly level beach out of the depth tie. The mesh remains inside the requested sea sphere.
-    constexpr double ShoreBiasCm = 2.0;
-    const double SeaRadiusCm = RadiusM * 100.0 + SeaMm * 0.1 - ShoreBiasCm;
+    const double SeaRadiusCm = RadiusM * 100.0 + SeaMm * 0.1 - SurfaceBiasCm;
     const double EdgeStepCm = SCPlanetLattice::NominalEdgeM(RadiusM, Tile.level) * 100.0 / Quads;
     // Drop below the coarser chord, then overlap the neighbour to cover raster precision gaps.
-    const double SkirtCm = EdgeStepCm * EdgeStepCm / SeaRadiusCm + ShoreBiasCm;
+    const double SkirtCm = EdgeStepCm * EdgeStepCm / SeaRadiusCm + 2.0;
     const double OverlapCm = FMath::Max(2.0, EdgeStepCm * 0.04);
     const FVector Centre = Placement.GetLocation();
     const FVector WaveCell(FMath::FloorToDouble(Centre.X / WaveCellCm), FMath::FloorToDouble(Centre.Y / WaveCellCm),

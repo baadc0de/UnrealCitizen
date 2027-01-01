@@ -26,7 +26,7 @@ uint Level;
 uint Reset;
 
 #if SC_SHORE_MAP
-StructuredBuffer<float> ShoreDepth;
+StructuredBuffer<float2> ShoreDepth;
 float3 ShoreOffsetM;
 float3 ShoreAxisX;
 float3 ShoreAxisY;
@@ -46,17 +46,20 @@ float2 BirthAtShore(float3 deltaM)
     uint2 i = uint2(g);
     uint a = i.y * ShoreSide + i.x;
     float2 f = frac(g);
-    float d00 = ShoreDepth[a];
-    float d10 = ShoreDepth[a + 1];
-    float d01 = ShoreDepth[a + ShoreSide];
-    float d11 = ShoreDepth[a + ShoreSide + 1];
-    float2 h = lerp(float2(d00, d01), float2(d10, d11), f.x);
-    float depth = lerp(h.x, h.y, f.y);
+    float2 d00 = ShoreDepth[a];
+    float2 d10 = ShoreDepth[a + 1];
+    float2 d01 = ShoreDepth[a + ShoreSide];
+    float2 d11 = ShoreDepth[a + ShoreSide + 1];
+    float2 h0 = lerp(d00, d10, f.x);
+    float2 h1 = lerp(d01, d11, f.x);
+    float2 chart = lerp(h0, h1, f.y);
+    float depth = chart.x;
     [branch] if (depth < 0.0 || depth > 4.0) return 0.0;
-    float slope = length(float2(lerp(d10 - d00, d11 - d01, f.y), h.y - h.x)) / ShoreStepM;
+    float slope = length(float2(lerp(d10.x - d00.x, d11.x - d01.x, f.y), h1.x - h0.x)) / ShoreStepM;
     float3 p = SCShorePosition(AnchorCell, AnchorOffset + deltaM / 256.0);
-    FSCShore shore = SCShoreSurface(depth, slope, p, ShoreSeconds, Wind, ShoreHeightM, SCSeaFoamSpacing[Level]);
-    return shore.Foam * float2(0.58, 0.32) * smoothstep(0.0, 5.0, edge);
+    float exposure = lerp(1.0, chart.y, smoothstep(1.0, 12.0, edge));
+    FSCShore shore = SCShoreSurface(depth, slope, p, ShoreSeconds, Wind * exposure, ShoreHeightM * exposure, SCSeaFoamSpacing[Level]);
+    return float2(0.62, 0.33) * shore.Fresh * smoothstep(0.0, 5.0, edge);
 }
 #endif
 

@@ -7,19 +7,34 @@ float3 SCShorePosition(int3 origin, float3 p)
     return 256.0 * (float3(origin & 31) + p);
 }
 
+float SCShoreExposure(Texture2D chart, SamplerState chartSampler, float3 deltaM, float3 axisX, float3 axisY,
+                      float side, float stepM)
+{
+    [branch] if (side <= 0.0) return 1.0;
+    float2 g = float2(dot(deltaM, axisX), dot(deltaM, axisY)) / stepM + 0.5 * (side - 1.0);
+    float edge = min(min(g.x, g.y), side - 1.0 - max(g.x, g.y));
+    [branch] if (edge <= 1.0) return 1.0;
+    float exposure = chart.SampleLevel(chartSampler, (g + 0.5) / side, 0).r;
+    return lerp(1.0, exposure, smoothstep(1.0, 12.0, edge));
+}
+
 struct FSCShore
 {
     float Foam;
-    float Sheet;
-    float Rim;
+    float Fresh;
+};
+
+struct FSCWetBeach
+{
     float Wet;
-    float Backwash;
+    float Rim;
+    float FilmEdgeM;
 };
 
 FSCShore SCShoreSurface(float depth, float slope, float3 p, float seconds, float wind, float height, float pixelM)
 {
     FSCShore shore = (FSCShore)0;
-    [branch] if (depth < -1.35 || depth > 4.0 || slope < 0.002) return shore;
+    [branch] if (depth < -SC_SHORE_RUNUP_LIMIT || depth > 4.0 || slope < 0.002 || wind <= 1.5) return shore;
 
     float strength = SCShoreSet(p, seconds);
     float wave = SCShoreWave(p, seconds, strength);
@@ -29,43 +44,73 @@ FSCShore SCShoreSurface(float depth, float slope, float3 p, float seconds, float
     float position = depth / max(0.12, depthM);
     float age = frac(SCShoreBreakerPhase(depth, slope, height, wave));
     float pixelPhase = min(0.24, pixelM * waveCount / max(surfM, 1.0));
-    float front = smoothstep(0.0, 0.04 + pixelPhase, age)
-        * (1.0 - smoothstep(0.11, 0.32 + pixelPhase, age));
-    float wake = 0.51 * exp(-4.3 * age) * smoothstep(0.02, 0.12, age);
-    float active = smoothstep(1.0, 5.0, wind) * lerp(0.20, 1.0, smoothstep(0.13, 0.66, strength));
+    float front = smoothstep(0.0, 0.055 + 0.25 * pixelPhase, age)
+        * (1.0 - smoothstep(0.15, 0.26 + 0.5 * pixelPhase, age));
+    float wake = 0.43 * exp(-4.8 * age) * smoothstep(0.07, 0.19, age);
+    float active = smoothstep(1.5, 6.0, wind) * lerp(0.16, 1.0, smoothstep(0.18, 0.70, strength));
     float beach = 1.0 - smoothstep(0.11, 0.24, slope);
     float shallow = 1.0 - smoothstep(0.80, 1.1, position);
-    float lace = smoothstep(0.04, 0.20, age) * (1.0 - smoothstep(0.4, 0.96, age));
-    float rockLine = (1.0 - smoothstep(0.08, 0.66 + 0.28 * height, abs(depth - 0.25 * front)));
-    shore.Foam = active * lerp(rockLine * (front + 0.34 * lace), shallow * saturate(front + wake), beach);
-    shore.Backwash = lerp(rockLine, shallow, beach) * (front - 0.55 * lace);
-
-    [branch] if (depth <= 0.0 && beach > 0.0)
+    float rockLine = 1.0 - smoothstep(0.04, 0.48 + 0.22 * height, abs(depth - 0.23 * front));
+    shore.Fresh = active * front * lerp(rockLine, shallow, beach);
+    shore.Foam = shore.Fresh + active * wake * lerp(rockLine, shallow, beach);
+    [branch] if (depth < 0.10 && beach > 0.0)
     {
-        float rise = SCShoreRunup(wind, height, slope, strength);
-        float swash = frac(wave);
-        float excursion = smoothstep(0.0, 0.25, swash) * (1.0 - smoothstep(0.30, 0.99, swash));
-        float waterline = rise * excursion;
-        float ground = -depth;
-        float edgeM = clamp(pixelM * slope, 0.008, 0.10);
-        shore.Sheet = smoothstep(0.0, edgeM, waterline - ground);
-        shore.Rim = shore.Sheet * (1.0 - smoothstep(0.008, 0.06 + 0.10 * rise, waterline - ground)) * active;
-
-        // A storm set rewets the highest sand. Older fronts hold progressively less water.
-        float wet = 0.0;
-        [loop] for (int back = 0; back < 10; ++back)
-        {
-            float elapsed = max(0.0, swash - 0.28 + back) * 6.4;
-            float past = SCShoreSet(p, seconds - elapsed);
-            float wetLine = SCShoreWetLine(SCShoreRunup(wind, height, slope, past), elapsed);
-            float damp = (1.0 - smoothstep(wetLine * 0.74, max(0.001, wetLine), ground))
-                * saturate(1.0 - elapsed / 60.0);
-            wet = max(wet, damp);
-        }
-        shore.Wet = max(wet, shore.Sheet);
+        float rise = SCShoreSwash(wind, height, slope, strength, wave);
+        float edgeM = clamp(pixelM * slope, 0.006, 0.07);
+        float rim = smoothstep(0.0, edgeM, depth + rise) * (1.0 - smoothstep(0.025, 0.11 + 0.08 * rise, depth + rise));
+        float running = smoothstep(0.03, 0.16, frac(wave)) * (1.0 - smoothstep(0.40, 0.86, frac(wave)));
+        shore.Foam = lerp(shore.Foam, active * (rim * running + 0.045 * (1.0 - rim)),
+            beach * (1.0 - smoothstep(-0.02, 0.10, depth)));
     }
     return shore;
 }
+
+FSCWetBeach SCShoreWetBeach(float depth, float slope, float3 p, float seconds, float wind, float height, float pixelM, float biasM)
+{
+    FSCWetBeach beach = (FSCWetBeach)0;
+    [branch] if (slope < 0.002) return beach;
+    [branch] if (slope >= 0.24)
+    {
+        beach.FilmEdgeM = abs(depth - biasM);
+        beach.Wet = 1.0 - smoothstep(0.0, 0.055, beach.FilmEdgeM);
+        return beach;
+    }
+    float strength = SCShoreSet(p, seconds);
+    float wave = SCShoreWave(p, seconds, strength);
+    float swash = SCShoreSwash(wind, height, slope, strength, wave);
+    float filmDepth = depth + SCShoreFilmLift(depth, swash) - biasM;
+    beach.FilmEdgeM = abs(filmDepth);
+    beach.Wet = smoothstep(-0.006, 0.0, filmDepth);
+    float secondsAfterPeak = frac(wave - 0.22) * 6.4;
+    float edge = clamp(pixelM * slope, 0.008, 0.036);
+    [loop] for (int back = 0; back < 10; ++back)
+    {
+        float elapsed = secondsAfterPeak + 6.4 * back;
+        float past = SCShoreSet(p, seconds - elapsed);
+        float wetLine = SCShoreWetLine(SCShoreRunup(wind, height, slope, past), elapsed);
+        float damp = (1.0 - smoothstep(wetLine * 0.74, max(0.001, wetLine), -depth)) * saturate(1.0 - elapsed / 60.0);
+        beach.Wet = max(beach.Wet, damp);
+        [branch] if (back < 2 && elapsed > 0.6 && wetLine > 0.07)
+        {
+            float arc = 1.0 - smoothstep(0.007, edge + 0.014, abs(depth + wetLine));
+            beach.Rim = max(beach.Rim, arc * (1.0 - smoothstep(1.2, 10.0, elapsed)) * smoothstep(0.45, 0.83, past));
+        }
+    }
+    // Break the leftover rims at much larger scales than individual bubbles.
+    float gap = sin(dot(p, float3(939, -470, 602)) * (6.2831853 / 8192.0) + seconds * (6.2831853 / 1024.0));
+    beach.Rim *= 0.30 * smoothstep(4.0, 10.0, wind) * smoothstep(-0.55, 0.56, gap);
+    return beach;
+}
+
+float3 SCShoreSediment(float4 layers, float3 soil, float3 scree, float3 rock, float3 sand)
+{
+    float3 colour = (soil * layers.r + scree * layers.g + rock * layers.b + sand * layers.a)
+        / (255.0 * max(0.001, dot(layers, 1.0)));
+    return lerp(colour / 12.92, pow((colour + 0.055) / 1.055, 2.4), step(0.04045, colour));
+}
+
+static const float SCShoreWetRoughness = 0.29;
+static const float SCShoreWetTint = 0.53;
 
 float SCShoreRank(Texture2D film, SamplerState filmSampler, float3 p, float3 up)
 {

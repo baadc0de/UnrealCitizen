@@ -20,6 +20,7 @@
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
+#include "Engine/Texture2D.h"
 #include "StaticMeshResources.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -37,6 +38,7 @@
 #include "Misc/ScopeLock.h"
 #include "SCMeshes.h"
 #include "SCSeaGpu.h"
+#include "SCSeaShore.h"
 #include "SCSeaSpectrum.h"
 #include "SCSky.h"
 #include "SCTerrainTile.h"
@@ -640,6 +642,7 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Famil
 
     FSCSeaFrame Frame;
     const SCSeaSpectrum::FSeaState State(WindSpeedMps);
+    TSharedPtr<const FSCSeaShorePatch> DrawnShore;
     if (EyeM && (SeaGpu || State.Energy > 0.f))
     {
         if (!SeaGpu) SeaGpu = MakeShared<FSCSeaGpu>();
@@ -647,20 +650,30 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Famil
         if (GFrameCounter > LastSeaRenderFrame + 1) SeaGpu->Invalidate();
         LastSeaRenderFrame = GFrameCounter;
         FSCSeaFoamView FoamView{EyeM.GetValue(), WindDirection, ClosestSeaM < 1800.0 ? SeaRadiusM : 0.0};
-        if (ClosestSeaM < 260.0 && WindSpeedMps > 4.f)
-            FoamView.Shore = UpdateShorePatch(EyeM.GetValue(), SeaRadiusM);
+        if (ClosestSeaM < 260.0 && WindSpeedMps > 4.f && FSCSeaGpu::IsSupported())
+            DrawnShore = UpdateShorePatch(EyeM.GetValue(), SeaRadiusM);
+        FoamView.Shore = DrawnShore;
         Frame = SeaGpu->Update(*this, LoadParams.Seed, Tick, State, FoamView);
         if (!bCapture && GetWorld()->IsPaused()) Frame.PreviousDisplacement = Frame.Displacement;
     }
+    if (Family) SetShoreMaterialPatch(DrawnShore);
 
     const FVector PrevWind = Frame.PreviousDisplacement != Frame.Displacement ? RenderedSeaWind : WindDirection;
     UCPlanetSea::ApplySpectrum(*SeaMaterial, Frame, State, LoadParams.Seed, WindDirection, PrevWind,
                               SeaFadeStartM, SeaFadeEndM);
     const float ShoreTime = float(Tick % SCSeaSpectrum::PeriodTicks) / 60.f;
     const FLinearColor ShoreState(ShoreTime, WindSpeedMps, State.SignificantHeightM);
-    const bool bHasPrevious = Frame.Displacement && Frame.PreviousDisplacement != Frame.Displacement;
+    if (Family && LastShoreRenderFrame != GFrameCounter)
+    {
+        PreviousShoreState = LastShoreRenderFrame != MAX_uint64 && LastShoreRenderFrame + 1 == GFrameCounter
+            ? RenderedShoreState : ShoreState;
+        RenderedShoreState = ShoreState;
+        LastShoreRenderFrame = GFrameCounter;
+    }
+    const bool bShoreAdvanced = Family && (bCapture || !GetWorld()->IsPaused()) &&
+        PreviousShoreState.G == ShoreState.G && PreviousShoreState.B == ShoreState.B;
     SeaMaterial->SetVectorParameterValue(TEXT("ShoreState"), ShoreState);
-    SeaMaterial->SetVectorParameterValue(TEXT("PrevShoreState"), bHasPrevious ? RenderedShoreState : ShoreState);
+    SeaMaterial->SetVectorParameterValue(TEXT("PrevShoreState"), bShoreAdvanced ? PreviousShoreState : ShoreState);
     const auto SetShore = [&](UMaterialInstanceDynamic& Material)
     {
         Material.SetScalarParameterValue(TEXT("ShoreSeconds"), ShoreTime);
@@ -669,11 +682,7 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Famil
     };
     SetShore(*SeaMaterial);
     if (UMaterialInstanceDynamic* Ground = Cast<UMaterialInstanceDynamic>(GroundMaterial.Get())) SetShore(*Ground);
-    if (Frame.Displacement)
-    {
-        RenderedSeaWind = WindDirection;
-        RenderedShoreState = ShoreState;
-    }
+    if (Frame.Displacement) RenderedSeaWind = WindDirection;
 }
 
 TSharedPtr<const FSCSeaShorePatch> AUCPlanetHost::UpdateShorePatch(const FVector& EyeM, double SeaRadiusM)
@@ -718,15 +727,56 @@ TSharedPtr<const FSCSeaShorePatch> AUCPlanetHost::UpdateShorePatch(const FVector
                     MaxDepth = FMath::Max(MaxDepth, D);
                 }
             if (MinDepth > 5.f || MaxDepth < 0.f) return Patch;
-            Patch->DepthM.SetNumUninitialized(FSCSeaShorePatch::Side * FSCSeaShorePatch::Side);
+            Patch->DepthExposure.Init(FVector2f(0.f, 1.f), FMath::Square(FSCSeaShorePatch::Side));
             for (int32 Y = -Half; Y <= Half; ++Y)
                 for (int32 X = -Half; X <= Half; ++X)
                     if (!Depth(X * FSCSeaShorePatch::StepM, Y * FSCSeaShorePatch::StepM,
-                               Patch->DepthM[(Y + Half) * FSCSeaShorePatch::Side + X + Half])) return {};
+                               Patch->DepthExposure[(Y + Half) * FSCSeaShorePatch::Side + X + Half].X)) return {};
+            Patch->BuildExposure();
             return Patch;
         });
     }
-    return ShorePatch && DistanceSq < FMath::Square(115.0) && !ShorePatch->DepthM.IsEmpty() ? ShorePatch : nullptr;
+    return ShorePatch && DistanceSq < FMath::Square(115.0) && !ShorePatch->DepthExposure.IsEmpty() ? ShorePatch : nullptr;
+}
+
+void AUCPlanetHost::SetShoreMaterialPatch(TSharedPtr<const FSCSeaShorePatch> Patch)
+{
+    if (MaterialShorePatch == Patch) return;
+    MaterialShorePatch = MoveTemp(Patch);
+    ShoreExposureTexture = nullptr;
+    if (MaterialShorePatch)
+    {
+        constexpr int32 Side = FSCSeaShorePatch::Side;
+        ShoreExposureTexture = UTexture2D::CreateTransient(Side, Side, PF_G8);
+        if (ShoreExposureTexture)
+        {
+            FTexture2DMipMap& Mip = ShoreExposureTexture->GetPlatformData()->Mips[0];
+            auto* Pixels = static_cast<uint8*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
+            for (const FVector2f& Post : MaterialShorePatch->DepthExposure)
+                *Pixels++ = uint8(FMath::RoundToInt(255.f * Post.Y));
+            Mip.BulkData.Unlock();
+            ShoreExposureTexture->SRGB = false;
+            ShoreExposureTexture->Filter = TF_Bilinear;
+            ShoreExposureTexture->UpdateResource();
+        }
+    }
+    if (SeaMaterial) ApplyShoreMaterialPatch(*SeaMaterial);
+    if (UMaterialInstanceDynamic* Ground = Cast<UMaterialInstanceDynamic>(GroundMaterial.Get())) ApplyShoreMaterialPatch(*Ground);
+}
+
+void AUCPlanetHost::ApplyShoreMaterialPatch(UMaterialInstanceDynamic& Material) const
+{
+    const bool bHasPatch = MaterialShorePatch && ShoreExposureTexture;
+    Material.SetScalarParameterValue(TEXT("ShorePatchSide"), bHasPatch ? float(FSCSeaShorePatch::Side) : 0.f);
+    if (!bHasPatch) return;
+    const FVector Centre = MaterialShorePatch->CentreM / SCSeaSpectrum::MeshCellM;
+    const FVector Origin(FMath::FloorToDouble(Centre.X), FMath::FloorToDouble(Centre.Y), FMath::FloorToDouble(Centre.Z));
+    Material.SetVectorParameterValue(TEXT("ShorePatchCell"), FLinearColor(Origin));
+    Material.SetVectorParameterValue(TEXT("ShorePatchOffset"), FLinearColor(Centre - Origin));
+    Material.SetVectorParameterValue(TEXT("ShorePatchX"), FLinearColor(MaterialShorePatch->AxisX));
+    Material.SetVectorParameterValue(TEXT("ShorePatchY"), FLinearColor(MaterialShorePatch->AxisY));
+    Material.SetScalarParameterValue(TEXT("ShorePatchStepM"), FSCSeaShorePatch::StepM);
+    Material.SetTextureParameterValue(TEXT("ShoreExposure"), ShoreExposureTexture);
 }
 
 void AUCPlanetHost::UpdateSunRotation(uint64 Tick)
@@ -803,6 +853,7 @@ void AUCPlanetHost::ResolveGroundMaterial(FString& Detail)
     {
         UMaterialInstanceDynamic* Ground = UMaterialInstanceDynamic::Create(Base, this);
         Ground->SetScalarParameterValue(TEXT("SeaShoreEnabled"), LoadParams.DrawsSea() ? 1.f : 0.f);
+        ApplyShoreMaterialPatch(*Ground);
         GroundMaterial = Ground;
     }
     else
@@ -937,9 +988,9 @@ double AUCPlanetHost::QuerySurfaceHeightM(const FVector& UnitDir, uint64 Tick) c
     if (!bRideSea || !LoadParams.DrawsSea()) return GroundM;
     const double SeaM = double(LoadParams.SeaMm) * 0.001;
     const double DepthM = SeaM - GroundM;
-    if (DepthM <= 0.0) return GroundM;
+    if (DepthM < -SCSeaShore::RunupLimitM) return GroundM;
     const FVector Up = UnitDir.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::XAxisVector);
-    const double SeaRadiusM = double(LoadParams.RadiusM) + SeaM - 0.02;
+    const double SeaRadiusM = double(LoadParams.RadiusM) + SeaM - UCPlanetSea::SurfaceBiasCm * 0.01;
     const FVector SeaPosM = Up * SeaRadiusM;
     FVector ShoreGradient = FVector::ZeroVector;
     if (DepthM < 16.0)
@@ -955,9 +1006,10 @@ double AUCPlanetHost::QuerySurfaceHeightM(const FVector& UnitDir, uint64 Tick) c
         };
         ShoreGradient = -A * Rise(A) - B * Rise(B);
     }
+    const float ShoreExposure = MaterialShorePatch ? MaterialShorePatch->ExposureAt(SeaPosM) : 1.f;
     const FVector Wave = UCPlanetSea::EvaluateWave(SeaPosM, float(DepthM), 0.f, 3, LoadParams.Seed, Tick,
-        WindDirection, WindSpeedMps, SeaFadeStartM, SeaFadeEndM, ShoreGradient);
-    return SeaM + FVector::DotProduct(Wave, Up);
+        WindDirection, WindSpeedMps, SeaFadeStartM, SeaFadeEndM, ShoreGradient, ShoreExposure);
+    return FMath::Max(GroundM, SeaM - UCPlanetSea::SurfaceBiasCm * 0.01 + FVector::DotProduct(Wave, Up));
 }
 
 void AUCPlanetHost::ApplyPoseNow(bool bSmoothMove)
@@ -1188,6 +1240,7 @@ bool AUCPlanetHost::SetSun(const FUCPlanetSunParams& Params, FString& OutError)
             }
             SeaGpu.Reset();
             SeaMaterial = LoadParams.DrawsSea() ? NewSea : nullptr;
+            if (SeaMaterial) ApplyShoreMaterialPatch(*SeaMaterial);
             UpdateSeaTextures(ClockTick());
             SelectionBody.FallbackBound = FSCPlanetBody().FallbackBound;
             if (LoadParams.DrawsSea())
@@ -1610,6 +1663,9 @@ void AUCPlanetHost::Unload()
     PoseGeneration = 0;
     GroundMaterial = nullptr;
     SeaMaterial = nullptr;
+    MaterialShorePatch.Reset();
+    ShoreExposureTexture = nullptr;
+    LastShoreRenderFrame = MAX_uint64;
     bWindOverride = false;
     RainIntensity = 0.f;
     bBodyRainActive = false;

@@ -1923,6 +1923,17 @@ def ground_array(name, source, compression=None, srgb=None):
     return texture
 
 
+def shore_patch_inputs(g):
+    chart = g.node(unreal.MaterialExpressionTextureObjectParameter, parameter_name="ShoreExposure", texture=g.white_linear,
+                   sampler_type=ST.SAMPLERTYPE_MASKS, group="Sea")
+    return dict(ShoreChart=(chart, ""), ShorePatchSide=g.scalar("ShorePatchSide", 0.0, "Sea"),
+                ShorePatchStep=g.scalar("ShorePatchStepM", 4.0, "Sea"),
+                ShorePatchCell=g.vector("ShorePatchCell", (0.0, 0.0, 0.0), "Sea"),
+                ShorePatchOffset=g.vector("ShorePatchOffset", (0.0, 0.0, 0.0), "Sea"),
+                ShorePatchX=g.vector("ShorePatchX", (1.0, 0.0, 0.0), "Sea"),
+                ShorePatchY=g.vector("ShorePatchY", (0.0, 1.0, 0.0), "Sea"))
+
+
 def ground_master():
     """M_SC_Ground (WP-W10 PR 1): up to 32 ground layers packed into 3 Texture2DArrays (GroundColorArray BC1 sRGB,
     GroundNormalArray BC5, GroundSmoothHeightArray BC5 R=smooth G=height) + GroundMediumNormalArray + shared 2D
@@ -2093,41 +2104,39 @@ def ground_master():
     rough = ground_choice("GroundPaletteOnly", g.const(0.76), rough)
     normal = ground_choice("GroundPaletteOnly", g.const3((0.0, 0.0, 1.0)), normal)
     albedo, rough, normal = g.weather(g.conserve(albedo, f0), rough, normal, exterior_gated=False)
-    shore_bubbles = (g.node(unreal.MaterialExpressionTextureObject, texture=sea_foam_texture(),
-                           sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), "")
+    shore_layers = join((vertex, "RGB"), (vertex, "A"))
     shore = g.custom("""
         OutRough = Rough;
+        OutNormal = Normal;
         if (ShoreOn <= 0.0)
             return Dry;
         float pixelM = max(length(ddx(P)), length(ddy(P)));
         if (Shore.x > 0.08 || Shore.x < -1.35 || Shore.y < 0.002 || Distance > 130000.0)
             return Dry;
-        float3 p = frac(P / 8192.0) * 8192.0;
-        FSCShore s = SCShoreSurface(min(0.0, Shore.x), Shore.y, p, Seconds, Wind, Height, pixelM);
+        float3 p = frac((P + normalize(P) * Shore.x) / 8192.0) * 8192.0;
+        float exposure = SCShoreExposure(ShoreChart, ShoreChartSampler, (P / 256.0 - ShorePatchCell - ShorePatchOffset) * 256.0,
+            ShorePatchX, ShorePatchY, ShorePatchSide, ShorePatchStep);
+        FSCWetBeach s = SCShoreWetBeach(Shore.x, Shore.y, p, Seconds, Wind * exposure, Height * exposure, pixelM, BiasM);
         float fade = 1.0 - smoothstep(450.0, 1300.0, Distance * 0.01);
         float wet = s.Wet * fade;
-        float sheet = s.Sheet * fade;
-        float amount = saturate(s.Rim + 0.22 * s.Wet * (1.0 - s.Sheet) * smoothstep(3.0, 8.0, Wind));
-        float lace = 0.0;
-        if (amount > 0.001)
-        {
-            float resolved = 1.0 - smoothstep(0.30, 1.35, pixelM);
-            float rank = resolved > 0.0 ? SCShoreRank(Bubbles, BubblesSampler, p, normalize(P)) : 0.5;
-            lace = SCShoreLace(amount, rank, resolved) * fade;
-        }
-        OutRough = lerp(lerp(Rough, min(Rough, 0.34), wet), 0.22, sheet);
-        OutRough = lerp(OutRough, 0.78, lace);
-        float3 saturatedSand = Dry * lerp(1.0, 0.53, wet);
-        float3 wash = saturatedSand * 0.76 + float3(0.002, 0.012, 0.014);
-        return lerp(lerp(saturatedSand, wash, sheet), 0.65, lace);
-        """, f3, outputs=(("OutRough", f1),), Dry=albedo, Rough=rough, Distance=distance,
-        P=g.mul(world, g.const(0.01)), Bubbles=shore_bubbles,
+        float edge = wet * (1.0 - smoothstep(0.001, 0.008, s.FilmEdgeM));
+        float rim = s.Rim * fade * (1.0 - edge);
+        OutRough = lerp(lerp(Rough, SCShoreWetRoughness, wet), 0.75, rim);
+        OutNormal = normalize(lerp(Normal, float3(0, 0, 1), edge));
+        float3 sediment = SCShoreSediment(Layers, Soil, Scree, Rock, Sand) * SCShoreWetTint * 0.96;
+        float3 saturatedSand = Dry * lerp(1.0, SCShoreWetTint, wet);
+        return lerp(lerp(saturatedSand, sediment, edge), 0.61, rim);
+        """, f3, outputs=(("OutRough", f1), ("OutNormal", f3)), Dry=albedo, Rough=rough, Normal=normal, Distance=distance,
+        P=g.mul(world, g.const(0.01)), Layers=shore_layers, BiasM=g.const(SEA_CONSTANTS["surface_bias_m"]),
         Shore=(g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=3), ""),
         ShoreOn=g.scalar("SeaShoreEnabled", 0.0, "Sea"), Seconds=g.scalar("ShoreSeconds", 0.0, "Sea"),
-        Wind=g.scalar("ShoreWindMps", 0.0, "Sea"), Height=g.scalar("ShoreWaveHeightM", 0.0, "Sea"))
+        Wind=g.scalar("ShoreWindMps", 0.0, "Sea"), Height=g.scalar("ShoreWaveHeightM", 0.0, "Sea"),
+        **shore_patch_inputs(g),
+        **{name.title(): g.const3(PALETTE[name]) for name in ("soil", "scree", "rock", "sand")})
     shore[0].set_editor_property("include_file_paths", [SEA_SHORE_INCLUDE])
     albedo = planet_value(shore, albedo)
     rough = planet_value((shore[0], "OutRough"), rough)
+    normal = planet_value((shore[0], "OutNormal"), normal)
     g.slab(albedo, f0, None, rough, normal)
     return g.save()
 
@@ -2173,6 +2182,8 @@ def planet_sea_master():
     # Exclude WPO offsets so vertex and pixel shaders compute the exact same camera distance and shelter lookup.
     world_no_wpo = (g.node(unreal.MaterialExpressionWorldPosition,
                            world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_EXCLUDE_ALL_SHADER_OFFSETS), "")
+    world = (g.node(unreal.MaterialExpressionWorldPosition), "")
+    wave_offset = g.mul(g.sub(world, world_no_wpo), g.const(0.01))
     distance = g.op(unreal.MaterialExpressionDistance, world_no_wpo, (g.node(unreal.MaterialExpressionCameraPositionWS), ""))
     metres = g.mul(distance, g.const(0.01))
     uv = lambda index: (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=index), "")
@@ -2217,7 +2228,7 @@ def planet_sea_master():
     foam_map = field("WaveFoamMap")
     bubbles = field("WaveBubbles", sea_foam_texture())
     body = dict(XY=uv0, ZCell=uv1, CellXY=uv2, Depth=depth, Metres=metres, WaveReady=wave_ready,
-                WaveSeed=wave_seed, ShoreSlope=shore_slope)
+                WaveSeed=wave_seed, ShoreSlope=shore_slope, **shore_patch_inputs(g))
     wpo_inputs = dict(SeaWaveEnable=wave_enable, FadeStartM=fade_start, FadeEndM=fade_end,
                       Downhill=(g.node(unreal.MaterialExpressionVertexTangentWS), ""),
                       MaxWpoCm=g.const(SEA_CONSTANTS["max_wpo_cm"]))
@@ -2238,11 +2249,13 @@ def planet_sea_master():
     shelter_tex = (g.node(unreal.MaterialExpressionTextureObject, texture=Graph.shelter_rt, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), "")
     surface = g.custom(SEA_SURFACE, unreal.CustomMaterialOutputType.CMOT_FLOAT4,
                        outputs=(("CrestThin", f1), ("TroughLight", f1), ("FoamAlbedo", f1),
-                                ("BubbleWater", f1), ("SunGlitter", f3), ("Reflection", f1)),
+                                ("BubbleWater", f1), ("SunGlitter", f3), ("Reflection", f1),
+                                ("WaterM", f1), ("Edge", f1), ("SandLight", f1)),
                        **body, WindDirection=wind_dir, BandSlope=band_slope, UnresolvedSlope=unresolved,
                        SurfaceTex=sea_surface, BreakTex=breaking, BubbleTex=bubbles,
                        SunDir=sun_dir, SunLux=sun_lux, Sunlight=sun_light,
-                       ShoreSeconds=shore_time, WindSpeed=shore_wind, WaveHeight=shore_height,
+                       ShoreSeconds=shore_time, WindSpeed=shore_wind, WaveHeight=shore_height, WaveOffsetM=wave_offset,
+                       BiasM=g.const(SEA_CONSTANTS["surface_bias_m"]),
                        ViewDirWS=(g.node(unreal.MaterialExpressionCameraVectorWS), ""),
                        FoamMap=foam_map, FoamAnchor=foam_anchor, FoamOffset=foam_offset, FoamAlong=foam_along,
                        FoamAcross=foam_across, FoamOrigins=foam_origins, FoamDrift=foam_drift, FoamMeanCover=foam_cover,
@@ -2264,17 +2277,15 @@ def planet_sea_master():
     whitewater = part(g, surface, "a")
     view_dir_ws = (g.node(unreal.MaterialExpressionCameraVectorWS), "")
     up_ws = (g.node(unreal.MaterialExpressionVertexNormalWS), "")
+    edge = (surface[0], "Edge")
     colour = g.custom("""
         float3 openWater = float3(0.008, 0.016, 0.020) + CrestThin * float3(0.002, 0.013, 0.013);
         float3 water = openWater;
         [branch] if (Depth < 26.0)
         {
-            float4 layers = float4(Bottom, BottomSand);
-            float3 sediment = (Soil * layers.r + Scree * layers.g + Rock * layers.b + Sand * layers.a)
-                / (255.0 * max(0.001, dot(layers, 1.0)));
-            sediment = lerp(sediment / 12.92, pow((sediment + 0.055) / 1.055, 2.4), step(0.04045, sediment));
-            sediment *= lerp(0.70, 1.0, smoothstep(0.0, 0.50, Depth));
-            float3 transmittance = exp(-max(0.0, Depth) * float3(1.28, 0.43, 0.36));
+            float3 sediment = SCShoreSediment(float4(Bottom, BottomSand), Soil, Scree, Rock, Sand);
+            sediment *= lerp(SCShoreWetTint, 1.0, smoothstep(0.0, 0.60, WaterM)) * SandLight;
+            float3 transmittance = exp(-WaterM * float3(1.28, 0.43, 0.36));
             float3 turquoise = float3(0.009, 0.075, 0.088);
             float3 shallows = sediment * transmittance + turquoise * (1.0 - transmittance);
             water = lerp(shallows, openWater, smoothstep(1.0, 26.0, Depth));
@@ -2283,8 +2294,10 @@ def planet_sea_master():
         water = lerp(water, float3(0.016, 0.043, 0.045) * TroughLight, 0.72 * BubbleWater);
         return lerp(water, FoamAlbedo, Foam);
         """, f3, Depth=depth, Foam=whitewater, CrestThin=crest_thin, Bottom=(vertex, "RGB"), BottomSand=(vertex, "A"),
+        WaterM=(surface[0], "WaterM"), SandLight=(surface[0], "SandLight"),
         TroughLight=trough_light, FoamAlbedo=(surface[0], "FoamAlbedo"), BubbleWater=(surface[0], "BubbleWater"),
         **{name.title(): g.const3(PALETTE[name]) for name in ("soil", "scree", "rock", "sand")})
+    colour[0].set_editor_property("include_file_paths", [SEA_SHORE_INCLUDE])
 
     # Backlit thin-crest transmission against the sun (jade-emerald forward scatter, zero at night or away from sun).
     crest_scatter = g.custom("""
@@ -2303,7 +2316,7 @@ def planet_sea_master():
 
     normal = g.custom("return normalize(float3(Slope.xy * (1.0 - 0.48 * Slope.w), 1));", f3, Slope=surface)
     reflection = (surface[0], "Reflection")
-    f0 = g.mul(g.mul(reflection, trough_light), g.const3((0.0204, 0.0204, 0.0204)))
+    f0 = g.mul(g.mul(reflection, trough_light), g.lerp(g.const(0.04), g.const(0.0204), edge))
     g.slab(g.conserve(colour, f0), f0, reflection, part(g, surface, "b"), normal,
            emissive=g.add(crest_scatter, (surface[0], "SunGlitter")))
     return g.save()

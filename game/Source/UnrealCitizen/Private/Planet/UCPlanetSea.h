@@ -9,6 +9,7 @@ namespace UCPlanetSea
 {
 inline constexpr float MaxWpoDisplacementCm = 800.f;
 inline constexpr float ShallowDepthCapRatio = 0.55f;
+inline constexpr double SurfaceBiasCm = 0.25;
 inline constexpr int32 WpoBandCount = 3;
 inline constexpr int32 WaveTierCpd = 7;
 inline constexpr float DefaultFadeStartM[WpoBandCount] = {220.f, 120.f, 60.f};
@@ -25,7 +26,8 @@ void ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSeaFrame& Frame,
 FVector EvaluateWave(const FVector& BodyPositionM, float DepthM, float CameraDistanceM, int32 WpoTier,
                      uint64 Seed, uint64 Tick, const FVector& Wind, float WindSpeedMps,
                      const float (&FadeStartM)[WpoBandCount] = DefaultFadeStartM,
-                     const float (&FadeEndM)[WpoBandCount] = DefaultFadeEndM, const FVector& ShoreGradient = FVector::ZeroVector);
+                     const float (&FadeEndM)[WpoBandCount] = DefaultFadeEndM, const FVector& ShoreGradient = FVector::ZeroVector,
+                     float ShoreExposure = 1.f);
 void DescribeShore(TConstArrayView<UcPlanetPost> Posts, int32 SeaMm, TArray<FVector2f>& Shore);
 void Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost> Posts, double RadiusM, int32 SeaMm,
             const FTransform& Placement, FSCDerivedMesh& Mesh, TConstArrayView<FVector2f> Shore = {});

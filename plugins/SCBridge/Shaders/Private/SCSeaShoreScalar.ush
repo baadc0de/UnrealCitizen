@@ -1,5 +1,8 @@
 #pragma once
 
+// Vertical range of the run-up above still water, in metres.
+#define SC_SHORE_RUNUP_LIMIT 1.25f
+
 float SCShoreWaveAmplitude(float depthM, float deepM)
 {
     float shoal = 1.0f + 0.26f * smoothstep(0.7f, 4.0f, depthM) * (1.0f - smoothstep(4.0f, 16.0f, depthM));
@@ -22,7 +25,7 @@ float SCShoreSurfWidth(float height, float slope)
 float SCShoreRunup(float wind, float height, float slope, float strength)
 {
     float beach = smoothstep(0.001f, 0.007f, slope) * (1.0f - smoothstep(0.11f, 0.24f, slope));
-    float heightM = min(1.25f, 0.048f + 0.39f * height * smoothstep(0.5f, 8.0f, wind));
+    float heightM = min(SC_SHORE_RUNUP_LIMIT, 0.048f + 0.39f * height * smoothstep(0.5f, 8.0f, wind));
     return beach * heightM * (0.45f + 0.55f * strength);
 }
 
@@ -35,33 +38,72 @@ float SCShoreSet(float3 p, float seconds)
 {
     // The harmonics make whole laps in the canonical 1024 s loop.
     float3 q = p * (6.2831853f / 8192.0f);
-    return clamp(0.55f + 0.27f * sin(dot(q, float3(19, -13, 9)) + seconds * (6.2831853f * 17.0f / 1024.0f))
-        + 0.17f * sin(dot(q, float3(-35, 18, 27)) - seconds * (6.2831853f * 41.0f / 1024.0f)), 0.0f, 1.0f);
+    float t = seconds * (6.2831853f / 1024.0f);
+    return clamp(0.55f + 0.27f * sin(dot(q, float3(19, -13, 9)) + 17.0f * t)
+        + 0.17f * sin(dot(q, float3(-35, 18, 27)) - 41.0f * t)
+        + 0.12f * sin(dot(q, float3(161, -108, 72)) + 35.0f * t)
+        + 0.07f * sin(dot(q, float3(-374, -151, 426)) - 55.0f * t), 0.0f, 1.0f);
 }
 
 float SCShoreWave(float3 p, float seconds, float strength)
 {
     float3 q = p * (6.2831853f / 8192.0f);
-    return seconds * (160.0f / 1024.0f) + 0.12f * strength
-        + 0.19f * sin(dot(q, float3(41, 28, -35))) + 0.10f * sin(dot(q, float3(-83, 91, 56)));
+    float t = seconds * (6.2831853f / 1024.0f);
+    float broad = sin(dot(q, float3(137, 83, -61)) - 27.0f * t);
+    float arc = sin(dot(q, float3(-290, 181, 111)) + 44.0f * t + 0.8f * broad);
+    float edge = sin(dot(q, float3(881, 403, -270)) - 63.0f * t + 1.1f * arc);
+    return seconds * (160.0f / 1024.0f) + 0.15f * strength
+        + 0.20f * broad + 0.085f * arc + 0.030f * edge;
 }
 
 float SCShoreBreakerPhase(float depth, float slope, float height, float wave)
 {
     float surfM = SCShoreSurfWidth(height, slope);
     float count = 2.1f + 1.8f * smoothstep(12.0f, 58.0f, surfM);
-    return wave + count * max(0.0f, depth) / max(0.12f, surfM * max(slope, 0.018f));
+    float outerDepth = max(0.12f, surfM * max(slope, 0.018f));
+    // Integrate 1/sqrt(g*h) on the local slope, with a finite speed at the toe of the swash.
+    float toe = 0.10f;
+    float travel = (sqrt(max(0.0f, depth) + toe) - sqrt(toe)) / (sqrt(outerDepth + toe) - sqrt(toe));
+    return wave + count * travel;
 }
 
 float SCShoreBreakerHeight(float depth, float slope, float wind, float height, float strength, float wave)
 {
     float phase = SCShoreBreakerPhase(depth, slope, height, wave);
     float age = phase - floor(phase);
-    float crest = smoothstep(0.68f, 0.98f, age) + (1.0f - smoothstep(0.0f, 0.16f, age));
+    float crest = smoothstep(0.81f, 1.0f, age) + (1.0f - smoothstep(0.0f, 0.42f, age));
     crest = min(1.0f, crest);
     float outerDepth = SCShoreSurfWidth(height, slope) * max(slope, 0.018f);
-    float shoal = smoothstep(0.03f, 0.32f, depth) * (1.0f - smoothstep(0.82f * outerDepth, 1.13f * outerDepth, depth));
+    float shoal = smoothstep(0.0f, 0.22f, depth) * (1.0f - smoothstep(0.86f * outerDepth, 1.25f * outerDepth, depth));
     float beach = 1.0f - smoothstep(0.11f, 0.24f, slope);
-    return shoal * beach * min(0.36f * height, 0.52f * depth) * crest * (0.50f + 0.50f * strength)
-        * smoothstep(1.0f, 5.0f, wind);
+    float amplitude = min(0.76f * height, 0.80f * max(0.0f, depth));
+    return shoal * beach * amplitude * (1.14f * crest - 0.14f) * (0.80f + 0.20f * strength)
+        * smoothstep(2.0f, 9.0f, wind);
+}
+
+float SCShoreSwash(float wind, float height, float slope, float strength, float wave)
+{
+    float age = wave - floor(wave);
+    float x = (age - 0.22f) / (age < 0.22f ? 0.22f : 0.96f);
+    float previous = (age + 0.78f) / 0.96f;
+    float excursion = max(0.0f, 1.0f - x * x);
+    float backwash = max(0.0f, 1.0f - previous * previous);
+    float film = max(excursion, backwash);
+    return SCShoreRunup(wind, height, slope, strength) * film * film;
+}
+
+float SCShoreFilmLift(float depth, float runup)
+{
+    float ground = min(max(0.0f, -depth), runup);
+    // The thin film follows the sand near its tip and joins the same surface as the incoming wave.
+    return (0.80f * ground + 0.20f * runup) * (1.0f - smoothstep(0.0f, 0.48f, depth));
+}
+
+float SCShoreElevation(float depth, float slope, float wind, float height, float strength, float wave)
+{
+    float film = SCShoreFilmLift(depth, SCShoreSwash(wind, height, slope, strength, wave));
+    float rock = smoothstep(0.14f, 0.29f, slope) * smoothstep(0.0f, 0.22f, depth) * (1.0f - smoothstep(0.50f, 1.2f, depth));
+    float reflected = 0.23f * min(max(0.0f, depth), height) * rock * smoothstep(1.0f, 9.0f, wind)
+        * sin(6.2831853f * wave + 2.4f * depth);
+    return film + reflected + SCShoreBreakerHeight(depth, slope, wind, height, strength, wave);
 }

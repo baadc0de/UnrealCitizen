@@ -118,7 +118,7 @@ class FSCSeaFoamStepCS : public FGlobalShader
         SHADER_PARAMETER_SAMPLER(SamplerState, FieldSampler)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<float4>, Breaking)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<float4>, Displacement)
-        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float>, ShoreDepth)
+        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float2>, ShoreDepth)
         SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, FoamMap)
     END_SHADER_PARAMETER_STRUCT()
 
@@ -469,8 +469,8 @@ FSCSeaFrame FSCSeaGpu::Update(UObject& Owner, uint64 Seed, uint64 Tick, const FS
             {
                 FRDGTextureRef Map = RegisterExternalTexture(Graph, FoamTarget->GetRenderTargetTexture(), TEXT("SCSea.Foam"));
                 FRDGBufferSRVRef Shore = nullptr;
-                if (View.Shore && View.Shore->DepthM.Num() == FMath::Square(FSCSeaShorePatch::Side))
-                    Shore = Graph.CreateSRV(CreateStructuredBuffer(Graph, TEXT("SCSea.ShoreDepth"), View.Shore->DepthM));
+                if (View.Shore && View.Shore->DepthExposure.Num() == FMath::Square(FSCSeaShorePatch::Side))
+                    Shore = Graph.CreateSRV(CreateStructuredBuffer(Graph, TEXT("SCSea.ShoreDepth"), View.Shore->DepthExposure));
                 FRDGTextureRef PastDisplacement = nullptr;
                 FRDGTextureRef PastBreaking = nullptr;
                 int64 LastPast = TNumericLimits<int64>::Min();

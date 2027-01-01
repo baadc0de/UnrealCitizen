@@ -92,7 +92,7 @@ void CheckShoreFoam(FAutomationTestBase& Test, uint64 Seed, uint64 Tick, const U
     constexpr int32 Half = FSCSeaShorePatch::Side / 2;
     for (int32 Y = -Half; Y <= Half; ++Y)
         for (int32 X = -Half; X <= Half; ++X)
-            Patch->DepthM.Add(X * FSCSeaShorePatch::StepM * 0.03f);
+            Patch->DepthExposure.Emplace(X * FSCSeaShorePatch::StepM * 0.03f, 1.f);
     View.Shore = Patch;
     FSCSeaGpu GPU;
     const SCSeaSpectrum::FSeaState State(10.f);
