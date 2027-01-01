@@ -463,6 +463,8 @@ bool FSCWeatherSnowTest::RunTest(const FString&)
         const float Low = Storm(true);
         TestTrue(TEXT("a storm is dark at Low too"), Low < USCViewerSettings::Get()->ExposureBias - 1.f);
         TestEqual(TEXT("and as dark as at Default"), Low, Storm(false));
+        Outdoors.SetWeather(*Blizzard, true);
+        Tick(Outdoors, 400.0);
     }
     Outdoors.SetWeather(ESCSkyWeather::Clear, false);
     Tick(Outdoors, 400.0);
