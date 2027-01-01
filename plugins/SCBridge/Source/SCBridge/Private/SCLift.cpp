@@ -758,12 +758,32 @@ int32 FSCInteractionNetwork::InteriorOf(const FString& EntityId) const
         if (Interiors[I].Entities.Contains(EntityId)) return I;
     return INDEX_NONE;
 }
-TArray<FSCInteractionNetwork::FDelivery> FSCInteractionNetwork::Route(int32 Interior, const FString& SourceEntityId, FName Interaction) const
+TArray<FSCInteractionNetwork::FDelivery> FSCInteractionNetwork::Route(int32 Interior, const FString& SourceEntityId, FName Interaction,
+                                                                      int32 Depth, bool* bTooDeep) const
 {
     TArray<FDelivery> Out;
-    if (const FEndpoint* Source = Find(Interior, SourceEntityId))
+    if (bTooDeep) *bTooDeep = false;
+    int32 Branches = 0;
+    auto Visit = [&](auto&& Self, const FString& Id, FName Slot, int32 AtDepth, int32 FirstLink) -> void {
+        if (AtDepth > MaxRouteDepth)
+        {
+            if (bTooDeep) *bTooDeep = true;
+            return;
+        }
+        const FEndpoint* Source = Find(Interior, Id);
+        if (!Source) return;
         for (const FSCInteractionLink& Link : Source->Links)
-            if (Link.SourceSlot == Interaction) Out.Add({Interior, SourceEntityId, Link.TargetEntityId, Interaction, Link.TargetSlot});
+        {
+            if (Link.SourceSlot != Slot) continue;
+            const int32 Branch = AtDepth == Depth ? Branches++ : FirstLink;
+            const FEndpoint* Target = Find(Interior, Link.TargetEntityId);
+            if (Target && Target->bForwardsPortLinks && !Target->DoorRig.IsValid() && Target->Lift == INDEX_NONE && Target->LiftOfNode == INDEX_NONE)
+                Self(Self, Link.TargetEntityId, Link.TargetSlot, AtDepth + 1, Branch);
+            else
+                Out.Add({Interior, Id, Link.TargetEntityId, Slot, Link.TargetSlot, Branch, AtDepth});
+        }
+    };
+    Visit(Visit, SourceEntityId, Interaction, Depth, INDEX_NONE);
     return Out;
 }
 bool FSCInteractionNetwork::DoorVerb(FName Slot, bool& bOpen, bool& bToggle)

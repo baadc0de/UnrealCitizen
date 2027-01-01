@@ -1595,6 +1595,7 @@ bool FSCLiftHullDoorTest::RunTest(const FString&)
         Box->SetupAttachment(Parent);
         Box->SetRelativeLocation(Centre);
         Box->RegisterComponent();
+        return Box;
     };
     // Two doors of the hull, closed, their origins 20 m from the shaft: the belly door's leaf lies across the shaft 5 m under
     // the upper stop, the other has a rail along the shaft's edge.
@@ -1627,6 +1628,7 @@ bool FSCLiftHullDoorTest::RunTest(const FString&)
     Panel.EntityId = TEXT("panel");
     Panel.InteractionLinks = Links({{TEXT("Exit"), TEXT("platform"), TEXT("From Elevator call 0")}, {TEXT("Exit"), TEXT("shaft"), TEXT("Open")},
                                     {TEXT("Drop"), TEXT("platform"), TEXT("From Elevator call 0")},
+                                    {TEXT("Flip"), TEXT("platform"), TEXT("From Elevator call 0")}, {TEXT("Flip"), TEXT("shaft"), TEXT("Toggle")},
                                     {TEXT("Up"), TEXT("platform"), TEXT("From Elevator call 1")}});
     FSCInteriorEntity& Shaft = Interior.Entities.AddDefaulted_GetRef();
     Shaft.EntityId = TEXT("shaft");
@@ -1662,13 +1664,22 @@ bool FSCLiftHullDoorTest::RunTest(const FString&)
     TestTrue(TEXT("closed: in the way"), V->SweepLiftLeg(0, 1, 0, By, &Door) == FSCLiftHost::ELeg::Blocked);
     TestEqual(TEXT("the belly door, not the rail"), Door, BellyDoor);
     TestEqual(TEXT("a press that opens it is not refused"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Exit")), FString());
+    TestEqual(TEXT("a toggle of the closed shaft door also opens the way"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Flip")), FString());
+    FSCInteractionEndpoint& Relay = V->Interactions.At(0, TEXT("gate-relay"));
+    Relay.bForwardsPortLinks = true;
+    Relay.Links = {{TEXT("Forward"), TEXT("shaft"), TEXT("Open")}};
+    V->Interactions.At(0, TEXT("panel")).Links.Append({{TEXT("RelayExit"), TEXT("platform"), TEXT("From Elevator call 0")},
+                                                      {TEXT("RelayExit"), TEXT("gate-relay"), TEXT("Forward")}});
+    TestEqual(TEXT("a press that opens the gate through a relay is also offered"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("RelayExit")), FString());
     TestEqual(TEXT("one that does not is, by the door's name"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Drop")),
               V->ShipDoorLabel(BellyDoor) + TEXT(" is closed"));
     // A skinned leaf with collision on the rig and its origin well beyond the lift's path.
     FSCDerivedMesh GateMesh;
     GateMesh.MaterialNames.Add(TEXT("Gate"));
     GateMesh.RigNodes.AddDefaulted_GetRef().SourceName = TEXT("Bone");
+    GateMesh.RigNodes.AddDefaulted_GetRef().SourceName = TEXT("DoorJoint");
     GateMesh.GltfToRig.Add(0, 0);
+    GateMesh.GltfToRig.Add(1, 1);
     FStaticMeshAttributes Attributes(GateMesh.Description);
     Attributes.Register();
     Attributes.GetVertexInstanceUVs().SetNumChannels(2);
@@ -1703,12 +1714,24 @@ bool FSCLiftHullDoorTest::RunTest(const FString&)
     Second->ResetPose();
     FSCDoorInteraction& SecondDoor = V->Doors.AddDefaulted_GetRef();
     SecondDoor.Rig = Second;
+    SecondDoor.Joint = TEXT("DoorJoint");
     SecondDoor.DisplayName = TEXT("Second gate");
     TestEqual(TEXT("opening the first gate still leaves the second in the way"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Exit")),
               FString(TEXT("Second gate is closed")));
+    V->ClipCatalog->RootMesh = Mesh;
+    TestTrue(TEXT("the hull skin does not become an obstruction because a door shares its rig"),
+             V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Exit")).IsEmpty());
+    UBoxComponent* HullPart = Block(Second, FVector(-2000, 0, 0), FVector(30, 30, 5));
+    HullPart->AttachToComponent(Second, FAttachmentTransformRules::KeepWorldTransform, TEXT("Bone"));
+    TestTrue(TEXT("a rigid hull collider on an unrelated joint does not block either"),
+             V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Exit")).IsEmpty());
+    HullPart->AttachToComponent(Second, FAttachmentTransformRules::KeepWorldTransform, SecondDoor.Joint);
+    TestEqual(TEXT("the leaf on the root rig still blocks when it spans the shaft"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Exit")),
+              FString(TEXT("Second gate is closed")));
+    V->ClipCatalog->RootMesh = nullptr;
     V->Doors.Pop();
     Second->DestroyComponent();
-    TestEqual(TEXT("Exit reaches the lift and the door"), V->SendInteractionIn(0, TEXT("panel"), TEXT("Exit")), 2);
+    TestEqual(TEXT("the relayed exit reaches the lift and the door"), V->SendInteractionIn(0, TEXT("panel"), TEXT("RelayExit")), 2);
     TestTrue(TEXT("the belly door opens"), V->IsDoorOpen(BellyDoor));
     TestTrue(TEXT("opening: waited for"), V->SweepLiftLeg(0, 1, 0, By, &Door) == FSCLiftHost::ELeg::Wait);
     for (int32 I = 0; I < 120 && Lift.State != ESCLiftState::Moving; ++I) V->Tick(1.f / 60);
@@ -1897,6 +1920,33 @@ bool FSCLiftCallPointTest::RunTest(const FString&)
     Room.Max = FVector(2, 2, 12);
     TestFalse(TEXT("not to somebody inside the ship"), Found(InShaft, ButtonAt - InShaft));
     TestTrue(TEXT("still from the ground"), Found(Eye, Up));
+    V->LightAreas.Reset();
+
+    // The player can see both rows of an exterior call button without looking through the hatch.
+    FSCLiftPoint& Exterior = V->LiftPoints[0];
+    const FSCLiftPoint SavedExterior = Exterior;
+    FSCInteractionEndpoint& ExteriorEndpoint = V->Interactions.At(0, Exterior.Panel.EntityId);
+    ExteriorEndpoint.Links.Add({TEXT("Upper"), TEXT("platform"), TEXT("From Elevator call 1")});
+    Exterior.Panel.Choices.AddDefaulted_GetRef().Name = TEXT("Upper");
+    Exterior.RadiusCm = 800;
+    auto OffersFrom = [&](const FVector& From) {
+        TArray<FSCPointInteraction> Seen;
+        V->FindLiftPoint(From, Ship + Exterior.Local - From, 300, nullptr, nullptr, &Seen);
+        return Seen.Num();
+    };
+    const FVector UnderHatch = Ship + FVector(0, -100, 170);
+    TestEqual(TEXT("the outside button offers the upper floor below a shut belly hatch"), OffersFrom(UnderHatch), 2);
+    FSCLiftStop& Lower = V->Lifts[0]->Stops[0];
+    const FVector SavedLower = Lower.Local;
+    Lower.Local.Z = 600;
+    TestEqual(TEXT("the ground call works below a belly hatch and an elevated stop"), OffersFrom(UnderHatch), 2);
+    Lower.Local = SavedLower;
+    Belly->SetRelativeLocation(FVector(0, 0, 1020));
+    Exterior.Local.Z = 1160;
+    TestEqual(TEXT("standing outside over the shut roof hatch allows the calls"), OffersFrom(Ship + FVector(0, -100, 1170)), 2);
+    Belly->SetRelativeLocation(FVector(0, 0, 500));
+    Exterior = SavedExterior;
+    ExteriorEndpoint.Links.Pop();
 
     // The outside button, looked at from 1.3 m and 30 cm over it.
     const FVector Before = Ship + FVector(0, -730, 180);
@@ -1973,6 +2023,9 @@ bool FSCPlacedDoorSwitchTest::RunTest(const FString&)
     V->SetDoorLocked(Door, true);
     TestEqual(TEXT("the switch gives a locked door's refusal"), V->LiftOfferRefusal(0, TEXT("switch"), TEXT("Raise"), PlayerUse), FString(TEXT("Locked")));
     TestEqual(TEXT("a player's press cannot open the locked hull door"), V->SendInteractionIn(0, TEXT("switch"), TEXT("Raise"), PlayerUse), 0);
+    V->Interactions.At(0, TEXT("relay-switch")).Links = {{TEXT("Raise"), TEXT("switch"), TEXT("Raise")}};
+    TestEqual(TEXT("a relayed switch shows the same lock refusal"), V->LiftOfferRefusal(0, TEXT("relay-switch"), TEXT("Raise"), PlayerUse), FString(TEXT("Locked")));
+    TestEqual(TEXT("the relayed press cannot open the locked door"), V->SendInteractionIn(0, TEXT("relay-switch"), TEXT("Raise"), PlayerUse), 0);
     FSCFloorPanel& Drawn = V->FloorPanels.AddDefaulted_GetRef();
     Drawn.Interior = 0;
     Drawn.EntityId = TEXT("switch");
@@ -1980,7 +2033,8 @@ bool FSCPlacedDoorSwitchTest::RunTest(const FString&)
     TestEqual(TEXT("a drawn row also refuses the player's port order"), V->PressFloorPanel(0, 0, PlayerUse), 0);
     V->FloorPanels.Reset();
     V->SetDoorLocked(Door, false);
-    TestEqual(TEXT("raise is delivered once"), V->SendInteractionIn(0, TEXT("switch"), TEXT("Raise")), 1);
+    TestTrue(TEXT("the unlocked relayed switch offers the press"), V->LiftOfferRefusal(0, TEXT("relay-switch"), TEXT("Raise"), PlayerUse).IsEmpty());
+    TestEqual(TEXT("relayed raise is delivered once"), V->SendInteractionIn(0, TEXT("relay-switch"), TEXT("Raise"), PlayerUse), 1);
     TestTrue(TEXT("raised door target"), V->IsDoorOpen(Door));
     TestEqual(TEXT("unlinked choice delivers nothing"), V->SendInteractionIn(0, TEXT("switch"), TEXT("Other")), 0);
     TestEqual(TEXT("lower is delivered once"), V->SendInteractionIn(0, TEXT("switch"), TEXT("Lower")), 1);

@@ -22,7 +22,6 @@ DEFINE_LOG_CATEGORY_STATIC(LogSCLiftLinks, Log, All);
 
 namespace
 {
-constexpr int32 MaxLinkDepth = 8; // a link chain longer than this is a cycle in the data (logged, not followed)
 const FName LiftTag(TEXT("SCLift"));
 const TCHAR* const PortEndpointPrefix = TEXT("item-port/");
 constexpr double RiddenHeightCm = 220; // what a rider takes up over the bottom of a carriage: its floor, a standing player
@@ -440,6 +439,23 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
     return SendInteractionIn(Interior, SourceEntityId, Interaction, {});
 }
 
+bool ASCVehicle::ResolveLinkedDoorToggle(int32 Door, bool bFenced, bool& bOpen, TOptional<FDoorSnapshot>& Snapshot) const
+{
+    if (IsStrictDoor(Door))
+    {
+        FDoorSnapshot Current;
+        if (ReadDoorSnapshot(Door, SCGrants::DoorKey(*this, Door), Current))
+        {
+            Snapshot = Current;
+            bOpen = !Current.Bits.bOpen;
+            return true;
+        }
+        if (bFenced) return false;
+    }
+    bOpen = !IsDoorOpen(Door);
+    return true;
+}
+
 int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityId, FName Interaction, const TOptional<FVector>& PlayerUse)
 {
     // WP-N5b: a press that reaches a lift (its carriage or a stop) acts under that lift's grant: replayed once granted. A
@@ -452,10 +468,17 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
                *SourceEntityId, *Interaction.ToString());
         return 0;
     }
+    const int32 Depth = SendDepth;
+    bool bTooDeep;
+    const auto Deliveries = Interactions.Route(Interior, SourceEntityId, Interaction, Depth, &bTooDeep);
+    if (bTooDeep)
+        UE_LOGF(LogSCLiftLinks, Warning, "LINK_SEND source=%ls interaction=\"%ls\" depth=%d: link chain too deep (a cycle), not followed",
+               *SourceEntityId, *Interaction.ToString(), Depth);
+    if (Depth > FSCInteractionNetwork::MaxRouteDepth) return 0;
     if (SendDepth == 0 && !bLiftGrantedSend && EmittingLift == INDEX_NONE && SCGrants::For(*this, ESCGrantKind::Lift).IsShared())
     {
         int32 Reached = INDEX_NONE, CallStop = INDEX_NONE;
-        for (const FSCInteractionNetwork::FDelivery& D : Interactions.Route(Interior, SourceEntityId, Interaction))
+        for (const FSCInteractionNetwork::FDelivery& D : Deliveries)
         {
             const FSCInteractionNetwork::FEndpoint* Target = Interactions.Find(Interior, D.Target);
             // The call the press makes (review r4 #11: CallOf, the one mapping): a carriage's stop slot, or a node's ascent or
@@ -488,20 +511,13 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
     // EntityEffectSystem fires that tag on an interaction; nested deliveries are the lift's own, not presses).
     if (SendDepth == 0)
         if (USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this)) Audio->FireEntityTag(this, Interior, SourceEntityId, TEXT("Activate"));
-    const int32 Depth = SendDepth++;
-    ON_SCOPE_EXIT { --SendDepth; };
-    if (Depth > MaxLinkDepth)
-    {
-        UE_LOGF(LogSCLiftLinks, Warning, "LINK_SEND source=%ls interaction=\"%ls\" depth=%d: link chain too deep (a cycle), not followed",
-               *SourceEntityId, *Interaction.ToString(), Depth);
-        return 0;
-    }
     int32 Handled = 0;
+    int32 LastHandledBranch = INDEX_NONE;
     const uint64 Session = ArbiterGeneration();
-    const TArray<FSCInteractionNetwork::FDelivery> Deliveries = Interactions.Route(Interior, SourceEntityId, Interaction);
     for (const FSCInteractionNetwork::FDelivery& D : Deliveries)
     {
         if (ArbiterGeneration() != Session) break; // ended by a delivery's listener: the rest of the press is not the next session's
+        TGuardValue<int32> Delivering(SendDepth, D.Depth + 1);
         const FSCInteractionNetwork::FEndpoint* Target = Interactions.Find(Interior, D.Target);
         bool bHandled = false;
         const TCHAR* Kind = TEXT("unknown");
@@ -538,20 +554,9 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
                 // since fails its fence) and refused when the snapshot is unavailable, never decided from the rendered rig.
                 // A toggle that only presents (a lift's emitted interaction, a lift-driven rig) decides from the snapshot
                 // too, and from the rig only when there is none (it writes nothing).
-                TOptional<uint64> Fence;
-                bool bRefused = false;
-                if (bToggle && bStrict && DoorIndex != INDEX_NONE)
-                {
-                    FDoorSnapshot Snap;
-                    if (ReadDoorSnapshot(DoorIndex, SCGrants::DoorKey(*this, DoorIndex), Snap))
-                    {
-                        bOpen = !Snap.Bits.bOpen;
-                        if (bFenced) Fence = Snap.Epoch;
-                    }
-                    else if (bFenced) bRefused = true;
-                    else bOpen = !IsRigOpen(Rig);
-                }
-                else if (bToggle) bOpen = !IsRigOpen(Rig);
+                TOptional<FDoorSnapshot> Snapshot;
+                const bool bRefused = bToggle && !ResolveLinkedDoorToggle(DoorIndex, bFenced, bOpen, Snapshot);
+                const TOptional<uint64> Fence = bFenced && Snapshot.IsSet() ? TOptional<uint64>(Snapshot->Epoch) : TOptional<uint64>();
                 if (bRefused) UE_LOGF(LogSCLiftLinks, Display, "LINK_DOOR_REFUSED door=%d: the registrar's state is unavailable", DoorIndex);
                 // WP-I1: a press through a hull item port is the hull door's own order (its checks, and its grant when shared).
                 const bool bPortOrder = PlayerUse.IsSet() && D.Target.StartsWith(PortEndpointPrefix);
@@ -562,14 +567,13 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
                                  : (IsDoorStateKnown(DoorIndex) && IsDoorOpen(DoorIndex) == bOpen) || PlayDoorRig(Rig, bOpen, Target->DoorSpeed);
             }
         }
-        else if (Target && Target->bForwardsPortLinks)
-        {
-            Kind = TEXT("port relay");
-            bHandled = SendInteractionIn(Interior, D.Target, D.TargetSlot, PlayerUse) > 0;
-        }
         UE_LOGF(LogSCLiftLinks, Display, "LINK_DELIVER source=%ls slot=\"%ls\" target=%ls (%ls) target_slot=\"%ls\" kind=%ls handled=%d depth=%d",
-               *D.Source, *D.SourceSlot.ToString(), *D.Target, Target ? *Target->Name : TEXT("-"), *D.TargetSlot.ToString(), Kind, bHandled, Depth);
-        Handled += bHandled;
+               *D.Source, *D.SourceSlot.ToString(), *D.Target, Target ? *Target->Name : TEXT("-"), *D.TargetSlot.ToString(), Kind, bHandled, D.Depth);
+        if (bHandled && D.Branch != LastHandledBranch)
+        {
+            ++Handled;
+            LastHandledBranch = D.Branch;
+        }
     }
     if (Depth == 0)
         UE_LOGF(LogSCLiftLinks, Display, "LINK_SEND source=%ls interaction=\"%ls\" deliveries=%d handled=%d", *SourceEntityId,
@@ -675,22 +679,15 @@ FString ASCVehicle::LiftOfferRefusal(int32 Interior, const FString& EntityId, FN
         const auto* Target = Interactions.Find(Interior, D.Target);
         bool bOpen, bToggle;
         if (!Target || !Target->DoorRig.IsValid() || !FSCInteractionNetwork::DoorVerb(D.TargetSlot, bOpen, bToggle)) continue;
-        const int32 Door = DoorForRig(Target->DoorRig.Get());
+        const USCRigComponent* Rig = Target->DoorRig.Get();
+        const int32 Door = DoorForRig(Rig);
+        TOptional<FDoorSnapshot> Snapshot;
+        if (bToggle && !ResolveLinkedDoorToggle(Door, !IsLiftDriven(Rig), bOpen, Snapshot)) return TEXT("Grant service unavailable");
         if (PlayerUse.IsSet() && D.Target.StartsWith(PortEndpointPrefix))
         {
             bool bLocked;
-            if (bToggle && IsStrictDoor(Door))
-            {
-                FDoorSnapshot Snap;
-                if (!ReadDoorSnapshot(Door, SCGrants::DoorKey(*this, Door), Snap)) return TEXT("Grant service unavailable");
-                bOpen = !Snap.Bits.bOpen;
-                bLocked = Snap.Bits.bLocked;
-            }
-            else
-            {
-                if (bToggle) bOpen = !IsDoorOpen(Door);
-                if (!RegistrarDoorLock(Door, bLocked)) return TEXT("Grant service unavailable");
-            }
+            if (Snapshot.IsSet()) bLocked = Snapshot->Bits.bLocked;
+            else if (!RegistrarDoorLock(Door, bLocked)) return TEXT("Grant service unavailable");
             const auto Action = bOpen ? ESCShipDoorAction::Open : ESCShipDoorAction::Close;
             if (FString Why = DoorOrderRefusalAt(Door, Action, ShipLinkPlayer(), PlayerUse, bLocked); !Why.IsEmpty()) return Why;
         }
@@ -719,15 +716,8 @@ FSCLiftHost::ELeg ASCVehicle::SweepLiftLeg(int32 LiftIndex, int32 From, int32 To
 {
     OutBy.Reset();
     if (OutDoor) *OutDoor = INDEX_NONE;
-    // The doors in the leg's path: the box of the carriage's own colliders (its placement: platform, rails, pedestal) at the
-    // start and at the end of the leg spans the path; a door of the vehicle whose entity origin lies in that path, and not
-    // already inside the carriage's box where it stands, is in the way. Closed: the leg is blocked; its clip playing: waited
-    // for; open: clear. The lift's own gate and landing doors stop with it and are not obstacles. A reading of the brief's
-    // sweep: the box is larger than the carriage and its colliders are trimeshes (no shape sweep), and a door rig's
-    // colliders include its fixed parts (the C2 hatch's guide rails run up the shaft), so door origins decide. A door whose
-    // origin is elsewhere (the Reclaimer's cargo door has the ship's) is in the way when a part of it lies in the middle of
-    // the path, half the carriage's width and depth, where no rail runs, as high as a rider stands: the carriage's own rails
-    // can be higher (3 m on the Corsair) with nothing between them.
+    // Test the middle of the carriage's path, where a rider stands clear of rails by the edge. For a separate door
+    // without collision, its placement gives the obstruction. The lift's own gate and landing doors travel with it.
     const FSCLift* Lift = Lifts.IsValidIndex(LiftIndex) ? Lifts[LiftIndex].Get() : nullptr;
     if (Lift && From == INDEX_NONE && Lift->State == ESCLiftState::Moving) From = Lift->FromStop;
     const USceneComponent* Anchor = Lift ? Lift->Anchor.Get() : nullptr;
@@ -746,39 +736,69 @@ FSCLiftHost::ELeg ASCVehicle::SweepLiftLeg(int32 LiftIndex, int32 From, int32 To
     FBox HereMiddle = FBox::BuildAABB(Local.GetCenter(), Local.GetExtent() * FVector(0.5, 0.5, 1.0));
     HereMiddle.Max.Z = FMath::Min(HereMiddle.Max.Z, HereMiddle.Min.Z + RiddenHeightCm);
     const FBox PathMiddle = HereMiddle + HereMiddle.ShiftBy(Leg);
-    auto Meets = [&Frame](const USCRigComponent* Rig, const FBox& Box) {
+    auto Meets = [&Frame](const UPrimitiveComponent* Part, const FBox& Bounds, const FBox& Box) {
+        if (!Bounds.Intersect(Box)) return false;
         const FVector Centre = Frame.TransformPosition(Box.GetCenter());
         const FQuat Rotation = Frame.GetRotation();
         const FCollisionShape Shape = FCollisionShape::MakeBox(FVector3f(Box.GetExtent() * Frame.GetScale3D().GetAbs()));
-        auto Blocks = [](const UPrimitiveComponent* P) {
-            return P && P->IsRegistered() && P->IsCollisionEnabled() && P->GetCollisionResponseToChannel(ECC_Pawn) == ECR_Block;
-        };
         // Imported skinned collision is one primitive body. A stock skeletal rig queries its individual bodies.
-        if (Blocks(Rig) && (Rig->HasCollisionBody() ? Rig->UPrimitiveComponent::OverlapComponent(Centre, Rotation, Shape) :
-                                                     Rig->OverlapComponent(Centre, Rotation, Shape))) return true;
-        TArray<USceneComponent*> Parts;
-        Rig->GetChildrenComponents(true, Parts);
-        for (USceneComponent* Part : Parts)
-            if (auto* P = Cast<UPrimitiveComponent>(Part); Blocks(P) &&
-                P->CalcBounds(P->GetComponentTransform().GetRelativeTransform(Frame)).GetBox().Intersect(Box) &&
-                P->OverlapComponent(Centre, Rotation, Shape)) return true;
-        return false;
+        const auto* Skin = Cast<USCRigComponent>(Part);
+        return Skin && Skin->HasCollisionBody() ? Skin->UPrimitiveComponent::OverlapComponent(Centre, Rotation, Shape)
+                                               : Part->OverlapComponent(Centre, Rotation, Shape);
     };
-    FSCLiftHost::ELeg Result = FSCLiftHost::ELeg::Clear;
-    TSet<const USCRigComponent*> Seen;
+    TMap<const USCRigComponent*, int32> DoorsPerRig;
     for (const FSCDoorInteraction& D : Doors)
+        if (D.Rig) ++DoorsPerRig.FindOrAdd(D.Rig.Get());
+    FSCLiftHost::ELeg Result = FSCLiftHost::ELeg::Clear;
+    for (int32 Door = 0; Door < Doors.Num(); ++Door)
     {
+        const FSCDoorInteraction& D = Doors[Door];
         const USCRigComponent* Rig = D.Rig;
-        if (!Rig || Seen.Contains(Rig) || IsLiftDriven(Rig) || LiftCarrying(Rig) == LiftIndex) continue;
-        Seen.Add(Rig);
-        const int32 Door = DoorForRig(Rig);
+        if (!Rig || IsLiftDriven(Rig) || LiftCarrying(Rig) == LiftIndex) continue;
         if (DoorsOpenedByPress && DoorsOpenedByPress->Contains(OrderedDoor(Door))) continue;
         // A preview loop cannot clear the path by itself. A one-shot or a pending open can still finish.
         const bool bPlaying = IsDoorPlaying(Door, /*bOnceOnly=*/true);
         const bool bMoving = bPlaying || IsDoorGrantPending(Door);
         if (!bMoving && IsDoorStateKnown(Door) && IsDoorOpen(Door)) continue;
+        const bool bSharedRig = DoorsPerRig.FindRef(Rig) > 1 ||
+            (ClipCatalog && ClipCatalog->RootMesh && ClipCatalog->RootMesh == Rig->GetSkeletalMeshAsset());
+        const auto OwnsBone = [&](FName Bone) {
+            return !Bone.IsNone() && !D.Joint.IsNone() && (Bone == D.Joint || Rig->BoneIsChildOf(Bone, D.Joint));
+        };
+        bool bHasCollision = false;
+        auto BlocksLeg = [&](const UPrimitiveComponent* Part) {
+            if (!Part || !Part->IsRegistered() || !Part->IsQueryCollisionEnabled() || Part->GetCollisionResponseToChannel(ECC_Pawn) != ECR_Block) return false;
+            bHasCollision = true;
+            const FBox Bounds = Part->Bounds.GetBox().InverseTransformBy(Frame);
+            return Meets(Part, Bounds, PathMiddle) && !Meets(Part, Bounds, HereMiddle);
+        };
+        // A shared rig can supply the whole skin only when every influence belongs to the leaf. Its individually
+        // attached colliders have a known owner even when the skin mixes the hull and several doors.
+        const TArray<int32>& SkinBones = Rig->GetSkinBones();
+        const bool bOwnsSkin = !bSharedRig || (!SkinBones.IsEmpty() && !SkinBones.ContainsByPredicate([&](int32 Bone) { return !OwnsBone(Rig->GetBoneName(Bone)); }));
+        const bool bOwnsRigBody = Rig->HasCollisionBody() ? bOwnsSkin : !bSharedRig && Rig->GetPhysicsAsset();
+        bool bBlocked = bOwnsRigBody && BlocksLeg(Rig);
+        if (!bBlocked)
+        {
+            TArray<USceneComponent*> Parts;
+            Rig->GetChildrenComponents(true, Parts);
+            bBlocked = Parts.ContainsByPredicate([&](const USceneComponent* Part) {
+                const USceneComponent* Attachment = Part;
+                for (const USceneComponent* Parent = Part->GetAttachParent(); Parent; Parent = Parent->GetAttachParent())
+                {
+                    if (Parent == Rig)
+                    {
+                        if (bSharedRig && !OwnsBone(Rig->GetSocketBoneName(Attachment->GetAttachSocketName()))) return false;
+                        return BlocksLeg(Cast<UPrimitiveComponent>(Part));
+                    }
+                    if (Parent->IsA<USCRigComponent>()) break;
+                    Attachment = Parent;
+                }
+                return false;
+            });
+        }
         const FVector Origin = Frame.InverseTransformPosition(Rig->GetComponentLocation());
-        if (!(Path.IsInside(Origin) && !Here.IsInside(Origin)) && !(Meets(Rig, PathMiddle) && !Meets(Rig, HereMiddle))) continue;
+        if (!bBlocked && (bSharedRig || bHasCollision || !Path.IsInside(Origin) || Here.IsInside(Origin))) continue;
         // Moving, or its fenced open still waiting for the grant (WP-N5b: the gateway's open is a door write): waited for.
         if (OutDoor) *OutDoor = Door;
         const FSCDoorInteraction& State = Doors[Door];
@@ -817,7 +837,10 @@ const FSCLiftPoint* ASCVehicle::FindLiftPoint(FVector Eye, FVector Direction, fl
             if (Carriage != INDEX_NONE && ((T->Lift == Carriage && FSCInteractionNetwork::CallOf(D.TargetSlot) != INDEX_NONE) ||
                 (T->LiftOfNode == Carriage && FSCInteractionNetwork::CallOf(D.TargetSlot, T->Stop) != INDEX_NONE))) return true;
             bool bOpen = false, bToggle = false;
-            if (!T->DoorRig.IsValid() || !FSCInteractionNetwork::DoorVerb(D.TargetSlot, bOpen, bToggle) || !bOpen) continue;
+            if (!T->DoorRig.IsValid() || !FSCInteractionNetwork::DoorVerb(D.TargetSlot, bOpen, bToggle)) continue;
+            TOptional<FDoorSnapshot> Snapshot;
+            if (bToggle && !ResolveLinkedDoorToggle(DoorForRig(T->DoorRig.Get()), !IsLiftDriven(T->DoorRig.Get()), bOpen, Snapshot)) continue;
+            if (!bOpen) continue;
             for (const USceneComponent* C = Part; C; C = C->GetAttachParent())
                 if (C == T->DoorRig.Get()) return true;
         }
@@ -853,12 +876,20 @@ const FSCLiftPoint* ASCVehicle::FindLiftPoint(FVector Eye, FVector Direction, fl
             const USceneComponent* Carriage = Lift.CarriageAnchor.Get();
             const USceneComponent* Container = Lift.Anchor.IsValid() ? Lift.Anchor->GetAttachParent() : nullptr;
             if (!Carriage || !Container || Lift.GatewayDoors.IsEmpty()) continue;
-            const FVector Landing = Carriage->GetComponentLocation() +
-                Container->GetComponentTransform().TransformVector(Lift.Stops[Stop].Local - Lift.LocalAt(Lift.S));
-            const FVector Shaft = (Lift.Stops.Last().Local - Lift.Stops[0].Local).GetSafeNormal();
-            const FVector Axis = Container->GetComponentTransform().TransformVectorNoScale(Shaft);
+            const auto StopAt = [&](int32 I) {
+                return Carriage->GetComponentLocation() +
+                    Container->GetComponentTransform().TransformVector(Lift.Stops[I].Local - Lift.LocalAt(Lift.S));
+            };
+            const FVector First = StopAt(0);
+            const FVector Shaft = StopAt(Lift.Stops.Num() - 1) - First;
+            const double Length = Shaft.Size();
+            const FVector Axis = Shaft.GetSafeNormal();
+            const double EyeAlong = FVector::DotProduct(Eye - First, Axis);
+            if (EyeAlong <= 0 || EyeAlong >= Length) continue;
+            const FVector Landing = StopAt(Stop);
             const FVector End = Eye + Axis * FVector::DotProduct(Landing - Eye, Axis);
-            // A room need not cover the shaft. Check whether a shut gateway stands between the eye and the called landing.
+            // A room need not cover the shaft. A gateway separates its nearer end from the stretch toward the far end.
+            // Only a player on that shaft side is hidden from the outside call by the shut gateway.
             for (const FSCLiftDoor& Gate : Lift.GatewayDoors)
             {
                 const USCRigComponent* Rig = Gate.Rig.Get();
@@ -870,6 +901,8 @@ const FSCLiftPoint* ASCVehicle::FindLiftPoint(FVector Eye, FVector Direction, fl
                     if (auto* Solid = Cast<UPrimitiveComponent>(Part); Solid && Solid->IsCollisionEnabled() &&
                         Solid->GetCollisionResponseToChannel(ECC_Visibility) == ECR_Block)
                     {
+                        const double GateAlong = FVector::DotProduct(Solid->Bounds.Origin - First, Axis);
+                        if (GateAlong <= Length / 2 ? EyeAlong <= GateAlong : EyeAlong >= GateAlong) continue;
                         FHitResult Hit;
                         if (Solid->LineTraceComponent(Hit, Eye, End, Params)) return true;
                     }

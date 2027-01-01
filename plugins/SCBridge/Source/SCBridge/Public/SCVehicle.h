@@ -1185,6 +1185,7 @@ private:
     /** One successfully decoded registrar read of the door (Key). False: unavailable, held, or not a door value. Never
      *  written: the authored rest (closed, unlocked) at its epoch, bWritten false. */
     bool ReadDoorSnapshot(int32 Index, const FSCGrantKey& Key, FDoorSnapshot& Out) const;
+    bool ResolveLinkedDoorToggle(int32 Door, bool bFenced, bool& bOpen, TOptional<FDoorSnapshot>& Snapshot) const;
     /** PlayDoor's owner cargo open (it unlocks a locked door for the cargo and arms the relock). */
     bool IsOwnerCargoOpen(int32 Index, bool bOpen, bool bCargoAccess, FName Actor) const;
     uint64 NextDoorOrderId = 0;
