@@ -62,7 +62,7 @@ impl Ground {
     }
 
     #[inline]
-    fn land_index(&self, face: usize, x: i64, y: i64) -> usize {
+    pub(super) fn land_index(&self, face: usize, x: i64, y: i64) -> usize {
         let n = (self.texels / RAIN_TILE - 1) as i64;
         let (f, i, j) = if (0..=n).contains(&x) && (0..=n).contains(&y) {
             (face, x, y)

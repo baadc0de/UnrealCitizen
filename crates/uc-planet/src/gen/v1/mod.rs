@@ -2,6 +2,7 @@
 mod bound;
 mod maps;
 mod parallel;
+mod relief;
 mod rivers;
 mod root;
 mod surface;
@@ -10,7 +11,7 @@ use crate::{
     climate::RAIN_TILE,
     hash::{body_seed, mix, stream},
     lattice,
-    noise::Noise,
+    noise::{self, Noise},
     pieces::{NODES, SHEET},
     progress::{check, slice_weight, tick},
 };
@@ -69,6 +70,8 @@ const RIVER_FLOOR_FLOW_TEXELS: u32 = 24;
 const BROOK_HEIGHT_MM: i32 = 45_000;
 /// Distance above or below sea level where relief returns to full strength, in mm.
 const SHORE_FADE_MM: i64 = 30_000;
+/// Furthest the low coastal surface can move off the control grid.
+const SHORE_WARP_MM: i64 = 65_000;
 /// Each position in a four-by-four patch selects one of four ordered groups of pieces.
 const CHOICE_GROUP_MASK: u64 = 3;
 pub(crate) const NONE: u32 = u32::MAX;
@@ -149,6 +152,8 @@ pub(crate) struct Ground {
     map: Vec<Texel>,
     rain: Vec<u8>,
     land: Vec<u8>,
+    sand: Vec<u8>,
+    wind_phase: relief::WindPhase,
     choice: Vec<u32>,
     pieces: Arc<Pieces>,
     hops: [[FaceEdge; 4]; 6],
@@ -199,6 +204,54 @@ fn between(h: i64, d1: i64, m1: i64, m2: i64, t: i64) -> i64 {
 fn curve(h: [i64; 4], t: i64) -> i64 {
     let (d0, d1, d2) = (h[1] - h[0], h[2] - h[1], h[3] - h[2]);
     between(h[1], d1, slope(d0, d1), slope(d1, d2), t)
+}
+
+/// Uniform cubic spline through the coastal control grid. Adjacent spans share
+/// their first and second derivatives, including where the land meets the sea.
+#[inline]
+fn coastal_base(rows: &[[Texel; 4]; 4], x: i64, y: i64, height: i64) -> i64 {
+    let shore = height.abs();
+    if shore >= 390_000 {
+        return height;
+    }
+    let weights = |t: i64| {
+        let t2 = t * t >> 16;
+        let t3 = t2 * t >> 16;
+        [
+            Q - 3 * t + 3 * t2 - t3,
+            4 * Q - 6 * t2 + 3 * t3,
+            Q + 3 * t + 3 * t2 - 3 * t3,
+            t3,
+        ]
+    };
+    let wx = weights(x);
+    let wy = weights(y);
+    let smooth = rows
+        .iter()
+        .zip(wy)
+        .map(|(row, wy)| {
+            row.iter()
+                .zip(wx)
+                .map(|(texel, w)| i64::from(texel.h) * w)
+                .sum::<i64>()
+                * wy
+        })
+        .sum::<i64>()
+        / (36 * Q * Q);
+    let share = noise::smooth16(390_000 - shore, 0, 285_000);
+    height + ((smooth - height) * share >> 16)
+}
+
+/// Breaks up the coastal slopes in the body frame without opening inland water.
+#[inline]
+fn shore_offset(height: i64, noise: i64) -> i64 {
+    let shore = height.abs();
+    if shore >= 260_000 {
+        return 0;
+    }
+    let room = shore * SHORE_WARP_MM / (shore + SHORE_WARP_MM);
+    let share = noise::smooth16(260_000 - shore, 0, 205_000);
+    ((noise * room >> 22) * share) >> 16
 }
 
 /// 0 for no river, 1 for a brook of 24 texels drained .. 255 from 2,048 texels.
@@ -436,6 +489,8 @@ impl Ground {
             map: Vec::new(),
             rain: Vec::new(),
             land: Vec::new(),
+            sand: Vec::new(),
+            wind_phase: relief::WindPhase::new(body.radius_m),
             choice: Vec::new(),
             pieces,
             hops: hops(),
@@ -525,6 +580,7 @@ impl Ground {
         self.rain = rain;
         self.land = land;
         self.coast_distances(progress)?;
+        self.init_sand();
         let n = self.texels as i64;
         let stride = self.stride;
         let mut map = vec![Texel::default(); 6 * stride * stride];
@@ -1365,7 +1421,7 @@ impl Ground {
         self.sample_land(&at, &mut fields);
         let fine = self.height::<true>(&at, q, 16, &rows, &mut fields);
         let middle = self.height::<false>(&at, q, 13, &rows, &mut fields);
-        let coarse = self.base(&rows, at.x, at.y, false);
+        let coarse = self.height::<false>(&at, q, 9, &rows, &mut fields);
         let height = match detail {
             0..=9 => coarse,
             13 => middle,
@@ -1384,10 +1440,11 @@ impl Ground {
     /// The map between the texels: the maps' curve and cut.
     #[inline]
     fn base(&self, rows: &[[Texel; 4]; 4], qi: i64, qj: i64, beds: bool) -> i64 {
-        let mut h = curve(
+        let h = curve(
             std::array::from_fn(|b| curve(rows[b].map(|t| i64::from(t.h)), qi)),
             qj,
         );
+        let mut h = coastal_base(rows, qi, qj, h);
         // Where a river of our own runs through the cell its bed does the same.
         let runs = |b: usize, a: usize, way: u8| beds && rows[b][a].link & 15 == rivers::LINK | way;
         let cuts = (rows[1][1].link >> 4)
@@ -1430,8 +1487,14 @@ impl Ground {
         } else {
             detail
         };
+        let base = self.base(rows, qi, qj, detail >= 12);
+        let mid = if detail >= 12 || base.abs() < 260_000 {
+            self.field[1].sample_at::<20>(p)
+        } else {
+            0
+        };
         if detail < 12 {
-            return self.base(rows, qi, qj, false);
+            return base + shore_offset(base, mid);
         }
         let (mut big_choices, mut small) = ([PieceHit::default(); 4], [PieceHit::default(); 4]);
         let (mb, ms) = (
@@ -1454,14 +1517,10 @@ impl Ground {
             .map(|hit| self.read_piece::<false>(f, hit, ms, 24 << SMALL_SCALE_SHIFT))
             .collect();
         // Slow fields vary the strength of the large and small pieces across kilometres.
-        let (far, mid) = (
-            self.field[0].sample_at::<22>(p),
-            self.field[1].sample_at::<20>(p),
-        );
+        let far = self.field[0].sample_at::<22>(p);
         let v = ((2 * far + mid) >> 5).clamp(-Q, Q);
         let w = ((2 * mid - far) >> 5).clamp(-Q, Q);
         let fine_k = fine_strength(w);
-        let base = self.base(rows, qi, qj, true);
         let beds = self.rivers::<FIELDS>(at, p, rows, base, Q + v / 4);
         let base = beds.base;
         let near = [rows[1][1], rows[1][2], rows[2][1], rows[2][2]];
@@ -1528,6 +1587,7 @@ impl Ground {
             d = -beds.below(-d)
         }
         let mut steep_here = 0;
+        let mut grade = 0;
         if ns > 0 {
             // A small piece uses the same sheets at one eighth of their height.
             let mut tiny = (self.blend_pieces::<false>(&small)[0] * small_amp(amp))
@@ -1571,6 +1631,7 @@ impl Ground {
                 );
                 let quad = ((vv * cx * cx + 2 * uv * cx * cy + uu * cy * cy) >> 15).max(0);
                 let slope = (root::floor_sqrt((quad * w / ((uu * vv) >> 15)) as u64) as i64) << 4;
+                grade = slope * 1000 >> 18;
                 let share = (slope * 256 / SMALL_FULL_SLOPE_Q10).clamp(
                     amp.clamp(SMALL_SLOPE_FLOOR_Q8[0] << 8, SMALL_SLOPE_FLOOR_Q8[1] << 8),
                     Q,
@@ -1632,12 +1693,28 @@ impl Ground {
         }
         // Ledges and octaves come back first.
         fine = (fine * beds.share(4_000)) >> 16;
+        if detail >= 16 {
+            let dry = self.dry_relief(at, p, &beds, base + d, grade, [far, mid]);
+            fine += dry.height_mm;
+            if FIELDS {
+                fields.dune = dry.dune;
+                fields.riser = dry.riser;
+                fields.bench = dry.bench;
+                fields.granite = dry.granite;
+            }
+        }
         // Keep fine relief from crossing sea level on low shores.
-        if base.abs() >= SHORE_FADE_MM {
+        let height = if base.abs() >= SHORE_FADE_MM {
             base + d + fine - beds.cut
         } else {
-            let share = base.abs().max(SHORE_FADE_MM / 20);
-            base + d * share / SHORE_FADE_MM + fine * share / SHORE_FADE_MM - beds.cut
+            let share = noise::smooth16(base.abs(), 0, SHORE_FADE_MM);
+            base + ((d + fine) * share >> 16) - beds.cut
+        };
+        let offset = shore_offset(height, mid);
+        if offset == 0 {
+            height
+        } else {
+            height + ((offset * beds.share(40_000)) >> 16)
         }
     }
 }
@@ -1742,6 +1819,7 @@ impl Ground {
         ground.tilt = cached.tilt;
         ground.rain = cached.rain;
         ground.land = cached.land;
+        ground.init_sand();
         ground.choice = cached.choice;
         ground.init_piece_tables(threads, progress)?;
         Ok(ground)
@@ -1813,12 +1891,46 @@ impl Ground {
 #[cfg(test)]
 mod pin {
     //! Fixed-point spline vectors for the four-texel reader.
-    use super::{Body, Ground, Pieces, Q, RAIN_TILE, curve, rivers};
+    use super::{Body, Ground, Pieces, Q, RAIN_TILE, Texel, curve, rivers};
     use crate::{
         PostAddr,
         planet::{CORPUS_RADIUS_M, CORPUS_SEED},
     };
     use std::sync::Arc;
+
+    #[test]
+    fn coastal_slope_changes_smoothly_at_a_map_line() {
+        let body = Body {
+            id: 0,
+            radius_m: 1_000_000,
+            sea_mm: 0,
+            relief_q16: 65_536,
+        };
+        let ground = Ground::new(1, body, 16, 19, Arc::new(Pieces::sample()));
+        // A shallow shore backed by a much steeper inland slope.
+        let row = [-82_000, -18_000, 3_000, 9_000, 150_000].map(|h| Texel {
+            h,
+            ..Texel::default()
+        });
+        let left = [row[..4].try_into().unwrap(); 4];
+        let right = [row[1..].try_into().unwrap(); 4];
+        let t = Q / 32;
+        let [a, b, c] = [Q - 2 * t, Q - t, Q].map(|x| ground.base(&left, x, Q / 2, false));
+        let [d, e] = [t, 2 * t].map(|x| ground.base(&right, x, Q / 2, false));
+        assert_eq!(c, ground.base(&right, 0, Q / 2, false));
+        let (before, after) = (a - 2 * b + c, c - 2 * d + e);
+        assert!(before.abs_diff(after) <= 24, "{before} vs {after} mm");
+    }
+
+    #[test]
+    fn shore_variation_keeps_the_waterline() {
+        for height in [-400_000, -90_000, -4000, -1, 0, 1, 4000, 90_000, 400_000] {
+            for noise in [-(1 << 22), 0, 1 << 22] {
+                let shifted = height + super::shore_offset(height, noise);
+                assert_eq!(height.signum(), shifted.signum());
+            }
+        }
+    }
 
     #[test]
     fn body_id_keys_maps_and_posts() {
@@ -1841,7 +1953,7 @@ mod pin {
         };
         let a = sample(&ground(0));
         let b = sample(&ground(1));
-        assert_eq!(a, (777_696, 868_194));
+        assert_eq!(a, (777_696, 868_211));
         assert_ne!(a.0, b.0);
         assert_ne!(a.1, b.1);
     }

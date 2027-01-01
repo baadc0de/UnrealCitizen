@@ -11,10 +11,10 @@ use uc_planet::{Node, PatchFrame, Planet, PostAddr, owner, step, witness};
 
 const LIBRARY_DIGEST: &str = "6ada5d605016ce6ecf7c1d010ab5b8de35062ea337b70523273a4877f9ffbb06";
 const MAP_DIGEST: &str = "4e382f3ebe81cd5d20cd54bec569d9b269964f535f352408fbf2a460fef35d51";
-const BIG_PROBE: &str = "15d61adca7ac484af448464816574af4b9b4de287082294750c770c7a2e42b84";
+const BIG_PROBE: &str = "d27b48487de5ae4b24b4ab91d4df5a79b44a3881c3223b757e3b64af28859254";
 const CORPUS: &str = concat!(
     "planet lattice=219d32b8583fab932257cdd24cfb86d3e8e00ab1b94a3c9ca8572f668631e37b ",
-    "probe=e68879e6a35dbc406dc2e45a6532f1b56f0f53bd7a68703aa2a925b085d75336",
+    "probe=860e6c4e6c72d6a17ba807281dcaf5754bb396049205ae4efc29c4d45612bc76",
 );
 
 #[test]
@@ -35,13 +35,13 @@ fn big_ground() {
     let probe = hex(planet.probe_hash());
     println!("planet library={} map={map} probe={probe}", hex(library));
     assert_eq!(hex(library), LIBRARY_DIGEST);
-    assert_eq!(map, MAP_DIGEST);
-    assert_eq!(probe, BIG_PROBE);
     big_edges(&planet);
     big_bounds(&planet);
     big_chunks(&planet);
     big_table(&planet);
     big_pits(&planet);
+    assert_eq!(map, MAP_DIGEST);
+    assert_eq!(probe, BIG_PROBE);
 }
 
 fn height(planet: &Planet, face: u8, i: u32, j: u32, detail: u8) -> i32 {

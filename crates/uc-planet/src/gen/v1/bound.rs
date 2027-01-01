@@ -1,8 +1,8 @@
 //! Height envelopes from map texels and piece ranges.
 use super::{
     CHANNEL_SHIFT_M, CREST_HALF_MM, Ground, MAP_SHIFT_PER_MILLE, NONE, OCTAVE_MM, PIECE_SPACING, Q,
-    SMALL_CREST_HALF_MM, SMALL_SCALE_SHIFT, STARTS, big_strength, fine_strength, octave_strength,
-    rivers, small_amp, small_wall_strength,
+    SHORE_WARP_MM, SMALL_CREST_HALF_MM, SMALL_SCALE_SHIFT, STARTS, big_strength, fine_strength,
+    octave_strength, relief::MAX_DRY_RELIEF_MM, rivers, small_amp, small_wall_strength,
 };
 use crate::{Node, PostAddr};
 
@@ -134,20 +134,26 @@ impl Ground {
         let crest = |x: i64, half: i64| x * half / (half + x);
         let octave =
             OCTAVE_MM.iter().sum::<i64>() * octave_strength(amp_q8, fine_k) / (64 << 8) + 2;
-        let fine = octave + if amp > 40 { 7_400 } else { 0 };
-        (
-            lo - (tangent + 7) / 8
-                - MAP_ROUNDING_MM
-                - rivers::MAX_CUT_MM
-                - big_mm(big[0])
-                - small_mm(small[0])
-                - fine,
-            hi + tangent
-                + MAP_ROUNDING_MM
-                + crest(big_mm(big[1]), CREST_HALF_MM)
-                + crest(small_mm(small[1]), SMALL_CREST_HALF_MM)
-                + fine,
-        )
+        let fine = octave + if amp > 40 { 7_400 } else { 0 } + MAX_DRY_RELIEF_MM;
+        let low = lo
+            - (tangent + 7) / 8
+            - MAP_ROUNDING_MM
+            - rivers::MAX_CUT_MM
+            - big_mm(big[0])
+            - small_mm(small[0])
+            - fine;
+        let high = hi
+            + tangent
+            + MAP_ROUNDING_MM
+            + crest(big_mm(big[1]), CREST_HALF_MM)
+            + crest(small_mm(small[1]), SMALL_CREST_HALF_MM)
+            + fine;
+        let shore = if low <= 260_000 && high >= -260_000 {
+            SHORE_WARP_MM
+        } else {
+            0
+        };
+        (low - shore, high + shore)
     }
 }
 
