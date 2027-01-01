@@ -933,7 +933,8 @@ float3 D = -(Ng - NoV * V);
 float lenD = length(D);
 if (lenD > 1e-4) a += TransformWorldVectorToView(D / lenD).xy * (shift / Zb);
 float2 O = a * float2(ResolvedView.ViewToClip[0][0], ResolvedView.ViewToClip[1][1]) * float2(0.5, -0.5);
-O += LensOffset.xy * smoothstep(25.0, 155.0, Zb - Zg);
+float gap = smoothstep(25.0, 155.0, Zb - Zg);
+O = O * lerp(1.0, gap, LensOffset.w) + LensOffset.xy * gap;
 float s = clamp(Dispersion, 0.0, 0.95) * (2.0 - NoV);
 s *= 1 - LensOffset.w;
 float2 uv = GetViewportUV(Parameters);
@@ -1051,9 +1052,6 @@ OutGlint = 0;
 return 0;
 #endif
 [branch] if (Amount <= 0.001 || Active <= 0.5 || Axis < 0.5) return 0;
-// Some panes overlap the trim. Keep the optical effect over the open part of the window.
-float clearance = SceneZ - PixelZ;
-[branch] if (clearance < 25) return 0;
 
 float3 Rel = WSSubtractDemote(GetWorldPosition(Parameters), WSPromote(OriginHi)) - OriginLo;
 float2 uv = float2(dot(Rel, Right), dot(Rel, Forward)) * InvWidth + 0.5;
@@ -1065,6 +1063,10 @@ float3 PaneExtent = float3(Primitive.ObjectBoundsX, Primitive.ObjectBoundsY, Pri
 float depth = Top - dot(PaneCentre, Up) - dot(PaneExtent, abs(Up));
 float roof = Shelter.SampleLevel(ShelterSampler, uv, 0).r;
 [branch] if (depth - roof > Bias) return 0;
+// Some panes overlap the trim. Keep the drops off it but still suppress pane dispersion there.
+float clearance = SceneZ - PixelZ;
+float paneWet = smoothstep(0.001, 0.18, Amount);
+[branch] if (clearance < 25) return float4(0, 0, 0, paneWet);
 
 float3 Local = WSMultiplyDemote(GetWorldPosition(Parameters), GetWorldToLocal(Parameters));
 float3 LocalNormal = normalize(WSMultiplyVector(Parameters.TangentToWorld[2], GetWorldToLocal(Parameters)));
@@ -1143,7 +1145,7 @@ float2 body = focus * float2(beadMask, head * runVisible);
 OutWater = dot(body, lerp(0.05, 0.54, 1 - litSide));
 float track = trail * runVisible * focus;
 OutGlint = dot(body, 0.064 * litSide) + 0.018 * track;
-return float4(viewLens.xy * clipScale * (0.041 * focus), lensWeight, smoothstep(0.001, 0.18, Amount));
+return float4(viewLens.xy * clipScale * (0.041 * focus), lensWeight, paneWet);
 """
 
 
