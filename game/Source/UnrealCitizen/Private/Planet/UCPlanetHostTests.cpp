@@ -270,6 +270,7 @@ bool FUCPlanetDryBodyTest::RunTest(const FString&)
             if (!TestTrue(TEXT("restore the atmosphere"), Wet->GetBoolField(TEXT("ok")))) return false;
             TestTrue(TEXT("an allowed sea comes back with the air"), Wet->GetObjectField(TEXT("body"))->GetBoolField(TEXT("draw_sea")));
             TestNearlyEqual(TEXT("the wet atmosphere bottom follows sea level"), Air->GetComponent()->BottomRadius, 9.8f, 1e-4f);
+            TestNearlyEqual(TEXT("the sun sets behind the sea, not behind the bottom sphere"), Air->GetComponent()->GroundHorizonHeight, 0.2f, 1e-5f);
         }
     }
     TestEqual(TEXT("the dry body fixtures released their handles"), AUCPlanetHost::OpenHandleCount(), 0);
