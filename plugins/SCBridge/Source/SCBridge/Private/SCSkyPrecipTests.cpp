@@ -1,0 +1,366 @@
+// SCBridge.Weather.Rain: rain amount per weather and cross-fade, off=free when dry/Low/hangar, world-space drop
+// wrapping invariance across sub-cell and multi-cell moves, flight-speed streak blend & clamped length, field bounds,
+// and cooked precipitation material assets (WP-Y6 PR 3a).
+#include "SCOutdoors.h"
+#include "SCSky.h"
+#include "SCSkyPrecip.h"
+#include "SCSkyShelter.h"
+#include "SCViewerSettings.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/Engine.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
+#include "Materials/MaterialInterface.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+namespace
+{
+struct FPrecipTestWorld
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("SCPrecipTest"));
+    FPrecipTestWorld()
+    {
+        GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+        World->InitializeActorsForPlay(FURL());
+    }
+    ~FPrecipTestWorld()
+    {
+        GEngine->DestroyWorldContext(World);
+        World->DestroyWorld(false);
+    }
+};
+
+FLinearColor PrecipMpcVector(UWorld* World, const TCHAR* Name)
+{
+    auto* Mpc = LoadObject<UMaterialParameterCollection>(nullptr, FSCSkyShelter::MpcPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+    auto* Inst = World && Mpc ? World->GetParameterCollectionInstance(Mpc) : nullptr;
+    FLinearColor V(0.f, 0.f, 0.f, 0.f);
+    if (Inst) Inst->GetVectorParameterValue(Name, V);
+    return V;
+}
+} // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCWeatherRainTest, "SCBridge.Weather.Rain",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCWeatherRainTest::RunTest(const FString&)
+{
+    struct FRestoreRainState
+    {
+        TOptional<float> PrevRain = FSCSkyPrecip::GetRainOverride();
+        TOptional<float> PrevWet = FSCSkyShelter::GetWetnessOverride();
+        IConsoleVariable* DropsVar = IConsoleManager::Get().FindConsoleVariable(TEXT("sc.Weather.RainDrops"));
+        IConsoleVariable* FxVar = IConsoleManager::Get().FindConsoleVariable(TEXT("sg.EffectsQuality"));
+        int32 PrevDrops = DropsVar ? DropsVar->GetInt() : -1;
+        int32 PrevFx = FxVar ? FxVar->GetInt() : 3;
+        ~FRestoreRainState()
+        {
+            FSCSkyPrecip::SetRainOverride(PrevRain);
+            FSCSkyShelter::SetWetnessOverride(PrevWet);
+            if (DropsVar) DropsVar->Set(PrevDrops, ECVF_SetByConsole);
+            if (FxVar) FxVar->Set(PrevFx, ECVF_SetByConsole);
+        }
+    } Restore;
+    FSCSkyPrecip::SetRainOverride({});
+    FSCSkyShelter::SetWetnessOverride({});
+    if (Restore.DropsVar) Restore.DropsVar->Set(-1, ECVF_SetByConsole);
+    if (Restore.FxVar) Restore.FxVar->Set(3, ECVF_SetByConsole);
+
+    // 1. Cooked plugin assets under /SCBridge/Materials (packaged-viewer ready, no WITH_EDITOR).
+    auto* PrecipMat = LoadObject<UMaterialInterface>(nullptr, FSCSkyPrecip::PrecipMaterialPath);
+    auto* SplashMat = LoadObject<UMaterialInterface>(nullptr, FSCSkyPrecip::SplashMaterialPath);
+    auto* Mpc = LoadObject<UMaterialParameterCollection>(nullptr, FSCSkyShelter::MpcPath);
+    TestNotNull(TEXT("M_SC_WeatherPrecip asset loads"), PrecipMat);
+    TestNotNull(TEXT("M_SC_WeatherSplash asset loads"), SplashMat);
+    if (TestNotNull(TEXT("MPC_SCWeather loads"), Mpc))
+    {
+        const bool bHasCamVel = Mpc->VectorParameters.ContainsByPredicate(
+            [](const FCollectionVectorParameter& P) { return P.ParameterName == TEXT("WeatherCamVel"); });
+        const bool bHasSkyAmb = Mpc->VectorParameters.ContainsByPredicate(
+            [](const FCollectionVectorParameter& P) { return P.ParameterName == TEXT("WeatherSkyAmbient"); });
+        TestTrue(TEXT("MPC_SCWeather has WeatherCamVel"), bHasCamVel);
+        TestTrue(TEXT("MPC_SCWeather has WeatherSkyAmbient"), bHasSkyAmb);
+    }
+
+    // 1b. Sky ambient light for rain: positive in daylight storm, dimmer and warmer at sunset, strictly 0 at night and when sky is off.
+    {
+        FSCSkyState S;
+        S.bOn = true;
+        S.Clouds.Weather = ESCSkyWeather::Storm;
+        S.ToSun = FSCOutdoors::ToSun(28.f, 135.f);
+        const FLinearColor DayAmb = FSCSky::ComputeSkyAmbient(S, FSCSky::SunLux, 1.f, FLinearColor::White);
+        S.ToSun = FSCOutdoors::ToSun(2.5f, 155.f);
+        const FLinearColor SunsetAmb = FSCSky::ComputeSkyAmbient(S, FSCSky::SunLux, 1.f, FLinearColor::White);
+        S.ToSun = FSCOutdoors::ToSun(-12.f, 155.f);
+        const FLinearColor NightAmb = FSCSky::ComputeSkyAmbient(S, FSCSky::SunLux, 1.f, FLinearColor::White);
+        S.bOn = false;
+        S.ToSun = FSCOutdoors::ToSun(28.f, 135.f);
+        const FLinearColor OffAmb = FSCSky::ComputeSkyAmbient(S, FSCSky::SunLux, 1.f, FLinearColor::White);
+        TestTrue(TEXT("day storm sky ambient is positive"), DayAmb.R > 100.f && DayAmb.B >= DayAmb.R);
+        TestTrue(TEXT("sunset sky ambient is positive, dimmer than day, and warmer"),
+                 SunsetAmb.R > 1.f && SunsetAmb.R < DayAmb.R && SunsetAmb.R > SunsetAmb.B);
+        TestTrue(TEXT("night storm sky ambient is strictly zero (never glows)"),
+                 NightAmb.Equals(FLinearColor(0.f, 0.f, 0.f, 0.f), 1e-6f));
+        TestTrue(TEXT("sky off ambient is strictly zero"), OffAmb.Equals(FLinearColor(0.f, 0.f, 0.f, 0.f), 1e-6f));
+    }
+
+    // 1c. Rain preset: ~9 m/s fall speed, 0.15-0.35 m standing streak length, dense first-30 m drop counts.
+    {
+        const FSCSkyPrecipStyle Rain = FSCSkyPrecipStyle::Rain();
+        TestNearlyEqual(TEXT("rain fall speed is 9 m/s"), Rain.FallSpeedCmS, 900.f, 1e-3f);
+        TestTrue(TEXT("standing rain streak sits in 15..35 cm"), Rain.LengthCm >= 18.f && Rain.LengthCm <= 30.f);
+        TestTrue(TEXT("Epic drop count >= 12000 for storm density"), FSCSkyPrecip::ResolveDropCount(3, false) >= 12000);
+    }
+
+    // 2. Quality table drop counts (Low / quality 0 -> 0; Epic -> 4000) and sc.Weather.RainDrops override.
+    TestEqual(TEXT("Low weather suppresses rain drops"), FSCSkyPrecip::ResolveDropCount(3, true), 0);
+    TestEqual(TEXT("sg.EffectsQuality 0 gives 0 drops"), FSCSkyPrecip::ResolveDropCount(0, false), 0);
+    TestTrue(TEXT("sg.EffectsQuality 1..4 increase drop count"),
+             FSCSkyPrecip::ResolveDropCount(1, false) > 0 &&
+                 FSCSkyPrecip::ResolveDropCount(2, false) >= FSCSkyPrecip::ResolveDropCount(1, false) &&
+                 FSCSkyPrecip::ResolveDropCount(3, false) >= FSCSkyPrecip::ResolveDropCount(2, false) &&
+                 FSCSkyPrecip::ResolveDropCount(4, false) >= FSCSkyPrecip::ResolveDropCount(3, false));
+    if (Restore.DropsVar)
+    {
+        Restore.DropsVar->Set(1234, ECVF_SetByConsole);
+        TestEqual(TEXT("sc.Weather.RainDrops overrides drop count"), FSCSkyPrecip::ResolveDropCount(3, false), 1234);
+        TestEqual(TEXT("bLow still suppresses drops even with RainDrops set"), FSCSkyPrecip::ResolveDropCount(3, true), 0);
+        Restore.DropsVar->Set(-1, ECVF_SetByConsole);
+    }
+
+    // 3. World-space wrapping invariance across sub-cell (< 1 cell) and multi-cell (> 1 cell) moves, plus 65,536 cm origin wrap.
+    {
+        const FVector Right(1, 0, 0), Forward(0, 1, 0), Up(0, 0, 1);
+        const FVector VelB(396.0, 141.0, -1350.0);
+        const double T = 12.345;
+        const FVector Cam0(100.0, -250.0, 180.0);
+        // Sub-cell move (73 cm, < 1024 cm) and multi-cell moves (17.4 m and 63.2 m, > 1024/2048/4096 cm).
+        const FVector Moves[] = {
+            FVector(73.0, -41.0, 19.0),
+            FVector(1740.0, -1290.0, 620.0),
+            FVector(-6320.0, 5410.0, -2100.0),
+            FVector(65536.0, -65536.0, 65536.0),
+        };
+        for (int32 Shell = 0; Shell < 3; ++Shell)
+        {
+            const FVector B = FSCSkyPrecip::ShellBoxCm[Shell];
+            // Every shell size must divide 65,536 cm cleanly so coarse LWC origin steps never shift a drop.
+            for (int32 Axis = 0; Axis < 3; ++Axis)
+            {
+                const double Ratio = FSCSkyShelterBasis::OriginGridCm / B[Axis];
+                TestNearlyEqual(FString::Printf(TEXT("shell %d axis %d divides 65536 cm"), Shell, Axis),
+                                Ratio, FMath::RoundToDouble(Ratio), 1e-6);
+            }
+            const FVector Seed(0.371, 0.819, 0.549);
+            const FVector W0 = FSCSkyPrecip::WrapDropWorldPosition(Seed, B, VelB, T, Cam0, Right, Forward, Up);
+            for (const FVector& Move : Moves)
+            {
+                const FVector Cam1 = Cam0 + Move;
+                const FVector W1 = FSCSkyPrecip::WrapDropWorldPosition(Seed, B, VelB, T, Cam1, Right, Forward, Up);
+                // Every wrapped instance lies on the exact same world lattice W0 + k*B (k integer).
+                // When W0 stays inside Cam1's half-box, W1 equals W0 to < 1e-3 cm (never dragged by walking).
+                const FVector Diff = W1 - W0;
+                for (int32 Axis = 0; Axis < 3; ++Axis)
+                {
+                    const double Steps = Diff[Axis] / B[Axis];
+                    TestNearlyEqual(FString::Printf(TEXT("shell %d axis %d world lattice invariant"), Shell, Axis),
+                                    Steps, FMath::RoundToDouble(Steps), 1e-5);
+                    if (FMath::Abs(W0[Axis] - Cam1[Axis]) < 0.49 * B[Axis])
+                        TestNearlyEqual(FString::Printf(TEXT("shell %d axis %d un-wrapped drop stays fixed in world"), Shell, Axis),
+                                        W1[Axis], W0[Axis], 1e-3);
+                }
+            }
+        }
+    }
+
+    // 4. Flight-speed streak blend & clamped length from 0 to 400 m/s (no dotted lines >= 200 m/s, continuous stop).
+    {
+        float Blend = -1.f, Len = -1.f;
+        FSCSkyPrecip::ComputeFlightStreak(0.f, 38.f, Blend, Len);
+        TestNearlyEqual(TEXT("0 m/s has zero flight blend"), Blend, 0.f, 1e-5f);
+        TestNearlyEqual(TEXT("0 m/s keeps base streak length"), Len, 38.f, 1e-4f);
+
+        FSCSkyPrecip::ComputeFlightStreak(35.f, 38.f, Blend, Len);
+        TestNearlyEqual(TEXT("35 m/s stays below 40 m/s start"), Blend, 0.f, 1e-5f);
+
+        FSCSkyPrecip::ComputeFlightStreak(60.f, 38.f, Blend, Len);
+        TestNearlyEqual(TEXT("60 m/s is halfway through 40..80 blend"), Blend, 0.5f, 1e-4f);
+        TestTrue(TEXT("60 m/s lengthens streaks smoothly"), Len > 60.f && Len < FSCSkyPrecip::MaxFlightStreakCm);
+
+        FSCSkyPrecip::ComputeFlightStreak(80.f, 38.f, Blend, Len);
+        TestNearlyEqual(TEXT("80 m/s reaches full flight blend"), Blend, 1.f, 1e-5f);
+
+        FSCSkyPrecip::ComputeFlightStreak(150.f, 38.f, Blend, Len);
+        TestTrue(TEXT("150 m/s streak >= 250 cm (60 fps frame travel)"), Len >= 250.f && Len <= FSCSkyPrecip::MaxFlightStreakCm);
+
+        FSCSkyPrecip::ComputeFlightStreak(200.f, 38.f, Blend, Len);
+        TestTrue(TEXT("200 m/s streak >= 333 cm (no dotted lines at 60 fps)"), Len >= 333.f && Len <= FSCSkyPrecip::MaxFlightStreakCm);
+
+        FSCSkyPrecip::ComputeFlightStreak(400.f, 38.f, Blend, Len);
+        TestNearlyEqual(TEXT("400 m/s clamps cleanly at MaxFlightStreakCm"), Len, FSCSkyPrecip::MaxFlightStreakCm, 1e-4f);
+
+        // Monotonic & continuous deceleration from 200 m/s -> 0 m/s (zero pop on stop).
+        float PrevLen = FSCSkyPrecip::MaxFlightStreakCm;
+        float MaxStep = 0.f;
+        for (int32 S = 200; S >= 0; S -= 2)
+        {
+            FSCSkyPrecip::ComputeFlightStreak(float(S), 38.f, Blend, Len);
+            TestTrue(TEXT("deceleration length is monotonic"), Len <= PrevLen + 1e-3f);
+            MaxStep = FMath::Max(MaxStep, PrevLen - Len);
+            PrevLen = Len;
+        }
+        TestTrue(TEXT("deceleration has no jump > 12 cm per 2 m/s step"), MaxStep <= 12.f);
+    }
+
+    // 5. Weather amounts, cross-fade, off=free when dry/Low/hangar, and field bounds hold every drop.
+    FPrecipTestWorld Env;
+    UWorld* World = Env.World;
+    FSCOutdoors Outdoors;
+    Outdoors.Enter(*World, 0.0);
+    const FSCSkyPrecip& Precip = Outdoors.GetSky().GetPrecip();
+    auto TickView = [&](const FVector& Pos, double TimeSec) {
+        World->TimeSeconds = TimeSec;
+        Outdoors.UpdateView(Pos);
+    };
+
+    // Dry weathers: Clear, Broken, Deck produce 0 rain and allocate nothing.
+    for (ESCSkyWeather Dry : {ESCSkyWeather::Clear, ESCSkyWeather::Broken, ESCSkyWeather::Deck})
+    {
+        Outdoors.SetWeather(Dry, false);
+        TickView(FVector(0, 0, 180), 0.0);
+        TestNearlyEqual(TEXT("dry weather rain amount is 0"), Precip.GetEffectiveRainAmount(), 0.f, 1e-5f);
+        TestFalse(TEXT("dry weather leaves precip inactive"), Precip.IsActive());
+        TestNull(TEXT("dry weather spawns no precip actor"), Precip.GetActor());
+        TestEqual(TEXT("dry weather holds 0 drops"), Precip.GetDropCount(), 0);
+    }
+
+    // Storm activates rain + splashes and aligns wind with cloud drift (0.014, 0.005).
+    World->TimeSeconds = 10.0;
+    Outdoors.SetWeather(ESCSkyWeather::Storm, false);
+    TickView(FVector(100, 200, 180), 10.0);
+    TestNearlyEqual(TEXT("storm rain amount is 1"), Precip.GetEffectiveRainAmount(), 1.f, 1e-4f);
+    TestTrue(TEXT("storm activates precip"), Precip.IsActive());
+    TestNotNull(TEXT("storm spawns precip actor"), Precip.GetActor());
+    TestTrue(TEXT("storm allocates drops"), Precip.GetDropCount() > 0);
+    TestTrue(TEXT("storm allocates splashes"), Precip.GetSplashCount() > 0);
+    const FLinearColor Wind = PrecipMpcVector(World, TEXT("WeatherWind"));
+    const FVector2D CloudDir = FVector2D(0.014, 0.005).GetSafeNormal();
+    const FVector2D WindDir = FVector2D(Wind.R, Wind.G).GetSafeNormal();
+    TestNearlyEqual(TEXT("rain wind aligns with cloud drift"), FVector2D::DotProduct(CloudDir, WindDir), 1.0, 1e-3);
+
+    // Field bounds hold every wrapped drop across all 3 shells + max flight streak half-length.
+    if (UStaticMeshComponent* RainComp = Precip.GetRainMeshComponent(); TestNotNull(TEXT("RainComp exists"), RainComp))
+    {
+        UStaticMesh* Mesh = RainComp->GetStaticMesh();
+        if (TestNotNull(TEXT("RainMesh exists"), Mesh))
+        {
+            const FBox LocalBounds = Mesh->GetBounds().GetBox();
+            const FVector Pad(FSCSkyPrecip::MaxFlightStreakCm * 0.5f);
+            for (int32 Shell = 0; Shell < 3; ++Shell)
+            {
+                const FVector Half = FSCSkyPrecip::ShellBoxCm[Shell] * 0.5 + Pad;
+                TestTrue(FString::Printf(TEXT("field bounds hold shell %d +max flight streak"), Shell),
+                         LocalBounds.IsInsideOrOn(Half) && LocalBounds.IsInsideOrOn(-Half));
+            }
+        }
+    }
+
+    // Cross-fade: Storm -> Clear ramps RainIntensity smoothly from 1 to 0 over RainFadeDurationSec, then frees everything.
+    TickView(FVector(100, 200, 180), 10.0 + FSCOutdoors::WetDurationSec * 0.5);
+    const double FadeStart = 10.0 + FSCOutdoors::WetDurationSec * 0.5;
+    Outdoors.SetWeather(ESCSkyWeather::Clear, false);
+    TickView(FVector(100, 200, 180), FadeStart + FSCOutdoors::RainFadeDurationSec * 0.5);
+    const float MidFade = Precip.GetEffectiveRainAmount();
+    TestTrue(TEXT("cross-fade halfway is strictly between 0.2 and 0.8"), MidFade > 0.2f && MidFade < 0.8f);
+    TestTrue(TEXT("precip stays active during cross-fade"), Precip.IsActive());
+    TickView(FVector(100, 200, 180), FadeStart + FSCOutdoors::RainFadeDurationSec + 0.2);
+    TestNearlyEqual(TEXT("cross-fade reaches 0"), Precip.GetEffectiveRainAmount(), 0.f, 1e-4f);
+    TestFalse(TEXT("precip destroys actors once cross-fade ends"), Precip.IsActive());
+    TestNull(TEXT("precip actor is null after fade out"), Precip.GetActor());
+
+    // Low quality turns off rain drops immediately (0 actors, 0 memory).
+    Outdoors.SetWeather(ESCSkyWeather::Storm, /*bLow=*/true);
+    TickView(FVector(100, 200, 180), FadeStart + 10.0);
+    TestFalse(TEXT("Low quality disables rain"), Precip.IsActive());
+    TestEqual(TEXT("Low quality has 0 drops"), Precip.GetDropCount(), 0);
+
+    // sc.Weather.Rain override works in Clear and resets cleanly with unset; Leave() (hangar) frees everything.
+    Outdoors.SetWeather(ESCSkyWeather::Clear, false);
+    TickView(FVector(100, 200, 180), FadeStart + 20.0);
+    FSCSkyPrecip::SetRainOverride(0.65f);
+    TestNearlyEqual(TEXT("Rain override forces 0.65 in Clear"), Precip.GetEffectiveRainAmount(), 0.65f, 1e-4f);
+    TestTrue(TEXT("Rain override activates precip"), Precip.IsActive());
+    TestTrue(TEXT("Rain override also activates shelter map"), Outdoors.GetSky().GetShelter().IsActive());
+
+    // Camera velocity tracking during fast pass pushes WeatherCamVel into MPC_SCWeather.
+    const double VelT = FadeStart + 21.0;
+    for (int32 I = 0; I <= 20; ++I)
+        TickView(FVector(100.0 + I * 300.0, 200.0, 180.0), VelT + I * 0.02); // 150 m/s along +X
+    const FLinearColor CamVel = PrecipMpcVector(World, TEXT("WeatherCamVel"));
+    TestTrue(TEXT("150 m/s move pushes WeatherCamVel > 120 m/s"), CamVel.A > 12000.f);
+
+    Outdoors.Leave();
+    TestFalse(TEXT("leaving Outdoors (hangar) deactivates precip even with override"), Precip.IsActive());
+    TestNull(TEXT("leaving Outdoors destroys precip actor"), Precip.GetActor());
+    TestNearlyEqual(TEXT("reported rain is 0 in hangar"), FSCSkyPrecip::GetReportedRainAmount(), 0.f, 1e-5f);
+    FSCSkyPrecip::SetRainOverride({});
+
+    // 6. Dry steady-state updates return early without loading MPC_SCWeather or rewriting parameters.
+    {
+        auto SetSentinel = [&](const FLinearColor& Value) {
+            if (auto* Inst = Mpc ? World->GetParameterCollectionInstance(Mpc) : nullptr)
+            {
+                Inst->SetVectorParameterValue(TEXT("WeatherCamVel"), Value);
+                Inst->SetVectorParameterValue(TEXT("WeatherSkyAmbient"), Value);
+            }
+        };
+        const FLinearColor Sentinel(1.f, 2.f, 3.f, 4.f);
+        FSCSkyPrecip Standalone;
+        FSCSkyState DryState;
+        DryState.bOn = true;
+        DryState.Clouds.Weather = ESCSkyWeather::Clear;
+        Standalone.Apply(*World, DryState);
+
+        SetSentinel(Sentinel);
+        Standalone.UpdateWeather(*World, DryState.Weather);
+        TestTrue(TEXT("initial dry update does not touch WeatherCamVel"),
+                 PrecipMpcVector(World, TEXT("WeatherCamVel")).Equals(Sentinel, 1e-5f));
+        TestTrue(TEXT("initial dry update does not touch WeatherSkyAmbient"),
+                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(Sentinel, 1e-5f));
+
+        FSCSkyWeatherState StormWeather;
+        StormWeather.RainIntensity = 1.f;
+        StormWeather.SkyAmbient = FLinearColor(12.f, 14.f, 16.f, 0.f);
+        Standalone.UpdateWeather(*World, StormWeather);
+        TestTrue(TEXT("standalone storm activates precip"), Standalone.IsActive());
+        TestTrue(TEXT("storm pushes WeatherSkyAmbient"),
+                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(StormWeather.SkyAmbient, 1e-4f));
+
+        // Transition Storm -> Dry clears actors and resets both parameters once.
+        Standalone.UpdateWeather(*World, DryState.Weather);
+        TestFalse(TEXT("transition to dry deactivates precip"), Standalone.IsActive());
+        TestTrue(TEXT("transition to dry zeroes WeatherCamVel"),
+                 PrecipMpcVector(World, TEXT("WeatherCamVel")).Equals(FLinearColor(0.f, 0.f, 0.f, 0.f), 1e-5f));
+        TestTrue(TEXT("transition to dry zeroes WeatherSkyAmbient"),
+                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(FLinearColor(0.f, 0.f, 0.f, 0.f), 1e-5f));
+
+        // Subsequent dry updates return early and leave MPC untouched.
+        SetSentinel(Sentinel);
+        Standalone.UpdateWeather(*World, DryState.Weather);
+        TestTrue(TEXT("subsequent dry update skips WeatherCamVel write"),
+                 PrecipMpcVector(World, TEXT("WeatherCamVel")).Equals(Sentinel, 1e-5f));
+        TestTrue(TEXT("subsequent dry update skips WeatherSkyAmbient write"),
+                 PrecipMpcVector(World, TEXT("WeatherSkyAmbient")).Equals(Sentinel, 1e-5f));
+
+        Standalone.Remove();
+        FSCSkyShelter::ZeroParameters(World);
+    }
+
+    return true;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS
