@@ -1,0 +1,91 @@
+#include "/Engine/Public/Platform.ush"
+#include "SCSeaFoam.ush"
+
+RWTexture2DArray<float4> FoamMap;
+Texture2DArray<float4> Breaking;
+Texture2DArray<float4> Displacement;
+SamplerState FieldSampler;
+int3 AnchorCell;
+float3 AnchorOffset;
+float3 Along;
+float3 Across;
+float3 WindDirection;
+float4 SeedWords;
+float SeaRadiusM;
+float Wind;
+float DriftM;
+float SeedSweep;
+float PeakOmega;
+float2 Decay;
+int2 Origin;
+int2 PreviousOrigin;
+uint Level;
+uint Reset;
+
+float2 BirthAt(float2 localM)
+{
+    float3 up = cross(Along, Across);
+    float radiusSquared = dot(localM, localM);
+    float sag = -radiusSquared / (SeaRadiusM + sqrt(max(1.0, SeaRadiusM * SeaRadiusM - radiusSquared)));
+    float3 position = AnchorOffset + (localM.x * Along + localM.y * Across + sag * up) / 256.0;
+    FSCSeaBlend blend = SCSeaCells(AnchorCell, position);
+    float storm = smoothstep(12.0, 18.0, Wind);
+    float threshold = lerp(lerp(0.133, 0.065, smoothstep(8.0, 12.0, Wind)), -0.070, storm);
+    float2 birth = 0.0;
+    [unroll] for (int corner = 0; corner < 4; ++corner)
+    {
+        float w = blend.Weight[corner];
+        [branch] if (w > 0.0)
+        {
+            float3 along, across;
+            SCSeaFrame(blend.Cell[corner], up, WindDirection, along, across);
+            float3 delta = blend.RelativeM[corner];
+            float2 p = float2(dot(delta, along), dot(delta, across));
+            float2 offset = SCSeaOffset(blend.Cell[corner], SeedWords, 0);
+            float2 uv = p / SCSeaPatchLength[0] + offset;
+            float4 swell = Breaking.SampleLevel(FieldSampler, SCSeaTexel(uv, 0), 0);
+            // A coarse seed step includes the front that passed during its interval.
+            float age = clamp(-swell.w / PeakOmega, 0.0, SeedSweep);
+            float phase = abs(swell.w + PeakOmega * age);
+            [branch] if (phase < 0.30)
+            {
+                float height = Displacement.SampleLevel(FieldSampler, SCSeaTexel(uv, 0), 0).z;
+                [branch] if (height > 0.05)
+                {
+                    float2 midUV = p / SCSeaPatchLength[1] + SCSeaOffset(blend.Cell[corner], SeedWords, 1);
+                    float3 mid = Breaking.SampleLevel(FieldSampler, SCSeaTexel(midUV, 1), 0).xyz;
+                    float segment = SCSeaSegment(p + 243.0 * offset);
+                    float compression = 1.0 - SCSeaJacobian(swell.xyz + 0.70 * mid);
+                    float wake = (1.0 - smoothstep(0.105, 0.30, phase))
+                        * lerp(0.35 + 0.22 * storm, 1.0, segment)
+                        * smoothstep(threshold, threshold + 0.145, compression);
+                    float thresholdFresh = lerp(0.110, 0.030, storm);
+                    float fresh = (1.0 - smoothstep(0.024, 0.095, phase))
+                        * smoothstep(0.15, 0.55, height) * smoothstep(0.17, 0.48, segment)
+                        * smoothstep(thresholdFresh, thresholdFresh + 0.065,
+                            1.0 - SCSeaJacobian(swell.xyz + 0.28 * mid));
+                    float2 born = sqrt(w) * max(fresh, wake) * float2(0.75, 0.25);
+                    [branch] if (SeedSweep > 0.0) born *= exp(-age / float2(0.9, 3.5));
+                    birth = max(birth, born);
+                }
+            }
+        }
+    }
+    float gain = lerp(lerp(0.60, 0.76, smoothstep(8.0, 12.0, Wind)), 0.72, storm);
+    // At coarse seed ticks the fold is sampled after the estimated birth.
+    if (SeedSweep > 0.0) gain *= lerp(1.0, 1.20, storm);
+    return birth * gain * smoothstep(4.0, 9.0, Wind);
+}
+
+[numthreads(8, 8, 1)]
+void FoamStepCS(uint3 id : SV_DispatchThreadID)
+{
+    int2 cell = Origin + ((int2(id.xy) - Origin) & (SCSeaFoamSide - 1));
+    uint3 texel = uint3(id.xy, Level);
+    float2 old = 0.0;
+    if (Reset == 0 && all(cell >= PreviousOrigin) && all(cell < PreviousOrigin + SCSeaFoamSide))
+        old = FoamMap[texel].rg;
+
+    float2 localM = (float2(cell) + 0.5) * SCSeaFoamSpacing[Level] + float2(DriftM, 0);
+    FoamMap[texel] = float4(max(old * Decay, BirthAt(localM)), 0.0, 0.0);
+}

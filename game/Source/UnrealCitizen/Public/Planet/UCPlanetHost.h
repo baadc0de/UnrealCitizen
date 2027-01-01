@@ -18,6 +18,9 @@ class ACameraActor;
 class APostProcessVolume;
 class FUCPlanetOverflowLog;
 class FUCPlanetTileBuilder;
+class FSCSeaGpu;
+class FUCPlanetSeaView;
+class FSceneViewFamily;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class UStaticMesh;
@@ -41,6 +44,14 @@ struct UNREALCITIZEN_API FUCPlanetLoadParams
     bool bAirless = false;
     /** Water can be omitted from an atmospheric body. Airless bodies are always dry. */
     bool bDrawSea = true;
+    /** Optional sea wind override; when unset, UCSky::DefaultWind() supplies direction and speed. */
+    bool bHasWindDirection = false;
+    FVector WindDirection = FVector::ZeroVector;
+    bool bHasWindAzimuth = false;
+    double WindAzimuthDeg = 0.0;
+    bool bHasWindSpeed = false;
+    float WindSpeedMps = 0.f;
+    float RainIntensity = 0.f;
     bool DrawsSea() const { return bDrawSea && !bAirless && RadiusM + SeaMm * 0.001 > 1.0; }
     /** Steady plain worker limit (0 uses factory default: 2 steady, 4 cold start). */
     int32 PlainWorkers = 0;
@@ -48,6 +59,20 @@ struct UNREALCITIZEN_API FUCPlanetLoadParams
     int32 NaniteWorkers = -1;
     /** Optional override for WP-W9 §5.4 launch-setting enforcement (default: true in rendering sessions, false under -nullrhi). */
     TOptional<bool> CheckLaunchSettings;
+};
+
+/** Wind and rain parameters for the planet sea (/planet/wind). */
+struct UNREALCITIZEN_API FUCPlanetWindParams
+{
+    bool bHasDirection = false;
+    FVector Direction = FVector::ZeroVector;
+    bool bHasAzimuth = false;
+    double AzimuthDeg = 0.0;
+    bool bHasSpeed = false;
+    float SpeedMps = 0.f;
+    bool bHasRain = false;
+    float RainIntensity = 0.f;
+    bool bReset = false;
 };
 
 /** Sun and atmosphere parameters (/planet/sun). */
@@ -87,9 +112,11 @@ public:
      *  When bPlay is true and Leg has >= 2 keys, plays the leg in real time across StepHost ticks. */
     bool SetPoseLeg(const FUCPlanetLeg& Leg, double TimeS, double KeyLatDeg, double KeyLonDeg, double KeyHeadingDeg,
                     double KeyPitchDeg, double KeyRollDeg, TOptional<float> FovDeg, FString& OutError,
-                    bool bPlay = false, bool bResetStats = false);
+                    bool bPlay = false, bool bResetStats = false, bool bInRideSea = false);
     /** Configure the sun direction (body-frame or local elevation/azimuth at current pose), lux, or airless mode. */
     bool SetSun(const FUCPlanetSunParams& Params, FString& OutError);
+    /** Configure sea wind direction/speed and rain ripple intensity while loaded (/planet/wind). */
+    bool SetWind(const FUCPlanetWindParams& Params, FString& OutError);
 
     /** Advance one host step (called from Tick, and directly from headless unit tests). */
     void StepHost(float DeltaSeconds);
@@ -147,15 +174,25 @@ public:
 private:
     void InstallScene();
     void EndForEnvironmentChange();
+    friend class FUCPlanetSeaView;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FUCPlanetSeaWindTest;
+#endif
     uint64 ClockTick() const;
+    uint64 LiveClockTick() const;
+    void SampleSeaWind(uint64 Tick);
     void UpdateSunRotation(uint64 Tick);
+    void UpdateSea(uint64 Tick);
+    void UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Family = nullptr);
+    FVector LocalHorizontalFromAzimuth(double AzimuthDeg) const;
     void RefreshAir();
     void ResolveGroundMaterial(FString& Detail);
     void RebuildTileFactory();
-    void ApplyPoseNow();
+    void ApplyPoseNow(bool bSmoothMove = false);
     void AdvanceLegPlayback(double DeltaSeconds);
     double CurrentWallSeconds() const;
     double QueryGroundHeightM(const FVector& UnitDir) const;
+    double QuerySurfaceHeightM(const FVector& UnitDir, uint64 Tick) const;
     double MedianFrameMs() const;
 
     TSharedPtr<FUCPlanet> PlanetHandle;
@@ -187,6 +224,7 @@ private:
     FUCPlanetLeg ActiveLeg;
     double ActiveLegTimeS = 0.0;
     bool bPlayingLeg = false;
+    bool bRideSea = false;
     bool bPendingResetStats = false;
     FVector CurrentVelocityMps = FVector::ZeroVector;
     double LastLatDeg = 0.0;
@@ -204,12 +242,26 @@ private:
     UcSkyBody SunBody{};
     uint64 SunStartTick = 0;
     double SunElapsedS = 0.0;
+    uint64 LastLiveTick = 0;
+    mutable double CaptureStartedS = -1.0;
+    mutable uint64 CaptureStartTick = 0;
     bool bSunOverride = false;
     bool bSunRelativeToPose = false;
     double SunElevationDeg = 12.0;
     double SunAzimuthDeg = 100.0;
     FVector SunToDirection = FVector::UpVector;
     float SunLux = 100000.f;
+    bool bWindOverride = false;
+    FVector WindDirection = FVector::ForwardVector;
+    float WindSpeedMps = 0.f;
+    float RainIntensity = 0.f;
+    bool bBodyRainActive = false;
+    TSharedPtr<FSCSeaGpu> SeaGpu;
+    TSharedPtr<FUCPlanetSeaView, ESPMode::ThreadSafe> SeaView;
+    uint64 LastSeaRenderFrame = 0;
+    FVector RenderedSeaWind = FVector::ForwardVector;
+    float SeaFadeStartM[3] = {220.f, 120.f, 60.f};
+    float SeaFadeEndM[3] = {380.f, 210.f, 110.f};
     bool bSceneInstalled = false;
     FDelegateHandle EnvironmentRequestedHandle;
 

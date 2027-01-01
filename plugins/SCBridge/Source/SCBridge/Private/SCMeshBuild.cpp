@@ -639,7 +639,7 @@ TUniquePtr<FSCPlainMeshData> FSCMeshes::BuildPlain(const FSCDerivedMesh& Data, F
         To.MaxVertexIndex = From.MaxVertexIndex;
         To.bEnableCollision = false;
         To.bCastShadow = !Data.NoShadowSlots.Contains(From.MaterialIndex);
-        To.bVisibleInRayTracing = true;
+        To.bVisibleInRayTracing = !Data.NoRayTracingSlots.Contains(From.MaterialIndex);
         To.bAffectDistanceFieldLighting = false;
         To.bForceOpaque = false;
 
@@ -746,7 +746,8 @@ TUniquePtr<FSCRuntimeMeshData> FSCMeshes::BuildRuntimeNanite(const FSCDerivedMes
     Source.Sections.Reserve(Sections.Num());
     for (const FExtractedSection& Section : Sections)
         Source.Sections.Add({Section.MaterialIndex, Section.FirstIndex, Section.NumTriangles, false,
-                             !Data.NoShadowSlots.Contains(Section.MaterialIndex)});
+                             !Data.NoShadowSlots.Contains(Section.MaterialIndex),
+                             !Data.NoRayTracingSlots.Contains(Section.MaterialIndex)});
     FSCRuntimeMeshOptions Options;
     Options.bCollision = false; // The importer has the exact, unsplit Chaos geometry.
     const FMeshNaniteSettings Settings = NaniteSettings(Data);
@@ -801,6 +802,19 @@ namespace
 #if WITH_EDITOR && !SC_WITH_MESH_BUILDER
 Nanite::IBuilderModule* GNaniteBuilderForGate = nullptr;
 #endif
+
+#if RHI_RAYTRACING
+void ReadRayTracingSlots(FStaticMeshRenderData& Render, FSCNaniteBuildCheck& Out)
+{
+    if (!Render.RayTracingProxy) Render.InitializeRayTracingRepresentationFromRenderingLODs();
+    const FStaticMeshRayTracingProxyLOD& Proxy = Render.RayTracingProxy->LODs[0];
+    FRayTracingGeometryInitializer RayTracing;
+    Proxy.SetupRayTracingGeometryInitializer(RayTracing, {}, NAME_None);
+    for (int32 Index = 0; Index < RayTracing.Segments.Num(); ++Index)
+        if (RayTracing.Segments[Index].bEnabled)
+            Out.RayTracingMaterialSlots.Add((*Proxy.Sections)[Index].MaterialIndex);
+}
+#endif
 } // namespace
 
 void FSCMeshes::PrepareNaniteBuilder()
@@ -850,7 +864,8 @@ bool FSCMeshes::BuildNaniteForGate(const FSCDerivedMesh& Data, const FString& La
     Source.Sections.Reserve(Sections.Num());
     for (const FExtractedSection& Section : Sections)
         Source.Sections.Add({Section.MaterialIndex, Section.FirstIndex, Section.NumTriangles, false,
-                             !Data.NoShadowSlots.Contains(Section.MaterialIndex)});
+                             !Data.NoShadowSlots.Contains(Section.MaterialIndex),
+                             !Data.NoRayTracingSlots.Contains(Section.MaterialIndex)});
     FSCRuntimeMeshOptions Options;
     Options.bCollision = false;
     TUniquePtr<FSCRuntimeMeshData> Built = SCRuntimeMesh::Build(MoveTemp(Source), Options, Error, nullptr, &Settings);
@@ -869,6 +884,9 @@ bool FSCMeshes::BuildNaniteForGate(const FSCDerivedMesh& Data, const FString& La
     Out.NumClusters = Resources.NumClusters;
     Out.NumRootPages = Resources.NumRootPages;
     Out.NumKeptTriangles = Resources.NumInputTriangles;
+#if RHI_RAYTRACING
+    ReadRayTracingSlots(*Built->Render, Out);
+#endif
     return true;
 #elif WITH_EDITOR
     Nanite::IBuilderModule* Builder = GNaniteBuilderForGate;
@@ -894,7 +912,9 @@ bool FSCMeshes::BuildNaniteForGate(const FSCDerivedMesh& Data, const FString& La
         To.NumTriangles = From.NumTriangles;
         To.MinVertexIndex = From.MinVertexIndex;
         To.MaxVertexIndex = From.MaxVertexIndex;
-        To.Flags = Nanite::EMeshDataSectionFlags::VisibleInRayTracing;
+        To.Flags = {};
+        if (!Data.NoRayTracingSlots.Contains(From.MaterialIndex))
+            To.Flags |= Nanite::EMeshDataSectionFlags::VisibleInRayTracing;
         if (!Data.NoShadowSlots.Contains(From.MaterialIndex))
             To.Flags |= Nanite::EMeshDataSectionFlags::CastShadow;
     }
@@ -911,8 +931,9 @@ bool FSCMeshes::BuildNaniteForGate(const FSCDerivedMesh& Data, const FString& La
     Input.VertexBounds += Box.Max;
 
     Nanite::FResources Resources;
-    // Pass nullptr for fallback output: this check reads only the input mesh and the built Nanite::FResources.
-    if (!Builder->Build(Resources, Input, nullptr, nullptr, nullptr, Settings) || Resources.NumClusters == 0)
+    Nanite::IBuilderModule::FOutputMeshData Fallback;
+    if (!Builder->Build(Resources, Input, Data.NoRayTracingSlots.IsEmpty() ? nullptr : &Fallback,
+                        nullptr, nullptr, Settings) || Resources.NumClusters == 0)
     {
         Error = TEXT("Nanite builder refused the mesh");
         return false;
@@ -927,6 +948,27 @@ bool FSCMeshes::BuildNaniteForGate(const FSCDerivedMesh& Data, const FString& La
     Out.NumClusters = Resources.NumClusters;
     Out.NumRootPages = Resources.NumRootPages;
     Out.NumKeptTriangles = Resources.NumInputTriangles;
+#if RHI_RAYTRACING
+    if (!Fallback.TriangleIndices.IsEmpty())
+    {
+        // The editor builder supplies the fallback used to construct the ray-tracing proxy.
+        FStaticMeshRenderData Render;
+        Render.AllocateLODResources(1);
+        FStaticMeshLODResources& LOD = Render.LODResources[0];
+        LOD.VertexBuffers.PositionVertexBuffer.Init(MakeConstMeshBuildVertexView(Fallback.Vertices), false);
+        LOD.IndexBuffer.SetIndices(Fallback.TriangleIndices,
+            Fallback.Vertices.Position.Num() > MAX_uint16 ? EIndexBufferStride::Force32Bit : EIndexBufferStride::Force16Bit);
+        for (const auto& From : Fallback.Sections)
+        {
+            auto& Section = LOD.Sections.AddDefaulted_GetRef();
+            Section.MaterialIndex = From.MaterialIndex;
+            Section.FirstIndex = From.FirstIndex;
+            Section.NumTriangles = From.NumTriangles;
+            Section.bVisibleInRayTracing = EnumHasAnyFlags(From.Flags, Nanite::EMeshDataSectionFlags::VisibleInRayTracing);
+        }
+        ReadRayTracingSlots(Render, Out);
+    }
+#endif
     return true;
 #endif
 }

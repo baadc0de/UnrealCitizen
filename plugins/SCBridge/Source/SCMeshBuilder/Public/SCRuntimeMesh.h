@@ -29,6 +29,7 @@ struct FSCRuntimeMeshSource
         uint32 Triangles = 0;
         bool bTwoSided = false;
         bool bCastShadow = true;
+        bool bVisibleInRayTracing = true;
     };
 
     FString Name;                 ///< for logs only
