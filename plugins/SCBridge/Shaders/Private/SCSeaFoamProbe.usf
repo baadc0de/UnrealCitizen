@@ -20,7 +20,6 @@ void FoamProbeCS(uint3 id : SV_DispatchThreadID)
     float2 uv[3];
     float3 resolve = SCSeaBreakingResolve(PixelM);
     float3 deformation = 0.0;
-    float front = 0.0;
     [unroll] for (int band = 0; band < 3; ++band)
     {
         uv[band] = localM / SCSeaPatchLength[band] + Offset[band].xy;
@@ -28,15 +27,15 @@ void FoamProbeCS(uint3 id : SV_DispatchThreadID)
         {
             float4 fold = SCSeaFold(Breaking, FieldSampler, uv[band], band, SCSeaHistorySlots);
             deformation += fold.xyz * resolve[band] * (band == 0 ? 1.0 : SCSeaFreshShortWeight);
-            if (band == 0) front = fold.w;
         }
     }
     float2 patchM = localM + 243.0 * Offset[0].xy;
     FSCSeaFoam foam = SCSeaWhitecaps(Breaking, FieldSampler, Displacement, FieldSampler, Film, FieldSampler,
-        patchM, uv, deformation, front, resolve, PixelM, Wind, Slot, Clock);
+        patchM, uv, deformation, resolve, PixelM, Wind, Slot, Clock);
     int agedSlot = (Slot + SCSeaHistorySlots - 10) % SCSeaHistorySlots;
     float fraction = float(int(round(Clock * 60.0)) % 12) / 12.0;
-    float behind = SCSeaPastFold(Breaking, FieldSampler, uv[0] - float2(0.06 * Wind / SCSeaPatchLength[0], 0),
-        0, agedSlot, fraction).w * step(0.45, SCSeaSegment(patchM));
+    float2 offset = SCSeaHistoryWarp(patchM, PixelM) - float2(0.06 * Wind, 0);
+    float behind = SCSeaPastFold(Breaking, FieldSampler, uv[0] + offset / SCSeaPatchLength[0],
+        agedSlot, fraction, PixelM).w * step(0.45, SCSeaSegment(patchM));
     Result[id.xy] = float4(foam.Fresh, behind, foam.Streak, foam.White);
 }

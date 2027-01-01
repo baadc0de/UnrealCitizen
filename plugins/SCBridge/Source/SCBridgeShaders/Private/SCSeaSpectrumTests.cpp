@@ -13,6 +13,9 @@
 #include "SCSeaGpu.h"
 #include "ShaderParameterStruct.h"
 #include "TextureResource.h"
+#if WITH_EDITOR
+#include "TextureCompiler.h"
+#endif
 
 namespace
 {
@@ -180,7 +183,7 @@ void CheckFoam(FAutomationTestBase& Test, const TArray<FFloat16Color>& Pixels, c
     }
     else if (Sea.WindMps >= 12.f)
     {
-        Test.TestTrue(TEXT("strong breeze dense and net foam covers 2 to 3 percent"), Coverage >= 0.02 && Coverage <= 0.03);
+        Test.TestTrue(TEXT("strong breeze dense and net foam covers 2 to 4 percent"), Coverage >= 0.02 && Coverage <= 0.04);
         Test.TestTrue(TEXT("streaks are scarce outside storms"), StreakCoverage < 0.01);
     }
     else
@@ -286,6 +289,15 @@ bool FSCSeaSpectrumTest::RunTest(const FString& Parameters)
     constexpr float Winds[] = {3.f, 8.f, 12.f, 18.f};
     constexpr float Heights[] = {0.193f, 1.37f, 3.08f, 5.04f};
     const bool bGpu = FSCSeaGpu::IsSupported();
+    UTexture2D* Film = nullptr;
+    if (bGpu)
+    {
+        Film = LoadObject<UTexture2D>(nullptr, TEXT("/SCBridge/Materials/Textures/T_SC_SeaFoam.T_SC_SeaFoam"));
+        if (!TestNotNull(TEXT("load the ranked bubble film"), Film)) return false;
+#if WITH_EDITOR
+        FTextureCompilingManager::Get().FinishCompilation({Film});
+#endif
+    }
     for (int32 Wind = 0; Wind < UE_ARRAY_COUNT(Winds); ++Wind)
     {
         const FSeaState Sea(Winds[Wind]);
@@ -342,8 +354,6 @@ bool FSCSeaSpectrumTest::RunTest(const FString& Parameters)
             FMath::IsNearlyEqual(FieldSlope, double(Sea.TotalSlopeVariance), 0.15 * Sea.TotalSlopeVariance));
         AddInfo(FString::Printf(TEXT("Wind %g m/s: Hs %.3f m, mean square slope %.4f"),
             Winds[Wind], 4.0 * FMath::Sqrt(FieldVariance), FieldSlope));
-        const UTexture2D* Film = LoadObject<UTexture2D>(nullptr, TEXT("/SCBridge/Materials/Textures/T_SC_SeaFoam.T_SC_SeaFoam"));
-        if (!TestNotNull(TEXT("load the ranked bubble film"), Film)) return false;
         CheckFoam(*this, ReadFoam(Frame, *Film, Seed, Winds[Wind]), Sea);
         if (Wind == 3)
         {

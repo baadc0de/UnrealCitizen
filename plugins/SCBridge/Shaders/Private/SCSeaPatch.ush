@@ -161,12 +161,44 @@ float4 SCSeaFold(Texture2DArray fields, SamplerState fieldSampler, float2 uv, in
     return fields.SampleLevel(fieldSampler, SCSeaTexel(uv, 2 * slot + band), 0);
 }
 
-float4 SCSeaPastFold(Texture2DArray fields, SamplerState fieldSampler, float2 uv, int band,
-                     int slot, float fraction)
+float2 SCSeaHistoryWarp(float2 p, float pixelM)
 {
-    float4 value = SCSeaFold(fields, fieldSampler, uv, band, slot);
+    [branch] if (pixelM >= 2.5) return 0.0;
+    return (1.0 - smoothstep(0.7, 2.5, pixelM)) * float2(
+        0.32 * sin(dot(p, float2(0.88, 1.41))) + 0.17 * sin(dot(p, float2(-1.67, 2.51))),
+        0.34 * sin(dot(p, float2(1.36, -0.72))) + 0.13 * sin(dot(p, float2(2.17, 1.37))));
+}
+
+float4 SCSeaSmoothFold(Texture2DArray fields, SamplerState fieldSampler, float2 uv, int slot, float pixelM)
+{
+    [branch] if (pixelM >= 1.15) return SCSeaFold(fields, fieldSampler, uv, 0, slot);
+    // Four bilinear taps reconstruct the cubic B-spline on the periodic long patch.
+    float2 grid = frac(uv) * 256.0;
+    float2 f = frac(grid);
+    float2 g = 1.0 - f;
+    float2 a = g * g * g;
+    float2 b = 4.0 - 6.0 * f * f + 3.0 * f * f * f;
+    float2 c = 4.0 - 6.0 * g * g + 3.0 * g * g * g;
+    float2 d = f * f * f;
+    float2 lo = (grid - f - 0.5 + b / (a + b)) / 256.0;
+    float2 hi = (grid - f + 1.5 + d / (c + d)) / 256.0;
+    float2 weight = (c + d) / 6.0;
+    int slice = 2 * slot;
+    float4 low = lerp(fields.SampleLevel(fieldSampler, float3(lo, slice), 0),
+                      fields.SampleLevel(fieldSampler, float3(hi.x, lo.y, slice), 0), weight.x);
+    float4 high = lerp(fields.SampleLevel(fieldSampler, float3(lo.x, hi.y, slice), 0),
+                       fields.SampleLevel(fieldSampler, float3(hi, slice), 0), weight.x);
+    float4 smoothFold = lerp(low, high, weight.y);
+    [branch] if (pixelM <= 0.65) return smoothFold;
+    return lerp(smoothFold, SCSeaFold(fields, fieldSampler, uv, 0, slot), smoothstep(0.65, 1.15, pixelM));
+}
+
+float4 SCSeaPastFold(Texture2DArray fields, SamplerState fieldSampler, float2 uv,
+                     int slot, float fraction, float pixelM)
+{
+    float4 value = SCSeaSmoothFold(fields, fieldSampler, uv, slot, pixelM);
     [branch] if (fraction > 0.0)
-        value = lerp(value, SCSeaFold(fields, fieldSampler, uv, band, (slot + 1) % SCSeaHistorySlots), fraction);
+        value = lerp(value, SCSeaSmoothFold(fields, fieldSampler, uv, (slot + 1) % SCSeaHistorySlots, pixelM), fraction);
     return value;
 }
 
@@ -224,7 +256,7 @@ float SCSeaDissolve(FSCSeaFilmPattern pattern, float amount)
 
 FSCSeaFoam SCSeaWhitecaps(Texture2DArray fields, SamplerState fieldSampler, Texture2DArray displacement,
                          SamplerState displacementSampler, Texture2D film, SamplerState filmSampler,
-                         float2 localM, float2 uv[3], float3 deformation, float front, float3 resolve,
+                         float2 localM, float2 uv[3], float3 deformation, float3 resolve,
                          float pixelM, float wind, int foamSlot, float clock)
 {
     FSCSeaFoam foam = (FSCSeaFoam)0;
@@ -232,10 +264,19 @@ FSCSeaFoam SCSeaWhitecaps(Texture2DArray fields, SamplerState fieldSampler, Text
     [branch] if (windGate <= 0.0) return foam;
     float segment = SCSeaSegment(localM);
     float storm = smoothstep(12.0, 18.0, wind);
-    float threshold = lerp(lerp(0.18, 0.050, smoothstep(8.0, 12.0, wind)), -0.160, storm);
-    float freshThreshold = lerp(0.110, 0.045, storm);
-    float fresh = smoothstep(freshThreshold, freshThreshold + 0.090, 1.0 - SCSeaJacobian(deformation))
-        * smoothstep(0.11, 0.45, front * segment);
+    float threshold = lerp(lerp(0.133, 0.065, smoothstep(8.0, 12.0, wind)), -0.070, storm);
+    float2 warp = SCSeaHistoryWarp(localM, pixelM);
+    float2 crestUV = uv[0] + warp / SCSeaPatchLength[0];
+    float front = abs(SCSeaFold(fields, fieldSampler, crestUV, 0, SCSeaHistorySlots).w);
+    float fresh = 0.0;
+    [branch] if (front < 0.095)
+    {
+        float height = displacement.SampleLevel(displacementSampler, SCSeaTexel(crestUV, 0), 0).z;
+        float freshThreshold = lerp(0.110, 0.030, storm);
+        fresh = smoothstep(freshThreshold, freshThreshold + 0.065, 1.0 - SCSeaJacobian(deformation))
+            * (1.0 - smoothstep(0.024, 0.095, front)) * smoothstep(0.15, 0.55, height)
+            * smoothstep(0.17, 0.48, segment);
+    }
     float net = 0.0;
     float ageSum = 0.0;
     float ageWeight = 0.0;
@@ -248,10 +289,10 @@ FSCSeaFoam SCSeaWhitecaps(Texture2DArray fields, SamplerState fieldSampler, Text
         int step = lagSteps[lag];
         float age = 0.2 * step;
         int slot = (foamSlot + SCSeaHistorySlots - step) % SCSeaHistorySlots;
-        float drift = 0.03 * wind * age;
+        float2 offset = warp - float2(0.03 * wind * age, 0);
         float4 longFold = SCSeaPastFold(fields, fieldSampler,
-            uv[0] - float2(drift / SCSeaPatchLength[0], 0), 0, slot, tickFraction);
-        float frontThen = sqrt(longFold.w);
+            uv[0] + offset / SCSeaPatchLength[0], slot, tickFraction, pixelM);
+        float frontThen = sqrt(max(0.0, longFold.w));
         [branch] if (frontThen > 0.055)
         {
             float3 d = longFold.xyz * resolve.x;
@@ -259,7 +300,7 @@ FSCSeaFoam SCSeaWhitecaps(Texture2DArray fields, SamplerState fieldSampler, Text
             {
                 int nearest = (slot + int(round(tickFraction))) % SCSeaHistorySlots;
                 d += (0.70 * resolve.y) * SCSeaFold(fields, fieldSampler,
-                    uv[1] - float2(drift / SCSeaPatchLength[1], 0), 1, nearest).xyz;
+                    uv[1] + offset / SCSeaPatchLength[1], 1, nearest).xyz;
             }
             float birth = smoothstep(0.055, 0.38, frontThen)
                 * lerp(0.35 + 0.22 * storm, 1.0, segment)

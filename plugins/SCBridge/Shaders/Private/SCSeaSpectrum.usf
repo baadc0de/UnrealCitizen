@@ -203,11 +203,12 @@ void BreakingCS(uint3 texel : SV_DispatchThreadID)
         float height = 0.5 * DisplacementField.Load(int4(texel, 0)).z +
             0.25 * (DisplacementField.Load(left).z + DisplacementField.Load(right).z);
         float crestSlope = 0.5 * slope.x + 0.25 * (SlopeField.Load(left).x + SlopeField.Load(right).x);
-        float phase = abs(atan2(-crestSlope / max(PeakWaveNumber, 0.0001), height) - 0.25);
+        float phase = atan2(-crestSlope / max(PeakWaveNumber, 0.0001), height) - 0.25;
         float crest = height / max(HeightDeviation, 0.001);
-        front = (1.0 - smoothstep(0.018, 0.080, phase)) * smoothstep(0.18, 0.66, crest);
+        // Keep the signed phase so the current front can be placed between texels.
+        front = phase;
         // The wider historical front spreads the net between saved wave positions.
-        wake = (1.0 - smoothstep(0.14, 0.36, phase)) * smoothstep(-0.02, 0.48, crest);
+        wake = (1.0 - smoothstep(0.14, 0.36, abs(phase))) * smoothstep(-0.02, 0.48, crest);
     }
     float3 value = float3(dx.x, 0.5 * (dx.y + dy.x), dy.y);
     if (HistorySlot >= 0 && band < 2)

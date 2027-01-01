@@ -104,7 +104,6 @@ float3 visible = float3(1.0 - smoothstep(5.0, 20.0, softPixel),
                 float2 slope = 0.0;
                 float3 deformation = 0.0;
                 float3 swellDeformation = 0.0;
-                float front = 0.0;
                 float3 resolve = damp * SCSeaBreakingResolve(pixelM);
                 [unroll] for (int band = 0; band < 3; ++band)
                 {
@@ -129,7 +128,6 @@ float3 visible = float3(1.0 - smoothstep(5.0, 20.0, softPixel),
                         deformation += fold.xyz * resolve[band];
                         if (band == 0)
                         {
-                            front = fold.w;
                             swellDeformation = fold.xyz * resolve[band];
                         }
                     }
@@ -159,7 +157,7 @@ float3 visible = float3(1.0 - smoothstep(5.0, 20.0, softPixel),
                     float3 crestDeformation = lerp(swellDeformation, deformation, SCSeaFreshShortWeight);
                     FSCSeaFoam foam = SCSeaWhitecaps(BreakTex, BreakTexSampler, DispTex, DispTexSampler,
                         BubbleTex, BubbleTexSampler, localM + 243.0 * offset,
-                        uv, crestDeformation, front, resolve, pixelM, WaveWindSpeed, int(WaveFoamSlot), WaveFoamTime);
+                        uv, crestDeformation, resolve, pixelM, WaveWindSpeed, int(WaveFoamSlot), WaveFoamTime);
                     crestFoam = max(crestFoam, sqrt(w) * foam.Visible);
                 }
             }

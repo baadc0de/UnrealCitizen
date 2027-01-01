@@ -51,6 +51,8 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
    and depth limits. The previous displacement feeds WPO velocity. `ride_sea` evaluates height from the same modes on the CPU.
 2. **Lasting crest foam.** The crest front uses the summed horizontal derivatives. Four historical samples reconstruct the thinning
    net from the swell and middle-band compression. Their native offsets keep the compression continuous across patch repeats.
+   Close history samples use a cubic filter on the swell field. A small spatial warp breaks up texel edges.
+   The fresh crest interpolates signed phase before testing where the wave breaks.
    The amount decays quickly at first and then leaves a sparse trail. A ranked bubble texture dissolves the foam and wind lanes at
    three scales, with short-wave displacement shifting the pattern. Subpixel bubbles contribute their fractional white coverage.
    The optical model keeps resolved swell slopes in the normal and unresolved slope energy in roughness. The deep water tint
