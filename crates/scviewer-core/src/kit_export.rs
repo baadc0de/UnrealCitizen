@@ -120,11 +120,22 @@ impl Session {
         };
         let (body, ground_tint) = read_body(p4k, &key.body, Some(&key))?;
         let key_bytes = serde_json::to_vec(&key)?;
+        let seed = key.seed;
         let mut kit = library.select_point(key, self.build_id(), &body, true)?;
         kit.ground_tint_srgb = ground_tint;
-        let (mut package, written) = self.build_kit(kit, cancel)?;
+        let (mut package, written, relief) = std::thread::scope(|scope| {
+            let terrain = std::thread::Builder::new().spawn_scoped(scope, || {
+                uc_valley::PatchTerrain::new(uc_valley::Landscape::Fluvial, seed, || {
+                    cancel.map_or(Ok(()), CancelToken::checkpoint)
+                })
+            })?;
+            let kit = self.build_kit(kit, cancel);
+            let relief = terrain.join().map_err(|_| anyhow::anyhow!("biome erosion worker panicked"));
+            let (package, written) = kit?;
+            Ok::<_, anyhow::Error>((package, written, relief??))
+        })?;
         let valley = uc_valley::Valley::parse(&key_bytes, &written.manifest)?;
-        let patch = valley.bake_patch(|fraction, phase| self.checkpoint(cancel, 0.92 + 0.06 * fraction, phase))?;
+        let patch = valley.bake_patch(&relief, |fraction, phase| self.checkpoint(cancel, 0.92 + 0.06 * fraction, phase))?;
         package.files.extend(
             patch.into_iter().chain([("kit.json", written.manifest)]).map(|(path, bytes)| ExportedFile {
                 relative_path: path.into(),

@@ -5,6 +5,7 @@ use serde::Serialize;
 use uc_pack::{Point, Triangle};
 
 use crate::{
+    PatchTerrain,
     integer::{ONE, bands, mul, noise, ramp, round},
     kit::{GroundUse, Key, Kit},
     rotation::slope_mdeg,
@@ -109,7 +110,7 @@ pub(crate) struct Terrain<'a> {
     heights: [Option<Vec<i32>>; 3],
     pub ground: Vec<(usize, GroundUse)>,
     bedrock_slope_mdeg: i64,
-    viewer_patch: bool,
+    patch: Option<&'a PatchTerrain>,
 }
 
 impl<'a> Terrain<'a> {
@@ -145,26 +146,26 @@ impl<'a> Terrain<'a> {
             heights: [None, None, None],
             ground,
             bedrock_slope_mdeg: i64::from(kit.bedrock_slope_mdeg.unwrap_or(26_000)),
-            viewer_patch: false,
+            patch: None,
         }
     }
 
-    pub fn viewer_patch(key: &'a Key, kit: &'a Kit) -> Self {
+    pub fn viewer_patch(key: &'a Key, kit: &Kit, patch: &'a PatchTerrain) -> Self {
         let [core, mut ring] = FULL;
         ring.posts = (ring.posts - 1) * 2 + 1;
         ring.step_mm /= 2;
         ring.tile_quads *= 2;
         let mut terrain = Self::new(key, kit, [core, ring]);
-        terrain.viewer_patch = true;
+        terrain.patch = Some(patch);
         terrain
     }
 
     pub fn is_viewer_patch(&self) -> bool {
-        self.viewer_patch
+        self.patch.is_some()
     }
 
     pub fn grids(&self) -> &'static [Grid] {
-        if self.viewer_patch {
+        if self.is_viewer_patch() {
             &[Grid::Core, Grid::Ring, Grid::Far]
         } else {
             &Grid::ALL
@@ -260,27 +261,7 @@ impl<'a> Terrain<'a> {
     }
 
     fn relief(&self, p: [i32; 2]) -> i32 {
-        let [x, y] = p.map(i64::from);
-        let radius = (x * x + y * y).isqrt();
-        if radius <= PAD_MM {
-            return 0;
-        }
-        let rim = (x * x / 9 + y * y).isqrt();
-        let seed = self.key.seed;
-        let warp = bands(seed, p, 30, [68_000, 10_000, 1_000]);
-        let hills = 23_000 + bands(seed, p, 31, [28_000, 6_000, 650]);
-        let horizon = mul(ramp(85_000, 950_000, rim + warp), 205_000 + warp);
-        let erosion = if self.viewer_patch {
-            let bend = mul(36_000, 2 * noise(seed, 0, p, 135_000, 41) - ONE) as i32;
-            let seam = noise(seed, 0, [p[0] + bend, p[1]], 48_000, 42);
-            let channels = mul(-14_000, ramp(220_000, 12_000, (2 * seam - ONE).abs()));
-            let faces = mul(8_000, 2 * noise(seed, 0, p, 26_000, 43) - ONE);
-            let ribs = mul(1_800, 2 * noise(seed, 0, p, 9_000, 44) - ONE);
-            mul(ramp(105_000, 410_000, radius), channels + faces + ribs)
-        } else {
-            0
-        };
-        mul(ramp(PAD_MM, 275_000, radius), hills + horizon + erosion) as i32
+        self.patch.map_or_else(|| valley_relief(self.key.seed, p, false), |patch| patch.height_mm(p))
     }
 
     fn post(&self, grid: Grid, ix: i32, iy: i32) -> Point {
@@ -344,7 +325,7 @@ impl<'a> Terrain<'a> {
     pub fn weights(&self, grid: Grid, ix: i32, iy: i32) -> [u8; 4] {
         let [x, y, z] = self.post(grid, ix, iy);
         let edge = x.abs().max(y.abs());
-        if self.viewer_patch && grid != Grid::Far && edge == self.spec(grid).half() {
+        if self.is_viewer_patch() && grid != Grid::Far && edge == self.spec(grid).half() {
             let next_grid = if grid == Grid::Core {
                 Grid::Ring
             } else {
@@ -372,7 +353,7 @@ impl<'a> Terrain<'a> {
             });
         }
         let (_, mut gradient) = self.sample(grid, [x, y]);
-        if self.viewer_patch
+        if self.is_viewer_patch()
             && [Grid::Core, Grid::Ring].into_iter().any(|g| edge == self.spec(g).half())
         {
             // Use one surface field for the paint on both sides of each join.
@@ -415,6 +396,33 @@ impl<'a> Terrain<'a> {
             (round(cumulative * 255, total) - start) as u8
         })
     }
+}
+
+pub(crate) fn valley_relief(seed: u64, p: [i32; 2], viewer: bool) -> i32 {
+    valley_relief_with_detail(seed, p, viewer, ONE)
+}
+
+pub(crate) fn valley_relief_with_detail(seed: u64, p: [i32; 2], viewer: bool, detail: i64) -> i32 {
+    let [x, y] = p.map(i64::from);
+    let radius = (x * x + y * y).isqrt();
+    if radius <= PAD_MM {
+        return 0;
+    }
+    let rim = (x * x / 9 + y * y).isqrt();
+    let warp = bands(seed, p, 30, [68_000, mul(detail, 10_000), mul(detail, 1_000)]);
+    let hills = 23_000 + bands(seed, p, 31, [28_000, mul(detail, 6_000), mul(detail, 650)]);
+    let horizon = mul(ramp(85_000, 950_000, rim + warp), 205_000 + warp);
+    let shelter = if viewer && detail != 0 {
+        let bend = mul(36_000, 2 * noise(seed, 0, p, 135_000, 41) - ONE) as i32;
+        let seam = noise(seed, 0, [p[0] + bend, p[1]], 48_000, 42);
+        let channels = mul(-14_000, ramp(220_000, 12_000, (2 * seam - ONE).abs()));
+        let faces = mul(8_000, 2 * noise(seed, 0, p, 26_000, 43) - ONE);
+        let ribs = mul(1_800, 2 * noise(seed, 0, p, 9_000, 44) - ONE);
+        mul(mul(detail, ramp(105_000, 410_000, radius)), channels + faces + ribs)
+    } else {
+        0
+    };
+    mul(ramp(PAD_MM, 275_000, radius), hills + horizon + shelter) as i32
 }
 
 fn surface_mix(cutoff: i64, slope: i64, aggregate: i64) -> [i64; 3] {
@@ -469,7 +477,8 @@ mod tests {
             include_bytes!("../tests/fixtures/kit_min/kit.json"),
         )
         .unwrap();
-        let terrain = Terrain::viewer_patch(&key, &kit);
+        let patch = PatchTerrain::small(crate::Landscape::Fluvial, key.seed);
+        let terrain = Terrain::viewer_patch(&key, &kit, &patch);
         let ring = terrain.spec(Grid::Ring);
         let far = terrain.spec(Grid::Far);
         let stride = far.step_mm / ring.step_mm;
@@ -483,5 +492,26 @@ mod tests {
             assert_eq!(terrain.height(Grid::Ring, a.0, a.1), terrain.height(Grid::Far, b.0, b.1));
             assert_eq!(terrain.weights(Grid::Ring, a.0, a.1), terrain.weights(Grid::Far, b.0, b.1));
         }
+    }
+
+    #[test]
+    fn eroded_surroundings_preserve_the_clearing_and_join_in_integer_height() {
+        use crate::{Landscape, PatchTerrain};
+
+        let patch = PatchTerrain::small(Landscape::Fluvial, 1);
+        let same = PatchTerrain::small(Landscape::Fluvial, 1);
+        let world = (-512_000..=512_000).step_by(4_000);
+        for y in world.clone() {
+            for x in world.clone() {
+                assert_eq!(patch.height_mm([x, y]).to_le_bytes(), same.height_mm([x, y]).to_le_bytes());
+            }
+        }
+        for p in [[0, 0], [72_000, 0], [-60_000, 91_000], [110_000, 0]] {
+            assert_eq!(patch.height_mm(p), valley_relief(1, p, true));
+        }
+        for x in [-110_000, 110_000, -600_000, 600_000] {
+            assert!(patch.height_mm([x, 0]).abs_diff(patch.height_mm([x + 1, 0])) <= 2);
+        }
+        assert_ne!(patch.height_mm([600_000, 0]), valley_relief(1, [600_000, 0], true));
     }
 }

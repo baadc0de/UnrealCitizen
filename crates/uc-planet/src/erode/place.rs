@@ -126,12 +126,15 @@ impl Place {
 
     /// The square on a grid: `height` as given, everything else from the seed.
     pub(super) fn grid(&self, cells: usize, height: Vec<f64>) -> Grid {
-        let cell_m = self.side_m / cells as f64;
+        self.grid_at(cells, self.side_m / cells as f64, 0.0, height)
+    }
+
+    pub(super) fn grid_at(&self, cells: usize, cell_m: f64, origin: f64, height: Vec<f64>) -> Grid {
         let field = |value: &dyn Fn(f64, f64) -> f64| -> Vec<f64> {
             (0..cells * cells)
                 .map(|c| {
                     let (x, y) = (c % cells, c / cells);
-                    value((x as f64 + 0.5) * cell_m, (y as f64 + 0.5) * cell_m)
+                    value(origin + (x as f64 + 0.5) * cell_m, origin + (y as f64 + 0.5) * cell_m)
                 })
                 .collect()
         };

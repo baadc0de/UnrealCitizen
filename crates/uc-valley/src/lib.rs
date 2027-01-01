@@ -3,6 +3,7 @@
 
 mod integer;
 mod kit;
+mod patch;
 mod placement;
 mod rotation;
 mod scatter;
@@ -22,6 +23,8 @@ use placement::{Instance, Placement};
 use terrain::{FULL, SMALL, Spec, Terrain};
 
 pub use terrain::Grid;
+pub use patch::PatchTerrain;
+pub use uc_planet::erode::Landscape;
 
 pub struct Valley {
     key: Key,
@@ -149,9 +152,10 @@ impl Valley {
     /// Render inputs for the viewer. It needs no rules pack or contact proxies.
     pub fn bake_patch(
         &self,
+        patch: &PatchTerrain,
         progress: impl FnMut(f32, &str) -> Result<()>,
     ) -> Result<BTreeMap<&'static str, Vec<u8>>> {
-        let (manifest, mut files, _) = self.bake_files(FULL, false, progress)?;
+        let (manifest, mut files, _) = self.bake_files(FULL, Some(patch), progress)?;
         manifest.write(&mut files)?;
         Ok(files)
     }
@@ -190,7 +194,7 @@ impl Valley {
             !scenario_id.trim().is_empty(),
             "the valley needs a scenario id"
         );
-        let (mut manifest, mut files, objects) = self.bake_files(specs, true, |_, _| Ok(()))?;
+        let (mut manifest, mut files, objects) = self.bake_files(specs, None, |_, _| Ok(()))?;
         let bundle = bundle(format!("{scenario_id}.valley"), self.kit.gravity_um_s2, objects);
         let pack = bundle.encode()?;
         let pack_digest = blake3::Hash::from_bytes(pack[pack.len() - 32..].try_into()?);
@@ -202,14 +206,14 @@ impl Valley {
     fn bake_files(
         &self,
         specs: [Spec; 2],
-        with_contact: bool,
+        patch: Option<&PatchTerrain>,
         mut progress: impl FnMut(f32, &str) -> Result<()>,
     ) -> Result<(Manifest, BTreeMap<&'static str, Vec<u8>>, Vec<Object>)> {
         progress(0.0, "Baking terrain")?;
-        let mut terrain = if with_contact {
-            Terrain::new(&self.key, &self.kit, specs)
-        } else {
-            Terrain::viewer_patch(&self.key, &self.kit)
+        let with_contact = patch.is_none();
+        let mut terrain = match patch {
+            Some(patch) => Terrain::viewer_patch(&self.key, &self.kit, patch),
+            None => Terrain::new(&self.key, &self.kit, specs),
         };
         let grids = [Grid::Core, Grid::Ring, Grid::Far];
         for (index, grid) in grids.into_iter().enumerate() {

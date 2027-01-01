@@ -30,12 +30,13 @@ pub const CACHED_BYTES_SOURCES: &[&str] = &[
 /// The folders whose code makes a biome patch (`Session::export_biome_patch_mem`): whole crates, because the kit reaches
 /// the player's record and the pack writer's geometry. The viewer keeps the patch under `crate::biome_patch_version`, and
 /// an edit that did not matter costs one more export of it; packages do not depend on these.
-pub const BIOME_PATCH_FOLDERS: &[&str] = &["src", "../uc-pack/src", "../uc-valley/src"];
+pub const BIOME_PATCH_FOLDERS: &[&str] = &["src", "../uc-pack/src", "../uc-valley/src", "../uc-planet/src/erode"];
 
 /// Every file below [`BIOME_PATCH_FOLDERS`], sorted, relative to the crate root.
 pub fn biome_patch_sources(crate_root: &std::path::Path) -> Result<Vec<String>, String> {
     let mut folders: Vec<String> = BIOME_PATCH_FOLDERS.iter().map(|name| (*name).to_owned()).collect();
     let mut files = Vec::new();
+    files.push("../uc-planet/src/erode.rs".to_owned());
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(crate_root.join(&folder)).map_err(|e| format!("{folder}: {e}"))? {
             let entry = entry.map_err(|e| format!("{folder}: {e}"))?;
@@ -368,6 +369,8 @@ mod tests {
         // The generator, the kit, what the kit asks of the player's record, and a file in a folder below.
         for name in [
             "../uc-pack/src/actor.rs",
+            "../uc-planet/src/erode.rs",
+            "../uc-planet/src/erode/step.rs",
             "../uc-valley/src/terrain.rs",
             "src/actor_data.rs",
             "src/kit_collision.rs",
