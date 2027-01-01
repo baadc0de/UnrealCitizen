@@ -206,6 +206,7 @@ mod tests {
     #[test]
     fn a_lead_rim_can_be_resolved_at_fine_and_coarse_post_spacing() {
         let ice = Ice::new(1, 100_000, 18);
+        let mut fine_rim = 0;
         for coarser_by in [0, 3, 5] {
             let spacing = ice.finest_mm << coarser_by;
             let height = |x| {
@@ -237,8 +238,14 @@ mod tests {
                 at_water <= 5,
                 "{spacing} mm posts jump {at_water} mm at the waterline"
             );
-            assert!(height(frozen - step) > at_water);
+            assert!((at_water + 1..=MAX_ICE_MM).contains(&height(frozen - step)));
             assert!((-120..=0).contains(&height(open + step / 2)));
+            let near = height(frozen - ice.finest_mm * 1024 / 1000);
+            if coarser_by == 0 {
+                fine_rim = near;
+            } else {
+                assert!(near * 2 < fine_rim, "the coarse rim kept the finest slope");
+            }
         }
     }
 
