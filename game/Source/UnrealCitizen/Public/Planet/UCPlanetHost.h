@@ -19,6 +19,8 @@ class APostProcessVolume;
 class FUCPlanetOverflowLog;
 class FUCPlanetTileBuilder;
 class FSCSeaGpu;
+class FUCPlanetSeaView;
+class FSceneViewFamily;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class UStaticMesh;
@@ -172,10 +174,16 @@ public:
 private:
     void InstallScene();
     void EndForEnvironmentChange();
+    friend class FUCPlanetSeaView;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FUCPlanetSeaWindTest;
+#endif
     uint64 ClockTick() const;
+    uint64 LiveClockTick() const;
+    void SampleSeaWind(uint64 Tick);
     void UpdateSunRotation(uint64 Tick);
     void UpdateSea(uint64 Tick);
-    void UpdateSeaTextures(uint64 Tick);
+    void UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Family = nullptr);
     FVector LocalHorizontalFromAzimuth(double AzimuthDeg) const;
     void RefreshAir();
     void ResolveGroundMaterial(FString& Detail);
@@ -234,6 +242,9 @@ private:
     UcSkyBody SunBody{};
     uint64 SunStartTick = 0;
     double SunElapsedS = 0.0;
+    uint64 LastLiveTick = 0;
+    mutable double CaptureStartedS = -1.0;
+    mutable uint64 CaptureStartTick = 0;
     bool bSunOverride = false;
     bool bSunRelativeToPose = false;
     double SunElevationDeg = 12.0;
@@ -246,6 +257,8 @@ private:
     float RainIntensity = 0.f;
     bool bBodyRainActive = false;
     TSharedPtr<FSCSeaGpu> SeaGpu;
+    TSharedPtr<FUCPlanetSeaView, ESPMode::ThreadSafe> SeaView;
+    uint64 LastSeaRenderFrame = 0;
     FVector RenderedSeaWind = FVector::ForwardVector;
     float SeaFadeStartM[3] = {220.f, 120.f, 60.f};
     float SeaFadeEndM[3] = {380.f, 210.f, 110.f};

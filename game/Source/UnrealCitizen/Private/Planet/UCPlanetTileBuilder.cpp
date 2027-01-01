@@ -13,6 +13,7 @@
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/ScopeLock.h"
 #include "RenderingThread.h"
+#include "SceneView.h"
 #include "SCMeshes.h"
 #include "SCRpcJson.h"
 #include "SCTerrainTile.h"
@@ -316,7 +317,6 @@ void FUCPlanetTileBuilder::LaunchPlainBuild(const FSCPlanetNode& Node,
                         TUniquePtr<FSCPlainMeshData> PlainData = FSCMeshes::BuildPlain(Derived, Payload.Error);
                         if (PlainData)
                         {
-                            if (PlainData->MaterialSlots > 1) UCPlanetSea::SetSectionFlags(*PlainData);
                             Payload.HeightRange = {Placement.MinHeightM, Placement.MaxHeightM};
                             Payload.LayerPosts = MoveTemp(PackedLayers);
                             Payload.TileStepM = Placement.StepM;
@@ -719,22 +719,17 @@ void FUCPlanetTileBuilder::DestroyTileComponent(uint64 ComponentHandle, double* 
     }
 }
 
-bool FUCPlanetTileBuilder::HasSeaInView(const FTransform& Camera, double HorizontalFov, double Aspect) const
+bool FUCPlanetTileBuilder::HasSeaInView(const FSceneView& View) const
 {
-    const double TanX = FMath::Tan(FMath::DegreesToRadians(HorizontalFov * 0.5));
-    const double TanY = TanX / FMath::Max(0.5, Aspect);
-    const double RadiusFactorX = FMath::Sqrt(1.0 + TanX * TanX);
-    const double RadiusFactorY = FMath::Sqrt(1.0 + TanY * TanY);
+    const FVector Eye = View.ViewMatrices.GetViewOrigin();
+    constexpr double FadeEndCm = UCPlanetSea::SurfaceFadeEndM * 100.0;
     for (uint64 Handle : SeaComponents)
     {
         const UStaticMeshComponent* Comp = FindComponent(Handle);
         if (!Comp || !Comp->ShouldRender()) continue;
-        const FVector Centre = Camera.InverseTransformPositionNoScale(Comp->Bounds.Origin);
         const double Radius = Comp->Bounds.SphereRadius + UCPlanetSea::MaxWpoDisplacementCm;
-        if (Centre.X + Radius <= 0.0) continue;
-        if (FMath::Abs(Centre.Y) > Centre.X * TanX + Radius * RadiusFactorX) continue;
-        if (FMath::Abs(Centre.Z) > Centre.X * TanY + Radius * RadiusFactorY) continue;
-        if (Centre.SizeSquared() <= FMath::Square(Radius + 280000.0)) return true;
+        if (FVector::DistSquared(Eye, Comp->Bounds.Origin) <= FMath::Square(Radius + FadeEndCm)
+            && View.ViewFrustum.IntersectSphere(Comp->Bounds.Origin, Radius)) return true;
     }
     return false;
 }

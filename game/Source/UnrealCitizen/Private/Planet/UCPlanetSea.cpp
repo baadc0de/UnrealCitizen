@@ -61,12 +61,12 @@ void UCPlanetSea::ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSea
     Material.SetVectorParameterValue(TEXT("WaveFadeEndM"), FLinearColor(FadeEndM[0], FadeEndM[1], FadeEndM[2]));
     Material.SetScalarParameterValue(TEXT("WaveUnresolvedSlope"), Frame.Displacement ? State.UnresolvedSlopeVariance : State.TotalSlopeVariance);
     Material.SetScalarParameterValue(TEXT("WaveFoamCover"), Frame.Foam.MeanCover);
+    Material.SetVectorParameterValue(TEXT("WindDirection"), FLinearColor(float(Wind.X), float(Wind.Y), float(Wind.Z)));
+    Material.SetVectorParameterValue(TEXT("WaveBandSlope"), FLinearColor(State.BandSlopeVariance.X, State.BandSlopeVariance.Y, State.BandSlopeVariance.Z));
     if (!Frame.Displacement) return;
 
-    Material.SetVectorParameterValue(TEXT("WaveBandSlope"), FLinearColor(State.BandSlopeVariance.X, State.BandSlopeVariance.Y, State.BandSlopeVariance.Z));
     Material.SetVectorParameterValue(TEXT("WaveSeed"), FLinearColor(float(Seed & 65535), float((Seed >> 16) & 65535),
         float((Seed >> 32) & 65535), float(Seed >> 48)));
-    Material.SetVectorParameterValue(TEXT("WindDirection"), FLinearColor(float(Wind.X), float(Wind.Y), float(Wind.Z)));
     Material.SetVectorParameterValue(TEXT("PrevWindDirection"), FLinearColor(float(PrevWind.X), float(PrevWind.Y), float(PrevWind.Z)));
     Material.SetTextureParameterValue(TEXT("WaveDisplacement"), Frame.Displacement);
     Material.SetTextureParameterValue(TEXT("PrevWaveDisplacement"), Frame.PreviousDisplacement);
@@ -164,6 +164,9 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
     Out.MaterialNames.Add(TEXT("SeaSkirt"));
     Out.NoShadowSlots.Add(SeaSlot);
     Out.NoShadowSlots.Add(SkirtSlot);
+    // The flat ray-tracing proxy would intersect displaced troughs.
+    Out.NoRayTracingSlots.Add(SeaSlot);
+    Out.NoRayTracingSlots.Add(SkirtSlot);
     auto Positions = Attributes.GetVertexPositions();
     auto Normals = Attributes.GetVertexInstanceNormals();
     auto Tangents = Attributes.GetVertexInstanceTangents();
@@ -230,18 +233,5 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
         const FVertexInstanceID B = Grid[Edge[Next].Y * Side + Edge[Next].X];
         Mesh.CreateTriangle(Skirt, {A, B, Bottom[I]});
         Mesh.CreateTriangle(Skirt, {B, Bottom[Next], Bottom[I]});
-    }
-}
-
-void UCPlanetSea::SetSectionFlags(FSCPlainMeshData& Mesh)
-{
-    // Sea geometry casts no shadow. The flat ray-tracing proxy would intersect displaced troughs.
-    for (FStaticMeshSection& Section : Mesh.Render->LODResources[0].Sections)
-    {
-        if (Section.MaterialIndex == SeaSlot || Section.MaterialIndex == SkirtSlot)
-        {
-            Section.bCastShadow = false;
-            Section.bVisibleInRayTracing = false;
-        }
     }
 }

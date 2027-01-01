@@ -46,7 +46,7 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
 
 1. **Waves.** `SCBridgeShaders` transforms a 300 km fetch JONSWAP spectrum on three `256²` fields of `503 m`, `61 m` and `8 m`.
    The bands partition wave number. Wind sets the spectrum and the tangent frame in each body-space cell. The Donelan–Banner spread
-   narrows the peak. The body seed sets phases and cell offsets. Variance-preserving weights join up to three cells across their edges.
+   narrows the peak. The body seed sets phases and cell offsets. Variance-preserving weights join up to four cells across their edges.
    The dispersion frequencies loop after 1,024 seconds on the canonical 60 Hz tick. The mesh tiers fade displacement at their distance
    and depth limits. The previous displacement feeds WPO velocity. `ride_sea` evaluates height from the same modes on the CPU.
 2. **Lasting crest foam.** Compute combines swell and middle-band compression into a two-level 512² map at 0.25 m and 2 m
@@ -75,7 +75,7 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
 
 | PR | Files | Done means | Test | Film (s, heights, speeds) | Waits for |
 |---|---|---|---|---|---|
-| **W12-1** Waves & crest foam | `SCBridgeShaders`, `planet_sea.py`, `UCPlanetSea.cpp` | Directional spectrum, WPO velocity, drifting foam map and rain ripples | `SCBridge.Planet.SeaSpectrum`, `UnrealCitizen.Planet.SeaWaves` | 20–30 s from 2 m at 12 m/s to 50 m at 18 m/s, then a sunward pass up to 300 m | `ucsim` sky `sample` |
+| **W12-1** Waves & crest foam | `SCBridgeShaders`, `planet_sea.py`, `UCPlanetSea.cpp` | Directional spectrum, WPO velocity, drifting foam map and rain ripples | `SCBridge.Planet.SeaSpectrum`, `SCBridge.Planet.SeaSpectrumGpu`, `UnrealCitizen.Planet.SeaWaves` | 20–30 s from 2 m at 12 m/s to 50 m at 18 m/s, then a sunward pass up to 300 m | `ucsim` sky `sample` |
 | **W12-2** Shore | `planet_sea.py`, `create_materials.py`, `UCPlanetSea.cpp` | Depth damping, shallow tint, quartic foam, beach run-up + drying wet sand, steep-shore line | `UnrealCitizen.Planet.SeaShore` | `15 s`: `2` & `25 m` (`0–10 m/s`), beach & cliff | W12-1 |
 | **W12-3** Window & water wash | `SCGroundWash.h/.cpp`, `UCPlanetSeaSim.h/.cpp`, `planet_sea.py`, `SCBridgeFx` | `FSCGroundWash` stamps, `256²`/`512²` ping-pong sim (`0 ms` idle), thruster craters/foam, water wash FX | `SCBridge.GroundWash.Stamps` + `SeaSim` | `20 s`: Cutlass hover `5/15/40 m` (`0–20 m/s`) + idle | W12-1, wash FX |
 | **W12-4** Fast-ship wake | `SCGroundWash.cpp`, `UCPlanetSeaSim.cpp`, `planet_sea.py`, `SCBridgeFx` | Trailing window, noise-swayed V-wake (`60–140 m/s`), wake spray, thruster cut-off handover | `UnrealCitizen.Planet.SeaWake` | `15 s`: Gladius & C2, `10/25 m`, `60/100/140 m/s` | W12-3 |
@@ -84,15 +84,21 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
 ## 5. Cost
 
 - **Targets (1080p, RTX 4090).** Transforms and foam compute up to **`0.20 ms`**, whole sea up to **`0.8 ms`** over a scene without sea.
-- **Profile before the dissolve.** At 10 m in 18 m/s wind, the transform graph took `0.054 ms`. The two frame samples were `4.765 ms` with sea
-  and `3.579 ms` without it. The tile counts were 578 and 560, so the `1.19 ms` difference includes other tile work.
+- **Frame cost over flat sea.** Measured on an idle RTX 4090 at 1080p on `ec546e82`.
+
+  | Height | Calm | Storm |
+  |---|---:|---:|
+  | 2 m | +0.10 ms | +0.09 ms |
+  | 10 m | +0.21 ms | +0.14 ms |
+  | 50 m | +0.20 ms | +0.44 ms |
+  | 300 m | +0.26 ms | +0.50 ms |
 - **Idle guards.** Sea compute runs only with a sea tile in the view. Sea sections cast no virtual shadow-map shadows.
 - **Quality drop order.** Reduce the foam map update rate first. Fine slopes fade into roughness and crest foam fades beyond the
   readable range. Mesh tiers and depth limit the displaced surface.
 
 ## 6. Open points (trials)
 
-1. PR 1 uses the directional FFT and a canonical foam map. The sea test checks height, slope energy, rendered foam coverage inside
+1. PR 1 uses the directional FFT and a canonical foam map. The sea tests check height, slope energy, rendered foam coverage inside
    and beyond the map, seed convergence, toroidal overlap, variance across cells, CPU height and tick repeatability.
 2. Which sim resolution (`256²` vs `512²`) and trailing offset hold `140 m/s` wakes and `2–4 m` craters cleanly on `0.75 m` leaf posts?
 3. Does `PreviousFrameSwitch` WPO stay ghost-free under DLSS and TSR inside `0.8 ms` on the RTX 4090?

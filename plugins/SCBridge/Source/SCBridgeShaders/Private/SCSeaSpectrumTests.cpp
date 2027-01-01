@@ -196,26 +196,23 @@ FLinearColor Bilinear(const TArray<FFloat16Color>& Field, const FVector2d& UV)
 }
 }
 
+namespace
+{
+constexpr uint64 ProbeSeed = 0xcdf58e07b2a34af1ull;
+constexpr uint64 ProbeTick = 731;
+constexpr float Winds[] = {3.f, 8.f, 12.f, 18.f};
+constexpr float Heights[] = {0.193f, 1.37f, 3.08f, 5.04f};
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeaSpectrumTest, "SCBridge.Planet.SeaSpectrum",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FSCSeaSpectrumTest::RunTest(const FString& Parameters)
 {
     using namespace SCSeaSpectrum;
-    constexpr uint64 Seed = 0xcdf58e07b2a34af1ull;
-    constexpr uint64 Tick = 731;
-    constexpr float Winds[] = {3.f, 8.f, 12.f, 18.f};
-    constexpr float Heights[] = {0.193f, 1.37f, 3.08f, 5.04f};
-    const bool bGpu = FSCSeaGpu::IsSupported();
-    UTexture2D* Film = nullptr;
-    if (bGpu)
-    {
-        Film = LoadObject<UTexture2D>(nullptr, TEXT("/SCBridge/Materials/Textures/T_SC_SeaFoam.T_SC_SeaFoam"));
-        if (!TestNotNull(TEXT("load the ranked bubble film"), Film)) return false;
-#if WITH_EDITOR
-        FTextureCompilingManager::Get().FinishCompilation({Film});
-#endif
-    }
+    constexpr uint64 Seed = ProbeSeed;
+    constexpr uint64 Tick = ProbeTick;
+
     for (int32 Wind = 0; Wind < UE_ARRAY_COUNT(Winds); ++Wind)
     {
         const FSeaState Sea(Winds[Wind]);
@@ -240,8 +237,42 @@ bool FSCSeaSpectrumTest::RunTest(const FString& Parameters)
             FMath::IsNearlyEqual(4.0 * FMath::Sqrt(HeightVariance), double(Heights[Wind]), 0.1 * Heights[Wind]));
         TestTrue(FString::Printf(TEXT("Cox–Munk slope variance at %g m/s"), Winds[Wind]),
             FMath::IsNearlyEqual(SlopeVariance, double(Sea.TotalSlopeVariance), 0.15 * Sea.TotalSlopeVariance));
+    }
 
-        if (!bGpu) continue;
+    const FSeaState Sea(18.f);
+    const FVector2d UV(0.371, 0.782);
+    const FVector3d First = SampleDisplacement(Sea, Seed, 0, UV, Tick);
+    TestTrue(TEXT("wind sea has displacement"), First.SizeSquared() > 0.001);
+    TestEqual(TEXT("same seed and tick reproduce the displacement"), SampleDisplacement(Sea, Seed, 0, UV, Tick), First);
+    TestEqual(TEXT("the loop stays exact after days"), SampleDisplacement(Sea, Seed, 0, UV, Tick + PeriodTicks * 4200), First);
+    TestTrue(TEXT("different body seeds have different phases"),
+        !SampleDisplacement(Sea, Seed + 1, 0, UV, Tick).Equals(First, 0.01));
+
+    const FCellBlend Blend = CellBlend(FIntVector(5, 1, 2), FVector3f(0.4f, 0.3f, 0.1f));
+    double WeightSquared = 0.0;
+    for (const FCell& Cell : Blend.Cells)
+        WeightSquared += FMath::Square(Cell.Weight);
+    TestTrue(TEXT("the blend preserves independent wave variance"), FMath::IsNearlyEqual(WeightSquared, 1.0, 1e-6));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSeaSpectrumGpuTest, "SCBridge.Planet.SeaSpectrumGpu",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
+
+bool FSCSeaSpectrumGpuTest::RunTest(const FString& Parameters)
+{
+    using namespace SCSeaSpectrum;
+    if (!TestTrue(TEXT("the sea compute shaders need a supported RHI"), FSCSeaGpu::IsSupported())) return false;
+    UTexture2D* Film = LoadObject<UTexture2D>(nullptr, TEXT("/SCBridge/Materials/Textures/T_SC_SeaFoam.T_SC_SeaFoam"));
+    if (!TestNotNull(TEXT("load the ranked bubble film"), Film)) return false;
+#if WITH_EDITOR
+    FTextureCompilingManager::Get().FinishCompilation({Film});
+#endif
+    constexpr uint64 Seed = ProbeSeed;
+    constexpr uint64 Tick = ProbeTick;
+    for (int32 Wind = 0; Wind < UE_ARRAY_COUNT(Winds); ++Wind)
+    {
+        const FSeaState Sea(Winds[Wind]);
         FSCSeaGpu Gpu;
         const FSCSeaFrame Frame = Gpu.Update(*GetTransientPackage(), Seed, Tick, Sea, ProbeView);
         if (!TestNotNull(TEXT("allocate a displacement target"), Frame.Displacement)) return false;
@@ -319,20 +350,6 @@ bool FSCSeaSpectrumTest::RunTest(const FString& Parameters)
         }
     }
 
-    const FSeaState Sea(18.f);
-    const FVector2d UV(0.371, 0.782);
-    const FVector3d First = SampleDisplacement(Sea, Seed, 0, UV, Tick);
-    TestTrue(TEXT("wind sea has displacement"), First.SizeSquared() > 0.001);
-    TestEqual(TEXT("same seed and tick reproduce the displacement"), SampleDisplacement(Sea, Seed, 0, UV, Tick), First);
-    TestEqual(TEXT("the loop stays exact after days"), SampleDisplacement(Sea, Seed, 0, UV, Tick + PeriodTicks * 4200), First);
-    TestTrue(TEXT("different body seeds have different phases"),
-        !SampleDisplacement(Sea, Seed + 1, 0, UV, Tick).Equals(First, 0.01));
-
-    const FCellBlend Blend = CellBlend(FIntVector(5, 1, 2), FVector3f(0.4f, 0.3f, 0.1f));
-    double WeightSquared = 0.0;
-    for (const FCell& Cell : Blend.Cells)
-        WeightSquared += FMath::Square(Cell.Weight);
-    TestTrue(TEXT("the blend preserves independent wave variance"), FMath::IsNearlyEqual(WeightSquared, 1.0, 1e-6));
     return true;
 }
 #endif

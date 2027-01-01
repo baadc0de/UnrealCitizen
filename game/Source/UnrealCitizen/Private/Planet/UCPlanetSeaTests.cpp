@@ -11,6 +11,7 @@
 #include "Misc/AutomationTest.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshResources.h"
+#include "RHIResources.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetSeaTest, "UnrealCitizen.Planet.SeaDepth",
@@ -72,15 +73,21 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     TestNearlyEqual(TEXT("sea lies on its body sphere within shoreline bias"), Position.Size(), 100000100.0, 3.0);
     const TUniquePtr<FSCPlainMeshData> Plain = FSCMeshes::BuildPlain(Mesh, Error);
     if (!TestNotNull(TEXT("build a plain shore mesh"), Plain.Get())) return false;
-    UCPlanetSea::SetSectionFlags(*Plain);
     const auto& Sections = Plain->Render->LODResources[0].Sections;
     if (!TestEqual(TEXT("plain shore renders all three sections"), Sections.Num(), 3)) return false;
     TestTrue(TEXT("land casts shadows onto water"), Sections[0].bCastShadow);
     TestFalse(TEXT("sea surface stays out of shadow maps"), Sections[1].bCastShadow);
-    TestFalse(TEXT("sea surface stays out of static ray-tracing BLAS"), Sections[1].bVisibleInRayTracing);
     TestEqual(TEXT("the sea surface has only grid triangles"), Sections[1].NumTriangles, uint32(2 * Quads * Quads));
     TestFalse(TEXT("sea skirts cast no shadows onto water"), Sections[2].bCastShadow);
-    TestFalse(TEXT("sea skirts stay out of static ray-tracing BLAS"), Sections[2].bVisibleInRayTracing);
+#if RHI_RAYTRACING && WITH_EDITOR
+    if (!TestNotNull(TEXT("plain shore has a ray-tracing proxy"), Plain->Render->RayTracingProxy)) return false;
+    FRayTracingGeometryInitializer PlainRayTracing;
+    Plain->Render->RayTracingProxy->LODs[0].SetupRayTracingGeometryInitializer(PlainRayTracing, {}, NAME_None);
+    uint32 PlainRayTracingTriangles = 0;
+    for (const auto& Segment : PlainRayTracing.Segments)
+        if (Segment.bEnabled) PlainRayTracingTriangles += Segment.NumPrimitives;
+    TestEqual(TEXT("plain shore includes only land in the ray-tracing proxy"), PlainRayTracingTriangles, Sections[0].NumTriangles);
+#endif
 
 #if WITH_EDITOR || SC_WITH_MESH_BUILDER
     // Verify the Nanite build path keeps the same 3 slots, sea shadow exclusion,
@@ -106,6 +113,10 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     }
     TestEqual(TEXT("Nanite shore kept all triangles including sea skirts"),
               NaniteCheck.NumKeptTriangles, NaniteCheck.NumSourceTriangles);
+#if RHI_RAYTRACING
+    if (TestEqual(TEXT("Nanite shore has one enabled ray-tracing segment"), NaniteCheck.RayTracingMaterialSlots.Num(), 1))
+        TestEqual(TEXT("Nanite shore keeps the land segment"), NaniteCheck.RayTracingMaterialSlots[0], 0);
+#endif
     TestEqual(TEXT("Nanite shore preserves vertex colours for every corner"),
               NaniteCheck.InputColors.Num(), NaniteCheck.InputPositions.Num());
     bool bFoundWetColor = false, bFoundDryColor = false;
@@ -128,7 +139,6 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
             return false;
     const TUniquePtr<FSCPlainMeshData> Ocean = FSCMeshes::BuildPlain(Mesh, Error);
     if (!TestNotNull(TEXT("build a plain open ocean tile"), Ocean.Get())) return false;
-    UCPlanetSea::SetSectionFlags(*Ocean);
     const auto& OceanSections = Ocean->Render->LODResources[0].Sections;
     TestEqual(TEXT("ocean draws surface and skirt only"), OceanSections.Num(), 2);
     if (OceanSections.Num() == 2)

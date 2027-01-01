@@ -235,7 +235,7 @@ function Invoke-ViewerCheck {
 }
 
 function Get-ViewerReleaseBlock([string[]]$Passed) {
-    $required = 'engine', 'engine-last', 'viewer-editor', 'gpu-window', 'gpu-editor', 'gpu-route', 'runtime-mesh', 'viewer-package', 'viewer-check', 'rust', 'ue-viewer'
+    $required = 'engine', 'engine-last', 'viewer-editor', 'gpu-window', 'gpu-editor', 'gpu-sea', 'gpu-route', 'runtime-mesh', 'viewer-package', 'viewer-check', 'rust', 'ue-viewer'
     $missing = @($required | Where-Object { $_ -notin $Passed })
     if ($missing) { "requires passing gates $($missing -join ', ')" }
 }

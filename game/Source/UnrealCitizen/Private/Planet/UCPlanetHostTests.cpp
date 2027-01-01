@@ -291,6 +291,10 @@ bool FUCPlanetSeaWindTest::RunTest(const FString&)
     const FUCSkyWind DefaultWind = UCSky::DefaultWind();
     const TSharedPtr<FJsonObject> InitWind = Loaded->GetObjectField(TEXT("wind"));
     TestNearlyEqual(TEXT("default wind speed comes from UCSky"), float(InitWind->GetNumberField(TEXT("speed_mps"))), DefaultWind.SpeedMps, 1e-4f);
+    AUCPlanetHost* Host = AUCPlanetHost::Find(TestWorld.World);
+    if (!Host || !TestNotNull(TEXT("the wet planet has a sea material"), Host->SeaMaterial.Get())) return false;
+    TestTrue(TEXT("loading in orbit supplies unresolved variance before any view"),
+             Host->SeaMaterial->K2_GetScalarParameterValue(TEXT("WaveUnresolvedSlope")) > 0.f);
 
     TSharedRef<FJsonObject> WindReq = MakeShared<FJsonObject>();
     WindReq->SetNumberField(TEXT("speed"), 18.0);
@@ -301,13 +305,14 @@ bool FUCPlanetSeaWindTest::RunTest(const FString&)
     const TSharedPtr<FJsonObject> NextWind = Updated->GetObjectField(TEXT("wind"));
     TestNearlyEqual(TEXT("wind speed updated"), float(NextWind->GetNumberField(TEXT("speed_mps"))), 18.f, 1e-4f);
     TestNearlyEqual(TEXT("rain updated"), float(NextWind->GetNumberField(TEXT("rain"))), 0.5f, 1e-4f);
+    TestNearlyEqual(TEXT("storm variance reaches the material without a near sea view"),
+                    Host->SeaMaterial->K2_GetScalarParameterValue(TEXT("WaveUnresolvedSlope")), 0.003f + 0.00512f * 18.f);
 
     TSharedRef<FJsonObject> BadWind = MakeShared<FJsonObject>();
     BadWind->SetNumberField(TEXT("speed"), -5.0);
     TestFalse(TEXT("negative wind speed refused"), UCPlanetRpc::Dispatch(TestWorld.World, TEXT("/planet/wind"), BadWind)->GetBoolField(TEXT("ok")));
 
-    AUCPlanetHost* Host = AUCPlanetHost::Find(TestWorld.World);
-    if (!Host || !TestTrue(TEXT("settle planet tiles in orbit"), PumpUntil(Host, [Host] { return Host->IsSettled(); }))) return false;
+    if (!TestTrue(TEXT("settle planet tiles in orbit"), PumpUntil(Host, [Host] { return Host->IsSettled(); }))) return false;
     TArray<AUCPlanetHost::FDrawnTileInfo> Drawn;
     Host->GetDrawnTiles(Drawn);
     TestTrue(TEXT("orbit draws coarse tiles with WPO disabled"), Drawn.Num() > 0);

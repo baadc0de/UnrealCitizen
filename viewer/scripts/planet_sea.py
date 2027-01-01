@@ -81,7 +81,7 @@ BubbleWater = 0.0;
 SunGlitter = 0.0;
 Reflection = 1.0;
 TroughLight = 1.0;
-float distanceFade = 1.0 - smoothstep(750.0, 3400.0, Metres);
+float distanceFade = 1.0 - smoothstep(750.0, SURFACE_FADE_END_M, Metres);
 float foamFade = (1.0 - smoothstep(630.0, 1800.0, Metres)) * (1.0 - smoothstep(6.0, 16.0, pixelM));
 float crestFade = 1.0 - smoothstep(140.0, 320.0, Metres);
 
@@ -237,4 +237,4 @@ float replacement = smoothstep(7.0, 28.0, eyeHeight) * smoothstep(0.008, 0.035, 
 }
 roughness = lerp(roughness, 0.92, saturate(totalFoam * 1.25));
 return float4(tangentSlope, roughness, totalFoam);
-"""
+""".replace("SURFACE_FADE_END_M", str(_constants("SurfaceFadeEndM")[0]))
