@@ -1155,6 +1155,7 @@ void FSCSkyShelter::Apply(UWorld& World, const FSCSkyState& State)
         ApplyDebugOverlay(World, false);
         bCaptureActive = false;
         bHasCapturedOnce = false;
+        bDeferredPending = false;
         LastCaptureRequest = ECaptureRequest::None;
         // Low quality still pushes Wetness / PuddleRoughnessFloor (with ShelterActive=0, gated by DirtExterior) when wet.
         const bool bLowWet = bSkyOn && WeatherState.bLow && (GetEffectiveWetness() > 0.001f || WeatherState.SnowAmount > 0.001f);
@@ -1182,6 +1183,7 @@ void FSCSkyShelter::UpdateWeather(UWorld& World, const FSCSkyWeatherState& Weath
             ApplyDebugOverlay(World, false);
             bCaptureActive = false;
             bHasCapturedOnce = false;
+            bDeferredPending = false;
             LastCaptureRequest = ECaptureRequest::None;
         }
         const bool bLowWet = bSkyOn && WeatherState.bLow && (GetEffectiveWetness() > 0.001f || WeatherState.SnowAmount > 0.001f);
@@ -1206,6 +1208,7 @@ void FSCSkyShelter::RefreshDebugView()
         ApplyDebugOverlay(*World, false);
         bCaptureActive = false;
         bHasCapturedOnce = false;
+        bDeferredPending = false;
         LastCaptureRequest = ECaptureRequest::None;
         const bool bLowWet = bSkyOn && WeatherState.bLow && (GetEffectiveWetness() > 0.001f || WeatherState.SnowAmount > 0.001f);
         if (bLowWet) PushParameters(*World, false);
@@ -1485,12 +1488,13 @@ void FSCSkyShelter::UpdateView(const FVector& ViewPosition, double NowSec, bool 
     const bool bMoverDue = bVehiclesChanged && SinceLast >= MinRecaptureIntervalSec;
     // Periodic refresh while wet catches non-vehicle movers (place doors, removed roofs) without actor registration.
     const bool bPeriodicDue = bHasCapturedOnce && SinceLast >= MaxRefreshIntervalSec;
+    const bool bFlushDeferred = bImmediateCapture && bDeferredPending;
     const bool bEveryFrame = CVarShelterEveryFrame.GetValueOnGameThread() != 0;
     Cap->bCaptureEveryFrame = bEveryFrame;
 
     if (bVehiclesChanged || !bHasCapturedOnce) SyncGlassProxies(*World);
 
-    if (bImmediate || bMoverDue || bPeriodicDue || bEveryFrame)
+    if (bImmediate || bMoverDue || bPeriodicDue || bFlushDeferred || bEveryFrame)
     {
         LastVehicleHash = VehicleHash;
         TriggerCapture(*World, Snapped, Window.Up, TimeSec, bImmediateCapture);
@@ -1516,16 +1520,19 @@ void FSCSkyShelter::TriggerCapture(UWorld& World, const FVector& SnappedOrigin, 
         {
             Cap->CaptureScene();
             LastCaptureRequest = ECaptureRequest::Immediate;
+            bDeferredPending = false;
         }
         else
         {
             Cap->CaptureSceneDeferred();
             LastCaptureRequest = ECaptureRequest::Deferred;
+            bDeferredPending = true;
         }
     }
     else
     {
         LastCaptureRequest = ECaptureRequest::Deferred;
+        bDeferredPending = false;
     }
 
     ++CaptureCount;
@@ -1619,6 +1626,7 @@ void FSCSkyShelter::Remove()
     DestroyCaptureActor();
     if (UWorld* World = Installed.Get(); World && !World->bIsTearingDown) ZeroParameters(World);
     Installed.Reset();
+    bDeferredPending = false;
     LastCaptureRequest = ECaptureRequest::None;
     WeatherState = {};
     WantedUp = FVector::UpVector;

@@ -176,5 +176,6 @@ private:
     bool bCaptureActive = false;
     bool bForceRecapture = false;
     bool bHasCapturedOnce = false;
+    bool bDeferredPending = false;
     FDelegateHandle DebugToggleHandle;
 };
