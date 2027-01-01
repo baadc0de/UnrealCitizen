@@ -404,7 +404,7 @@ mod tests {
         assert_eq!(first, bake());
         assert_eq!(
             blake3::hash(&first).to_hex().as_str(),
-            "108e32528954056c052ead25631a254c48d3f0efc0af487ad6b459d495b54ac8",
+            "66276f935e3382f3a31b540a4c22258a5c9effb344c4ce209d64577eaf520e2a",
         );
     }
 

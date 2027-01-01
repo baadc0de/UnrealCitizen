@@ -175,6 +175,7 @@ impl<'a> Terrain<'a> {
 
     pub(crate) fn exposed_rock(&self, slope: i64, shape: Shape) -> i64 {
         bedrock_weight(self.bedrock_slope_mdeg - mul(9_000, shape.crest), slope)
+            .max(mul(670_000, shape.crest))
     }
 
     pub(crate) fn landform(&self, point: [i32; 2]) -> Shape {
@@ -369,9 +370,7 @@ impl<'a> Terrain<'a> {
         }
         let f = self.fields([x, y], z, gradient);
         let shape = self.landform([x, y]);
-        let [soil, scree, bedrock] = surface_mix(
-            self.bedrock_slope_mdeg - mul(9_000, shape.crest), f.slope_mdeg, f.rock_ppm,
-        );
+        let [soil, scree, bedrock] = surface_mix(self.exposed_rock(f.slope_mdeg, shape), f.rock_ppm);
         let weight = |usage| match usage {
             GroundUse::Soil => soil,
             GroundUse::Scree => scree,
@@ -433,8 +432,7 @@ pub(crate) fn valley_relief_with_detail(seed: u64, p: [i32; 2], viewer: bool, de
     mul(ramp(PAD_MM, 275_000, radius), hills + horizon + shelter) as i32
 }
 
-fn surface_mix(cutoff: i64, slope: i64, aggregate: i64) -> [i64; 3] {
-    let bedrock = bedrock_weight(cutoff, slope);
+fn surface_mix(bedrock: i64, aggregate: i64) -> [i64; 3] {
     let scree = mul(ONE - bedrock, ramp(150_000, 680_000, aggregate));
     [ONE - scree - bedrock, scree, bedrock]
 }
@@ -449,9 +447,9 @@ mod tests {
 
     #[test]
     fn slope_exposes_bedrock_while_level_ground_retains_its_aggregate() {
-        assert_eq!(surface_mix(26_000, 35_000, 0), [0, 0, ONE]);
-        assert_eq!(surface_mix(26_000, 0, ONE), [0, ONE, 0]);
-        assert_eq!(surface_mix(26_000, 0, 0), [ONE, 0, 0]);
+        assert_eq!(surface_mix(bedrock_weight(26_000, 35_000), 0), [0, 0, ONE]);
+        assert_eq!(surface_mix(bedrock_weight(26_000, 0), ONE), [0, ONE, 0]);
+        assert_eq!(surface_mix(bedrock_weight(26_000, 0), 0), [ONE, 0, 0]);
     }
 
     #[test]

@@ -38,7 +38,7 @@ pub(crate) fn ground(landscape: Landscape, seed: u64) -> Vec<f64> {
 
 /// A square `first_cells` cells of 256 m wide: heights in m at eight times as many posts of 32 m a side, row by row.
 pub(crate) fn square(landscape: Landscape, seed: u64, first_cells: usize) -> Vec<f64> {
-    let grid = wear(landscape, seed, first_cells, || Ok::<_, std::convert::Infallible>(())).unwrap();
+    let grid = wear(landscape, seed, first_cells, false, || Ok::<_, std::convert::Infallible>(())).unwrap();
     grid.halved()
 }
 
@@ -47,22 +47,27 @@ pub struct LocalSquare {
     pub height: Vec<f64>,
     pub detail: Vec<f64>,
     pub detail_side: usize,
+    /// Refinement centre in 16 m cells, measured from the centre of the full square.
+    pub detail_centre: [i32; 2],
 }
 
-/// A square of `first_cells * 256` metres at 16 m and a centred refinement at 8 m. The outer sides
+/// A square of `first_cells * 256` metres at 16 m and a local refinement at 8 m. `centre` chooses
+/// the refinement centre in 16 m cells after seeing the larger ground. The outer sides
 /// are drainage boundaries. Use at least three first cells and crop inside the boundaries for a terrain patch.
 pub fn local_square<E>(
     landscape: Landscape,
     seed: u64,
     first_cells: usize,
+    centre: impl FnOnce(&[f64]) -> [i32; 2],
     mut check: impl FnMut() -> Result<(), E>,
 ) -> Result<LocalSquare, E> {
-    let grid = wear(landscape, seed, first_cells, &mut check)?;
+    let grid = wear(landscape, seed, first_cells, landscape == Landscape::Fluvial, &mut check)?;
     let width = (grid.cells / 2).min(160);
-    let start = (grid.cells - width) / 2;
+    let mid = (grid.cells - width) as i32 / 2;
+    let start = centre(&grid.height).map(|p| (p + mid).clamp(0, 2 * mid) as usize);
     let cell_m = grid.cell_m / 2.0;
     let mut place = Place::new(landscape, seed, first_cells as f64 * FIRST_CELL_M);
-    let mut detail = place.grid_at(2 * width, cell_m, start as f64 * grid.cell_m,
+    let mut detail = place.grid_at(2 * width, cell_m, start.map(|p| p as f64 * grid.cell_m),
         grid.finer_heights(&place, start, width, cell_m));
     // Keep the larger valleys in place. The final passes cut tributaries into their slopes.
     let n = detail.cells;
@@ -76,16 +81,23 @@ pub fn local_square<E>(
         step::step(&place, &mut detail);
     }
     detail.smooth(4, 0.2 / 1.5);
-    Ok(LocalSquare { height: grid.height, detail: detail.height, detail_side: n })
+    Ok(LocalSquare {
+        height: grid.height, detail: detail.height, detail_side: n,
+        detail_centre: start.map(|p| p as i32 - mid),
+    })
 }
 
 fn wear<E>(
     landscape: Landscape,
     seed: u64,
     first_cells: usize,
+    inland: bool,
     mut check: impl FnMut() -> Result<(), E>,
 ) -> Result<grid::Grid, E> {
-    let place = Place::new(landscape, seed, first_cells as f64 * FIRST_CELL_M);
+    let mut place = Place::new(landscape, seed, first_cells as f64 * FIRST_CELL_M);
+    if inland {
+        place.open_inland_outlet();
+    }
     let mut grid = place.grid(first_cells, place.first_surface(first_cells));
     volcano::raise_cones(&place, &mut grid);
     for (level, steps) in place.dials.steps.into_iter().enumerate() {

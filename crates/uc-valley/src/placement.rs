@@ -521,6 +521,7 @@ impl<'a> Placement<'a> {
     /// Colour of virtual ground cover, sampled on the same lattice on either side of the grid seams.
     pub fn bake_cover(&mut self, full_far_detail: bool, mut progress: impl FnMut(f32) -> Result<()>) -> Result<[Vec<u8>; 3]> {
         self.forecast = true;
+        let core_half = self.terrain.spec(Grid::Core).half();
         let ring_half = self.terrain.spec(Grid::Ring).half();
         let mut samples = HashMap::new();
         let mut files = [Vec::new(), Vec::new(), Vec::new()];
@@ -536,11 +537,14 @@ impl<'a> Placement<'a> {
                 }
                 for ix in 0..spec.posts {
                     let [x, y] = [spec.coord(ix), spec.coord(iy)];
-                    // The viewer's distant ground only needs broad cover. Keep the fine samples on the join.
-                    let step = if !full_far_detail && grid == Grid::Far && x.abs().max(y.abs()) > ring_half {
-                        spec.step_mm * 4
-                    } else {
+                    // Outlying ground uses the slope and runoff at each post, with canopy cover forecast more broadly.
+                    let edge = x.abs().max(y.abs());
+                    let step = if full_far_detail || edge <= core_half {
                         8_000
+                    } else if edge <= ring_half {
+                        16_000
+                    } else {
+                        spec.step_mm * 4
                     };
                     let base = [x, y].map(|v| v.div_euclid(step) * step);
                     let mut sample = |dx, dy| {

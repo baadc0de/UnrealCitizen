@@ -67,10 +67,10 @@ impl Grid {
     /// The same square on cells half as wide.
     pub(super) fn finer(&self, place: &Place) -> Grid {
         let cell_m = self.cell_m / 2.0;
-        place.grid(2 * self.cells, self.finer_heights(place, 0, self.cells, cell_m))
+        place.grid(2 * self.cells, self.finer_heights(place, [0; 2], self.cells, cell_m))
     }
 
-    pub(super) fn finer_heights(&self, place: &Place, start: usize, width: usize, cell_m: f64) -> Vec<f64> {
+    pub(super) fn finer_heights(&self, place: &Place, start: [usize; 2], width: usize, cell_m: f64) -> Vec<f64> {
         let (cells, fine) = (self.cells, 2 * width);
         // The two cells beside a fine cell's middle, and the share of the second.
         let between = |k: usize| {
@@ -81,9 +81,9 @@ impl Grid {
         };
         let mut height = Vec::with_capacity(fine * fine);
         for y in 0..fine {
-            let (y0, y1, v) = between(y + 2 * start);
+            let (y0, y1, v) = between(y + 2 * start[1]);
             for x in 0..fine {
-                let (x0, x1, u) = between(x + 2 * start);
+                let (x0, x1, u) = between(x + 2 * start[0]);
                 let row = |y: usize| {
                     self.height[y * cells + x0] * (1.0 - u) + self.height[y * cells + x1] * u
                 };

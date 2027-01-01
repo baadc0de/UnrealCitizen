@@ -3,16 +3,20 @@
 use uc_planet::erode::{Landscape, local_square};
 
 use crate::{
-    integer::{lerp, ramp},
+    integer::{ONE, lerp, mul, ramp},
     land_shape::{LandShape, Shape},
     terrain::{valley_relief, valley_relief_with_detail},
 };
 
-// 8,192 m of visible terrain and 1,024 m of runoff margin on each side.
-const FIRST_CELLS: usize = 40;
+const VIEW_HALF_MM: i32 = 4_096_000;
 const STEP_MM: i32 = 16_000;
 const SHELTER_MM: i64 = 110_000;
 const JOIN_MM: i64 = 600_000;
+const VIEW_HEIGHT_MM: i32 = 230_000;
+const SKYLINE_SAMPLES: [i32; 9] = [
+    1_400_000, 1_700_000, 2_000_000, 2_300_000, 2_600_000, 2_900_000, 3_200_000, 3_500_000,
+    3_800_000,
+];
 
 pub struct PatchTerrain {
     relief: Relief,
@@ -23,6 +27,9 @@ struct Relief {
     seed: u64,
     datum_mm: i32,
     centre: [i32; 2],
+    detail_centre: [i32; 2],
+    grade_axis: [i64; 2],
+    grade_ppm: i64,
     landscape: Landscape,
     ground: Surface,
     detail: Surface,
@@ -40,7 +47,13 @@ impl PatchTerrain {
         seed: u64,
         check: impl FnMut() -> Result<(), E>,
     ) -> Result<Self, E> {
-        Self::square(landscape, seed, FIRST_CELLS, check)
+        // The forest needs room to find a sheltered view inside the worn square.
+        let first = if landscape == Landscape::Fluvial {
+            48
+        } else {
+            40
+        };
+        Self::square(landscape, seed, first, check)
     }
 
     #[cfg(test)]
@@ -54,29 +67,45 @@ impl PatchTerrain {
         first: usize,
         check: impl FnMut() -> Result<(), E>,
     ) -> Result<Self, E> {
-        let worn = local_square(landscape, seed, first, check)?;
-        let surface = |height: Vec<f64>, side, step| Surface {
+        let surface = |height: &[f64], side, step| Surface {
             side,
             step,
             height: height
-                .into_iter()
+                .iter()
                 .map(|m| libm::round(m * 1_000.0) as i32)
                 .collect(),
         };
+        let mut centre = [0; 2];
+        let mut datum_mm = 0;
+        let worn = local_square(
+            landscape,
+            seed,
+            first,
+            |height| {
+                if landscape == Landscape::Fluvial {
+                    (centre, datum_mm) = fit_shelter(seed, &surface(height, first * 16, STEP_MM));
+                }
+                centre.map(|v| v / STEP_MM)
+            },
+            check,
+        )?;
         let mut relief = Relief {
             seed,
-            datum_mm: 0,
-            centre: [0; 2],
+            datum_mm,
+            centre,
+            detail_centre: worn.detail_centre.map(|v| v * STEP_MM),
+            grade_axis: [0; 2],
+            grade_ppm: 0,
             landscape,
-            ground: surface(worn.height, first * 16, STEP_MM),
-            detail: surface(worn.detail, worn.detail_side, STEP_MM / 2),
+            ground: surface(&worn.height, first * 16, STEP_MM),
+            detail: surface(&worn.detail, worn.detail_side, STEP_MM / 2),
         };
-        if landscape == Landscape::Fluvial {
-            (relief.centre, relief.datum_mm) = relief.fit_shelter();
-        } else {
+        if landscape != Landscape::Fluvial {
             relief.datum_mm = relief.worn([0; 2]);
+        } else if half_width(&relief.ground) > VIEW_HALF_MM {
+            (relief.grade_axis, relief.grade_ppm) = relief.fit_grade();
         }
-        let half = (first as i32 - 8).max(4) * 128_000;
+        let half = VIEW_HALF_MM.min((first as i32 - 2) * 128_000);
         let shape = LandShape::new(half, |point| relief.height_mm(point));
         Ok(Self { relief, shape })
     }
@@ -91,6 +120,43 @@ impl PatchTerrain {
 }
 
 impl Relief {
+    // Fit a regional grade where the downstream view would expose the edge of the square.
+    fn fit_grade(&self) -> ([i64; 2], i64) {
+        let sites = view_rays().map(|direction| {
+            SKYLINE_SAMPLES.map(|distance| {
+                let [x, y] = ray_point(direction, distance);
+                let h = self.worn([x + self.centre[0], y + self.centre[1]]) - self.datum_mm;
+                ([x, y], i64::from((VIEW_HEIGHT_MM - h).max(0)))
+            })
+        });
+        let deficit = sites.map(|ray| ray.iter().map(|site| site.1).min().unwrap());
+        let mut axis = [0; 2];
+        for (dir, d) in view_rays().into_iter().zip(deficit) {
+            axis[0] += mul(dir[0], d);
+            axis[1] += mul(dir[1], d);
+        }
+        let length = (axis[0] * axis[0] + axis[1] * axis[1]).isqrt();
+        if length == 0 {
+            return ([0; 2], 0);
+        }
+        let axis = axis.map(|v| v * ONE / length);
+        let grade = sites
+            .into_iter()
+            .zip(deficit)
+            .filter(|(_, deficit)| *deficit > 0)
+            .filter_map(|(ray, _)| {
+                ray.into_iter()
+                    .filter_map(|(point, rise)| {
+                        let run = grade_run(point, axis);
+                        (run > 0).then(|| rise * ONE / run)
+                    })
+                    .min()
+            })
+            .max()
+            .unwrap_or(0);
+        (axis, grade.min(115_000))
+    }
+
     fn height_mm(&self, point: [i32; 2]) -> i32 {
         let worn =
             |[x, y]: [i32; 2]| self.worn([x + self.centre[0], y + self.centre[1]]) - self.datum_mm;
@@ -104,7 +170,7 @@ impl Relief {
         }
         let worn = worn(point);
         if radius >= JOIN_MM {
-            return worn;
+            return worn + mul(grade_run(point, self.grade_axis), self.grade_ppm) as i32;
         }
         let fine = ramp(175_000, SHELTER_MM, radius);
         let shelter = valley_relief_with_detail(self.seed, point, true, fine);
@@ -117,12 +183,16 @@ impl Relief {
 
     fn worn(&self, point: [i32; 2]) -> i32 {
         let base = i64::from(self.ground.sample(point));
-        let edge = i64::from(point[0].abs().max(point[1].abs()));
+        let local = [
+            point[0] - self.detail_centre[0],
+            point[1] - self.detail_centre[1],
+        ];
+        let edge = i64::from(local[0].abs().max(local[1].abs()));
         let half = (self.detail.side as i64 - 1) * i64::from(self.detail.step) / 2;
         let h = if edge < half {
             lerp(
                 base,
-                i64::from(self.detail.sample(point)),
+                i64::from(self.detail.sample(local)),
                 ramp(half, half * 3 / 4, edge),
             )
         } else {
@@ -130,47 +200,91 @@ impl Relief {
         };
         // The forest is a foothill landscape. Keep the steep relief of the arid scarps and glacial troughs.
         if self.landscape == Landscape::Fluvial {
-            (h * 3 / 5) as i32
+            foothill(h as i32)
         } else {
             h as i32
         }
     }
+}
 
-    fn fit_shelter(&self) -> ([i32; 2], i32) {
-        let sites = [
-            [-340, 0],
-            [340, 0],
-            [0, -340],
-            [0, 340],
-            [-240, -240],
-            [-240, 240],
-            [240, -240],
-            [240, 240],
-        ]
-        .map(|p| {
-            let p = p.map(|x| x * 1_000);
-            (p, valley_relief_with_detail(self.seed, p, true, 0))
-        });
-        // Find a nearby bench where the existing shelter meets the worn slopes with the least reshaping.
-        let mut best = (i64::MAX, [0; 2], 0);
-        for y in (-512_000..=512_000).step_by(64_000) {
-            for x in (-512_000..=512_000).step_by(64_000) {
-                let base = self.worn([x, y]);
-                let differences = sites.map(|([dx, dy], h)| self.worn([x + dx, y + dy]) - h);
-                let datum =
-                    (differences.iter().sum::<i32>() / 8).clamp(base - 25_000, base + 25_000);
-                let mismatch = differences
-                    .into_iter()
-                    .map(|v| i64::from(v.abs_diff(datum)))
-                    .sum::<i64>();
-                let score = mismatch + i64::from(x.abs() + y.abs()) / 8;
-                if score < best.0 {
-                    best = (score, [x, y], datum);
-                }
+fn foothill(z: i32) -> i32 {
+    z * 4 / 5
+}
+
+fn grade_run(point: [i32; 2], axis: [i64; 2]) -> i64 {
+    let [x, y] = point.map(i64::from);
+    let run = mul(x, axis[0]) + mul(y, axis[1]);
+    mul((run - 800_000).max(0), ramp(800_000, 2_000_000, run))
+}
+
+fn half_width(surface: &Surface) -> i32 {
+    surface.side as i32 * surface.step / 2
+}
+
+fn view_rays() -> [[i64; 2]; 32] {
+    std::array::from_fn(|i| {
+        let angle = i as f64 * std::f64::consts::TAU / 32.0;
+        [libm::cos(angle), libm::sin(angle)].map(|v| (v * ONE as f64) as i64)
+    })
+}
+
+fn ray_point(direction: [i64; 2], distance: i32) -> [i32; 2] {
+    direction.map(|v| mul(v, i64::from(distance)) as i32)
+}
+
+fn fit_shelter(seed: u64, ground: &Surface) -> ([i32; 2], i32) {
+    let sites = [
+        [-340, 0],
+        [340, 0],
+        [0, -340],
+        [0, 340],
+        [-240, -240],
+        [-240, 240],
+        [240, -240],
+        [240, 240],
+    ]
+    .map(|p| {
+        let p = p.map(|x| x * 1_000);
+        (p, valley_relief_with_detail(seed, p, true, 0))
+    });
+    let margin = half_width(ground) - VIEW_HALF_MM - 1_024_000;
+    let rays = view_rays();
+    let rays = if margin > 0 { &rays[..] } else { &rays[..0] };
+    let height = |p| foothill(ground.sample(p));
+    // Find a bench that fits the existing shelter and has upstream ridges inside the view.
+    let mut best = (i64::MAX, [0; 2], 0);
+    let span = margin.max(512_000);
+    let step = if rays.is_empty() { 64_000 } else { 128_000 };
+    for y in (-span..=span).step_by(step) {
+        for x in (-span..=span).step_by(step) {
+            let base = height([x, y]);
+            let differences = sites.map(|([dx, dy], h)| height([x + dx, y + dy]) - h);
+            let datum = (differences.iter().sum::<i32>() / 8).clamp(base - 25_000, base + 25_000);
+            let mismatch = differences
+                .into_iter()
+                .map(|v| i64::from(v.abs_diff(datum)))
+                .sum::<i64>();
+            let exposed: i64 = rays
+                .iter()
+                .map(|direction| {
+                    let ridge = SKYLINE_SAMPLES
+                        .into_iter()
+                        .map(|distance| {
+                            let [dx, dy] = ray_point(*direction, distance);
+                            height([x + dx, y + dy])
+                        })
+                        .max()
+                        .unwrap();
+                    i64::from((VIEW_HEIGHT_MM + datum - ridge).max(0))
+                })
+                .sum();
+            let score = mismatch + exposed * 3 + i64::from(x.abs() + y.abs()) / 24;
+            if score < best.0 {
+                best = (score, [x, y], datum);
             }
         }
-        (best.1, best.2)
     }
+    (best.1, best.2)
 }
 
 impl Surface {
