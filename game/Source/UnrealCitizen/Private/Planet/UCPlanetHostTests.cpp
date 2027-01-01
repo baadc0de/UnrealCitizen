@@ -270,6 +270,7 @@ bool FUCPlanetDryBodyTest::RunTest(const FString&)
             if (!TestTrue(TEXT("restore the atmosphere"), Wet->GetBoolField(TEXT("ok")))) return false;
             TestTrue(TEXT("an allowed sea comes back with the air"), Wet->GetObjectField(TEXT("body"))->GetBoolField(TEXT("draw_sea")));
             TestNearlyEqual(TEXT("the wet atmosphere bottom follows sea level"), Air->GetComponent()->BottomRadius, 9.8f, 1e-4f);
+            TestNearlyEqual(TEXT("the sun sets behind the sea, not behind the bottom sphere"), Air->GetComponent()->GroundHorizonHeight, 0.2f, 1e-5f);
         }
     }
     TestEqual(TEXT("the dry body fixtures released their handles"), AUCPlanetHost::OpenHandleCount(), 0);
@@ -300,14 +301,14 @@ bool FUCPlanetEnvironmentTest::RunTest(const FString&)
         ADirectionalLight* Sun = nullptr;
         for (TActorIterator<ADirectionalLight> It(World); It; ++It)
         {
-            if (It->GetComponent()->bPerPixelAtmosphereTransmittance)
+            if (Cast<UDirectionalLightComponent>(It->GetLightComponent())->bPerPixelAtmosphereTransmittance)
             {
                 Sun = *It;
                 break;
             }
         }
         if (!TestNotNull(TEXT("planet sun exists"), Sun)) return false;
-        TestTrue(TEXT("planet sun is visible on load"), !Sun->IsHidden() && Sun->GetComponent()->IsVisible());
+        TestTrue(TEXT("planet sun is visible on load"), !Sun->IsHidden() && Sun->GetLightComponent()->IsVisible());
 
         // Waiting with a zero timeout pumps the viewer without waiting for the archive.
         for (int32 Step = 0; Step < 3; ++Step) Viewer->WaitForArchive(0.f);
@@ -315,7 +316,7 @@ bool FUCPlanetEnvironmentTest::RunTest(const FString&)
         TestNull(TEXT("no hangar was installed"), Viewer->GetEnvironment());
         TestFalse(TEXT("Outdoors did not enter"), Viewer->IsOutdoors());
         TestTrue(TEXT("planet stays loaded"), AUCPlanetHost::Find(World) == Host);
-        TestTrue(TEXT("planet sun stays visible"), IsValid(Sun) && !Sun->IsHidden() && Sun->GetComponent()->IsVisible());
+        TestTrue(TEXT("planet sun stays visible"), IsValid(Sun) && !Sun->IsHidden() && Sun->GetLightComponent()->IsVisible());
 
         Viewer->SetEnvironment(TEXT("none"));
         TestNull(TEXT("the environment request ends the planet immediately"), AUCPlanetHost::Find(World));

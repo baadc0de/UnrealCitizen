@@ -9,7 +9,7 @@ import re
 HERE = Path(__file__).resolve().parent
 HEADER = HERE.parents[1] / "plugins/SCBridge/Source/SCBridge/Public/SCTerrainTile.h"
 PERIOD_M = int(re.search(r"\bPeriodMm\s*=\s*(\d+);", HEADER.read_text(encoding="utf-8"))[1]) / 1000
-PALETTE = json.loads((HERE / "planet_palette.json").read_text(encoding="utf-8"))
+PALETTE = json.loads((HERE.parents[1] / "crates/uc-planet/planet_palette.json").read_text(encoding="utf-8"))
 
 # Alternating-row equilateral-like triangle grid for stochastic tiling.
 # Both spans divide PERIOD_M (9,984 m) into even cell counts: 9984 / 6.0 = 1664, 9984 / 5.2 = 1920.

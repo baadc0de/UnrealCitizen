@@ -268,9 +268,9 @@ Each is a task with a review before it is built (WP-E1). None is needed for step
 
 | # | Change | Where | Needed for |
 |---|---|---|---|
-| E1 | World Cache: the sun's sample times the air's transmittance and the cloud shadow. Extends docs/06's task (a) | `LumenWorldCacheDirectLighting.usf:70-76` | no bounced sun at night or under cloud |
+| E1 (built, WP-E1 row E1-12) | World Cache: the sun's sample times the air's transmittance and the cloud shadow. Extends docs/06's task (a) | `LumenWorldCacheDirectLighting.usf:70-76` | no bounced sun at night or under cloud |
 | E2 | Distant sky light at the camera's up, not at +Z | `SkyAtmosphere.usf:1450`, one parameter | cloud ambient right away from the pole |
-| E3 | Fog and forward-lit translucency: the sun factor at the camera, not at the pole, and once, not twice. Extends task (b) | `LightGridInjection.cpp:2023-2028`, `BasePassPixelShader.usf:1531-1547` | canopies and mist at night |
+| E3 (built, WP-E1 row E1-12) | Fog and forward-lit translucency: the sun factor at the camera, not at the pole, and once, not twice. Extends task (b) | `LightGridInjection.cpp:2023-2028`, `BasePassPixelShader.usf:1531-1547` | canopies and mist at night |
 | E4 | Cloud ambient times a sun factor per sample | `VolumetricCloud.usf:894` | the night side below the handover |
 | E5 | Only if step 1 asks for it: cloud steps that grow with distance. Little code, its look uncertain | `VolumetricCloud.usf:681-692, 805-828` | near cloud in flight at a cost that fits |
 | E6 | Only if step 1 asks for it: motion vectors for clouds, medium, uncertain. Mode 0 without history exists already, by a distance setting; it lacks a correction of the pixel offset that mode 2 has: a few lines | `VolumetricRenderTarget.cpp`; `.usf:311-313, 368-375, 514-521` | flight at 1,200 m/s |

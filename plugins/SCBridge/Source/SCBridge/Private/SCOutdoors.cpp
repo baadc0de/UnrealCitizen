@@ -75,6 +75,11 @@ TOptional<ESCSkyWeather> FSCOutdoors::ParseWeather(const FString& Name)
 void FSCOutdoors::Enter(UWorld& World, double FloorZ)
 {
     Leave();
+    // The air's bottom sphere lies 1 m under the lowest drawn square (docs/07-sky-and-weather.md section 8).
+    double MaxBelowCm = 0;
+    for (const FSquare& S : Squares) MaxBelowCm = FMath::Max(MaxBelowCm, S.BelowCm);
+    SkyState.GroundAboveBottomM = (MaxBelowCm + 100.0) * 0.01;
+    SkyState.AltitudeM = -FloorZ * 0.01;
     const double Start = FPlatformTime::Seconds();
     Sky.Install(World);
     FActorSpawnParameters Params;
