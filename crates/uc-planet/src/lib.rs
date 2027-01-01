@@ -4,7 +4,7 @@
 pub mod cache;
 pub mod climate;
 pub mod cut;
-mod erode;
+pub mod erode;
 mod r#gen;
 mod hash;
 pub mod lattice;
