@@ -9,6 +9,7 @@
 #include "Util/ColorConstants.h"
 #include "StaticMeshResources.h"
 #include "StaticMeshEngineData.h"
+#include "StaticMeshNaniteData.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "RenderUtils.h"
