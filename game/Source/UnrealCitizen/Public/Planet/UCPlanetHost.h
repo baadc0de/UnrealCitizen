@@ -177,6 +177,7 @@ private:
     friend class FUCPlanetSeaView;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FUCPlanetSeaWindTest;
+    friend class FUCPlanetDryBodyTest;
 #endif
     uint64 ClockTick() const;
     uint64 LiveClockTick() const;

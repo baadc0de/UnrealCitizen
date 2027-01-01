@@ -341,6 +341,12 @@ bool AUCPlanetHost::Load(const FUCPlanetLoadParams& Params, FString& OutError)
     SunStartTick = UCSim::StartLabel();
     SunElapsedS = 0.0;
     LastLiveTick = LiveClockTick();
+    const AUCPlanetHost* Defaults = GetDefault<AUCPlanetHost>();
+    CameraFovDeg = Defaults->CameraFovDeg;
+    SunLux = Defaults->SunLux;
+    SunElevationDeg = Defaults->SunElevationDeg;
+    SunAzimuthDeg = Defaults->SunAzimuthDeg;
+    SunToDirection = Defaults->SunToDirection;
     bSunOverride = false;
     bSunRelativeToPose = false;
     const FUCSkyWind DefaultWind = UCSky::DefaultWind();
@@ -665,15 +671,8 @@ void AUCPlanetHost::UpdateSunRotation(uint64 Tick)
     else if (bSunRelativeToPose)
     {
         const FVector Up = CurrentPose.Up.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::XAxisVector);
-        const double LatRad = std::asin(FMath::Clamp(Up.Z, -1.0, 1.0));
-        const double LonRad = (FMath::Abs(Up.Z) < 0.999999) ? std::atan2(-Up.Y, Up.X) : FMath::DegreesToRadians(LastLonDeg);
-        const double SinLat = std::sin(LatRad), CosLat = std::cos(LatRad);
-        const double SinLon = std::sin(LonRad), CosLon = std::cos(LonRad);
-        const FVector North(-SinLat * CosLon, SinLat * SinLon, CosLat);
-        const FVector East(-SinLon, -CosLon, 0.0);
-        const double AzRad = FMath::DegreesToRadians(SunAzimuthDeg);
         const double ElRad = FMath::DegreesToRadians(SunElevationDeg);
-        SunToDirection = ((North * std::cos(AzRad) + East * std::sin(AzRad)) * std::cos(ElRad) + Up * std::sin(ElRad)).GetSafeNormal();
+        SunToDirection = LocalHorizontalFromAzimuth(SunAzimuthDeg) * std::cos(ElRad) + Up * std::sin(ElRad);
     }
     if (const ACameraActor* Camera = CameraActor.Get())
         Sky.ApplyBody(Camera->GetActorLocation(), SunToDirection, SunLux);
@@ -1431,8 +1430,13 @@ TSharedRef<FJsonObject> AUCPlanetHost::StatusJson() const
     O->SetObjectField(TEXT("camera"), CamObj);
 
     TSharedRef<FJsonObject> SunObj = MakeShared<FJsonObject>();
-    SunObj->SetNumberField(TEXT("elevation_deg"), SunElevationDeg);
-    SunObj->SetNumberField(TEXT("azimuth_deg"), SunAzimuthDeg);
+    const FVector SunUp = CurrentPose.Up.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::XAxisVector);
+    const FVector North = LocalHorizontalFromAzimuth(0.0);
+    const FVector East = SunUp ^ North;
+    const double Elevation = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(SunToDirection | SunUp, -1.0, 1.0)));
+    const double Azimuth = FRotator::ClampAxis(FMath::RadiansToDegrees(FMath::Atan2(SunToDirection | East, SunToDirection | North)));
+    SunObj->SetNumberField(TEXT("elevation_deg"), bSunRelativeToPose ? SunElevationDeg : Elevation);
+    SunObj->SetNumberField(TEXT("azimuth_deg"), bSunRelativeToPose ? SunAzimuthDeg : Azimuth);
     SunObj->SetNumberField(TEXT("lux"), double(SunLux));
     TArray<TSharedPtr<FJsonValue>> SunDirArr = {
         MakeShared<FJsonValueNumber>(SunToDirection.X),

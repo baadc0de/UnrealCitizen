@@ -243,6 +243,62 @@ bool FUCPlanetHostLifecycleTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetSunStatusTest, "UnrealCitizen.Planet.SunStatus", HostTestFlags)
+bool FUCPlanetSunStatusTest::RunTest(const FString&)
+{
+    FEnablePlanetGuard Enable;
+    FPlanetTestWorld Level;
+    auto* Host = Level.World->SpawnActor<AUCPlanetHost>();
+    FUCPlanetLoadParams Load;
+    Load.bCorpus = true;
+    Load.bDrawSea = false;
+    Load.RadiusM = 10000;
+    Load.Threads = 4;
+    Load.CacheDir = TEXT("none");
+    FString Error;
+    if (!TestTrue(TEXT("load first body"), Host->Load(Load, Error))) return false;
+    ON_SCOPE_EXIT { Host->Unload(); };
+    const auto CheckClock = [&] {
+        const auto Status = Host->StatusJson();
+        const auto Sun = Status->GetObjectField(TEXT("sun"));
+        const auto Camera = Status->GetObjectField(TEXT("camera"));
+        auto Vector = [](const TArray<TSharedPtr<FJsonValue>>& Array) {
+            return FVector(Array[0]->AsNumber(), Array[1]->AsNumber(), Array[2]->AsNumber());
+        };
+        const FVector Up = Vector(Camera->GetArrayField(TEXT("pos_m"))).GetSafeNormal();
+        const FVector Direction = Vector(Sun->GetArrayField(TEXT("direction")));
+        const double Elevation = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(Up | Direction, -1.0, 1.0)));
+        TestNearlyEqual(TEXT("status reports the clock sun's elevation at the camera"), Sun->GetNumberField(TEXT("elevation_deg")), Elevation, 1e-6);
+        return Elevation;
+    };
+    const double AtStart = CheckClock();
+    Host->StepHost(3600.f);
+    TestTrue(TEXT("the clock moves the sun"), FMath::Abs(CheckClock() - AtStart) > 1.0);
+
+    auto Pose = MakePoseJson(0, 0, 15000);
+    Pose->SetNumberField(TEXT("fov"), 95.0);
+    TestTrue(TEXT("set first body's FOV"), UCPlanetRpc::Dispatch(Level.World, TEXT("/planet/pose"), Pose)->GetBoolField(TEXT("ok")));
+    FUCPlanetSunParams Sun;
+    Sun.bHasElevation = Sun.bHasAzimuth = Sun.bHasLux = true;
+    Sun.ElevationDeg = -7;
+    Sun.AzimuthDeg = 215;
+    Sun.Lux = 3200;
+    TestTrue(TEXT("set first body's sun"), Host->SetSun(Sun, Error));
+    Host->Unload();
+    Load.SunLatRad = 0.5;
+    if (!TestTrue(TEXT("load second body on the same host"), Host->Load(Load, Error))) return false;
+    const auto Status = Host->StatusJson();
+    TestEqual(TEXT("new body uses the standard FOV"), Status->GetObjectField(TEXT("camera"))->GetNumberField(TEXT("fov")), 60.0);
+    TestEqual(TEXT("new body uses the standard sun illuminance"), Status->GetObjectField(TEXT("sun"))->GetNumberField(TEXT("lux")), double(FSCSky::SunLux));
+    CheckClock();
+    FUCPlanetSunParams Partial;
+    Partial.bHasElevation = true;
+    Partial.ElevationDeg = 20;
+    TestTrue(TEXT("set only the new body's sun height"), Host->SetSun(Partial, Error));
+    TestEqual(TEXT("new body uses the default override heading"), Host->StatusJson()->GetObjectField(TEXT("sun"))->GetNumberField(TEXT("azimuth_deg")), 100.0);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPlanetDryBodyTest, "UnrealCitizen.Planet.DryBody", HostTestFlags)
 bool FUCPlanetDryBodyTest::RunTest(const FString&)
 {
@@ -264,6 +320,15 @@ bool FUCPlanetDryBodyTest::RunTest(const FString&)
         TestTrue(TEXT("the corpus has ground deeper than the wet atmosphere floor"), BasinMm < -200000);
         TestTrue(TEXT("the dry atmosphere bottom lies below the basin"),
                  Air->GetComponent()->BottomRadius < 10.0 + BasinMm * 1e-6);
+        int32 LowestMm = MAX_int32;
+        for (uint8 Face = 0; Face < SCPlanetLattice::FaceCount; ++Face)
+        {
+            int32 RootMm[2];
+            if (!TestEqual(TEXT("query the baked face bound"), Host->PlanetHandle->Bound(0, Face, 0, 0, RootMm), uint32(UC_OK))) return false;
+            LowestMm = FMath::Min(LowestMm, RootMm[0]);
+        }
+        TestNearlyEqual(TEXT("the dry sun sets behind the lowest ground"),
+            Air->GetComponent()->BottomRadius + Air->GetComponent()->GroundHorizonHeight, 10.0f + LowestMm * 1e-6f, 1e-5f);
         if (bAirless)
         {
             const auto Toggle = MakeShared<FJsonObject>();
@@ -362,7 +427,7 @@ bool FUCPlanetEnvironmentTest::RunTest(const FString&)
         ADirectionalLight* Sun = nullptr;
         for (TActorIterator<ADirectionalLight> It(World); It; ++It)
         {
-            if (Cast<UDirectionalLightComponent>(It->GetLightComponent())->bPerPixelAtmosphereTransmittance)
+            if (CastChecked<UDirectionalLightComponent>(It->GetLightComponent())->bPerPixelAtmosphereTransmittance)
             {
                 Sun = *It;
                 break;
