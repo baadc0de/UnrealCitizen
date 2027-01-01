@@ -3082,7 +3082,8 @@ float minHalfW = dist * lerp(snow ? 0.0008 : 0.00055, snow ? 0.00035 : 0.00055, 
 float flakeVisibility = 1.0;
 if (snow && !blizzard && flightBlend < 1.0)
 {
-    float widthPixels = baseHalfW * ResolvedView.ViewSizeAndInvSize.x * ResolvedView.ViewToClip[0][0] / max(dist, 1.0);
+    // Measure the visible core of the soft flake instead of the full quad.
+    float widthPixels = 0.60 * baseHalfW * ResolvedView.ViewSizeAndInvSize.x * ResolvedView.ViewToClip[0][0] / max(dist, 1.0);
     flakeVisibility = lerp(smoothstep(0.46, 0.88, widthPixels), 1.0, flightBlend);
     minHalfW *= flightBlend;
 }
