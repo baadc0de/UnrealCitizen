@@ -541,9 +541,9 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
         TestTrue(TEXT("MF_SC_WeatherSurface custom HLSL is populated"), bHasCustomCode);
         for (const TCHAR* InName : {TEXT("Albedo"), TEXT("Roughness"), TEXT("Normal"), TEXT("Exterior"), TEXT("Ship")})
             TestTrue(FString::Printf(TEXT("MF_SC_WeatherSurface has input %ls"), InName), LiveInIds.Contains(InName));
-        for (const TCHAR* OutName : {TEXT("Albedo"), TEXT("Roughness"), TEXT("Normal")})
+        for (const TCHAR* OutName : {TEXT("Albedo"), TEXT("Roughness"), TEXT("Normal"), TEXT("Snow")})
             TestTrue(FString::Printf(TEXT("MF_SC_WeatherSurface has output %ls"), OutName), LiveOutIds.Contains(OutName));
-        TestEqual(TEXT("all 3 MF_SC_WeatherSurface outputs are wired"), WiredOutputs, 3);
+        TestEqual(TEXT("all MF_SC_WeatherSurface outputs are wired"), WiredOutputs, 4);
 
         struct FMasterExpect { const TCHAR* Name; bool bHasAlbedo; };
         constexpr FMasterExpect Masters[] = {
@@ -585,7 +585,7 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
                 const FGuid* Live = LiveOutIds.Find(FO.ExpressionOutput ? FO.ExpressionOutput->OutputName : NAME_None);
                 if (Live && *Live == FO.ExpressionOutputId) ++MatchedOutputs;
             }
-            TestEqual(FString::Printf(TEXT("%ls has all 3 weather outputs bound to live GUIDs"), M.Name), MatchedOutputs, 3);
+            TestEqual(FString::Printf(TEXT("%ls has all weather outputs bound to live GUIDs"), M.Name), MatchedOutputs, 4);
             if (TestNotNull(FString::Printf(TEXT("%ls has Substrate slab"), M.Name), Slab))
             {
                 TestTrue(FString::Printf(TEXT("%ls slab Roughness reads weather call"), M.Name), Slab->Roughness.Expression == Call);

@@ -19,7 +19,7 @@ namespace
 struct FSquare { double SizeM, BelowCm; };
 constexpr FSquare Squares[] = {{400, 0}, {4000, 3}, {40000, 15}, {300000, 80}};
 constexpr const TCHAR* Weathers[] = {TEXT("clear"), TEXT("broken"), TEXT("deck"), TEXT("storm"), TEXT("snow"), TEXT("blizzard")};
-constexpr float WeatherExposureBias[] = {0, 0, -0.65f, -1.65f, -0.35f, -0.55f};
+constexpr float WeatherExposureBias[] = {0, 0, -0.65f, -1.65f, 0.90f, 0.75f};
 constexpr float SnowCover[] = {0, 0, 0, 0, 0.32f, 1.f};
 constexpr float SnowFall[] = {0, 0, 0, 0, 0.30f, 1.f};
 constexpr float SnowBuildSec = 40.f;
@@ -195,8 +195,15 @@ void FSCOutdoors::UpdateView(const FVector& Position, bool bImmediateShelter)
         Sky.UpdateWeather(SkyState.Weather);
     }
     Sky.UpdateView(Position, bImmediateShelter);
-    const float Bias = WeatherExposureBias[uint8(SkyState.Clouds.Weather)];
+    const uint8 Weather = uint8(SkyState.Clouds.Weather);
+    float Bias = WeatherExposureBias[Weather];
     if (Bias == 0) return;
+    if (SnowFall[Weather] > 0.f)
+    {
+        // Lift snow under a bright deck without pushing the ship's lamps into the shoulder at night.
+        const float Day = FMath::SmoothStep(-0.09f, 0.26f, float(SkyState.ToSun.Z));
+        Bias = FMath::Lerp(0.05f, Bias, Day);
+    }
     if (AActor* Actor = Ground.Get())
         if (auto* Exposure = Actor->FindComponentByClass<UPostProcessComponent>())
         {
