@@ -9,7 +9,7 @@ fn index(i: usize, j: usize) -> usize {
 #[test]
 fn ground_colours_come_from_the_material_palette() {
     let palette: std::collections::BTreeMap<String, [f64; 3]> =
-        serde_json::from_str(include_str!("../../../viewer/scripts/planet_palette.json")).unwrap();
+        serde_json::from_str(include_str!("../planet_palette.json")).unwrap();
     for (layer, name) in ["soil", "scree", "rock", "sand"].into_iter().enumerate() {
         let mut layers = [0; 4];
         layers[layer] = 255;
