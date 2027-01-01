@@ -96,6 +96,7 @@ void UCPlanetSea::ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSea
     Material.SetVectorParameterValue(TEXT("WaveFadeEndM"), FLinearColor(FadeEndM[0], FadeEndM[1], FadeEndM[2]));
     Material.SetScalarParameterValue(TEXT("WaveUnresolvedSlope"), Frame.Displacement ? State.UnresolvedSlopeVariance : State.TotalSlopeVariance);
     Material.SetScalarParameterValue(TEXT("WaveFoamCover"), Frame.Foam.MeanCover);
+    Material.SetScalarParameterValue(TEXT("ShoreCausticSun"), Frame.Caustics.DirectSun);
     Material.SetVectorParameterValue(TEXT("WindDirection"), FLinearColor(float(Wind.X), float(Wind.Y), float(Wind.Z)));
     Material.SetVectorParameterValue(TEXT("WaveBandSlope"), FLinearColor(State.BandSlopeVariance.X, State.BandSlopeVariance.Y, State.BandSlopeVariance.Z));
     if (!Frame.Displacement) return;
@@ -107,6 +108,15 @@ void UCPlanetSea::ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSea
     Material.SetTextureParameterValue(TEXT("PrevWaveDisplacement"), Frame.PreviousDisplacement);
     Material.SetTextureParameterValue(TEXT("WaveSurface"), Frame.Surface);
     Material.SetTextureParameterValue(TEXT("WaveBreaking"), Frame.Breaking);
+    if (Frame.Caustics.Texture)
+    {
+        const auto& Caustics = Frame.Caustics;
+        Material.SetTextureParameterValue(TEXT("ShoreCaustics"), Caustics.Texture);
+        Material.SetVectorParameterValue(TEXT("ShoreCausticCell"), FLinearColor(FVector(Caustics.Cell)));
+        Material.SetVectorParameterValue(TEXT("ShoreCausticOffset"), FLinearColor(Caustics.Offset));
+        Material.SetVectorParameterValue(TEXT("ShoreCausticX"), FLinearColor(Caustics.AxisX));
+        Material.SetVectorParameterValue(TEXT("ShoreCausticY"), FLinearColor(Caustics.AxisY));
+    }
     if (Frame.Foam.Texture)
     {
         const auto& Foam = Frame.Foam;

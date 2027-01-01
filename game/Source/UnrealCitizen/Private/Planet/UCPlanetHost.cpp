@@ -655,6 +655,12 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Famil
         FSCSeaFoamView FoamView{EyeM.GetValue(), WindDirection, ClosestSeaM < 1800.0 ? SeaRadiusM : 0.0};
         FoamView.Shore = DrawnShore;
         FoamView.ShoreInfluence = ShoreInfluence;
+        if (DrawnShore && DrawnShore->bHasNearShallows && ClosestSeaM < 88.0)
+        {
+            FoamView.Sun = SunToDirection.GetSafeNormal();
+            FoamView.DirectSun = FMath::SmoothStep(50.f, 5000.f, SunLux) *
+                (1.f - FMath::SmoothStep(0.35f, 0.90f, Sky.CoverAbove(GetActorLocation() + *EyeM * 100.0)));
+        }
         Frame = SeaGpu->Update(*this, LoadParams.Seed, Tick, State, FoamView);
         if (!bCapture && GetWorld()->IsPaused()) Frame.PreviousDisplacement = Frame.Displacement;
     }

@@ -1,0 +1,79 @@
+#include "/Engine/Public/Platform.ush"
+#include "SCSeaCaustics.ush"
+
+Texture2DArray<float4> CausticSurface;
+SamplerState CausticSampler;
+float3 SunLocal;
+float ShoreSeconds;
+RWTexture2DArray<uint> RayCounts;
+
+uint RayHash(uint i)
+{
+    i = (i ^ (i >> 16)) * 0x7feb352du;
+    i = (i ^ (i >> 15)) * 0x846ca68bu;
+    return i ^ (i >> 16);
+}
+
+[numthreads(8, 8, 1)]
+void CausticRaysCS(uint2 start : SV_DispatchThreadID)
+{
+    uint hash = RayHash(start.x + start.y * (2 * SC_CAUSTIC_SIDE));
+    float2 jitter = (float2(hash & 65535u, hash >> 16) + 0.5) / 65536.0;
+    float2 uv = (float2(start) + jitter) / (2 * SC_CAUSTIC_SIDE);
+    float2 slope = 0.48 * CausticSurface.SampleLevel(CausticSampler, float3(uv, 2), 0).xy
+        + SCShoreShortSlope(uv, ShoreSeconds);
+    float3 ray = refract(-SunLocal, normalize(float3(-slope, 1.0)), 1.0 / 1.33);
+    float2 heading = ray.xy / (max(0.30, -ray.z) * SC_CAUSTIC_TILE_M);
+    [unroll] for (uint level = 0; level < 4; ++level)
+    {
+        uint2 hit = uint2(frac(uv + SCShoreCausticDepths[level] * heading) * SC_CAUSTIC_SIDE);
+        InterlockedAdd(RayCounts[uint3(hit, level)], 1);
+    }
+}
+
+Texture2DArray<uint> Counts;
+RWTexture2D<float4> Resolved;
+
+float4 ReadCounts(int2 at)
+{
+    at &= (SC_CAUSTIC_SIDE - 1);
+    return float4(Counts.Load(int4(at, 0, 0)), Counts.Load(int4(at, 1, 0)),
+                  Counts.Load(int4(at, 2, 0)), Counts.Load(int4(at, 3, 0)));
+}
+
+[numthreads(8, 8, 1)]
+void CausticResolveCS(int2 p : SV_DispatchThreadID)
+{
+    float4 center = ReadCounts(p);
+    float4 cross = ReadCounts(p + int2(-1, 0)) + ReadCounts(p + int2(1, 0))
+        + ReadCounts(p + int2(0, -1)) + ReadCounts(p + int2(0, 1));
+    float4 diagonal = ReadCounts(p + int2(-1, -1)) + ReadCounts(p + int2(1, 1))
+        + ReadCounts(p + int2(-1, 1)) + ReadCounts(p + int2(1, -1));
+    float4 wide = float4(0.10, 0.13, 0.28, 0.61);
+    // Both kernels sum to one. Four rays per pixel give unit mean at every depth.
+    float4 smoothLight = lerp((8.0 * center + cross) / 48.0,
+        (4.0 * center + 2.0 * cross + diagonal) / 64.0, wide);
+    Resolved[p] = 0.64 + 0.36 * smoothLight;
+}
+
+Texture2D<float4> Light;
+RWTexture2DArray<float4> CausticOutput;
+
+[numthreads(8, 8, 1)]
+void CausticMipsCS(uint2 id : SV_DispatchThreadID)
+{
+    if (all(id < SC_CAUSTIC_SIDE / 2 + 2))
+    {
+        uint2 p = ((id - 1) & (SC_CAUSTIC_SIDE / 2 - 1)) * 2;
+        CausticOutput[uint3(id, 1)] = Light.SampleLevel(CausticSampler, (p + 1.0) / SC_CAUSTIC_SIDE, 0);
+    }
+    if (all(id < SC_CAUSTIC_SIDE / 4 + 2))
+    {
+        uint2 p = ((id - 1) & (SC_CAUSTIC_SIDE / 4 - 1)) * 4;
+        float4 a = Light.SampleLevel(CausticSampler, (p + float2(1, 1)) / SC_CAUSTIC_SIDE, 0);
+        float4 b = Light.SampleLevel(CausticSampler, (p + float2(1, 3)) / SC_CAUSTIC_SIDE, 0);
+        float4 c = Light.SampleLevel(CausticSampler, (p + float2(3, 1)) / SC_CAUSTIC_SIDE, 0);
+        float4 d = Light.SampleLevel(CausticSampler, (p + float2(3, 3)) / SC_CAUSTIC_SIDE, 0);
+        CausticOutput[uint3(id, 2)] = 0.25 * (a + b + c + d);
+    }
+}

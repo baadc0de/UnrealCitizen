@@ -22,6 +22,7 @@ constexpr float FoamSpacing[] = {0.25f, 2.f};
 constexpr int64 FoamStride[] = {1, 4};
 constexpr int64 FoamSeedStride[] = {12, 24};
 constexpr int64 FoamSeedTicks = 288;
+constexpr int32 CausticSide = 256;
 
 class FSCSeaRowsCS : public FGlobalShader
 {
@@ -145,11 +146,66 @@ class FSCSeaFineMipsCS : public FGlobalShader
     }
 };
 
+class FSCSeaCausticRaysCS : public FGlobalShader
+{
+    DECLARE_GLOBAL_SHADER(FSCSeaCausticRaysCS);
+    SHADER_USE_PARAMETER_STRUCT(FSCSeaCausticRaysCS, FGlobalShader);
+
+    BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+        SHADER_PARAMETER(FVector3f, SunLocal)
+        SHADER_PARAMETER(float, ShoreSeconds)
+        SHADER_PARAMETER_SAMPLER(SamplerState, CausticSampler)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<float4>, CausticSurface)
+        SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<uint>, RayCounts)
+    END_SHADER_PARAMETER_STRUCT()
+
+    static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+    {
+        return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM6);
+    }
+};
+
+class FSCSeaCausticResolveCS : public FGlobalShader
+{
+    DECLARE_GLOBAL_SHADER(FSCSeaCausticResolveCS);
+    SHADER_USE_PARAMETER_STRUCT(FSCSeaCausticResolveCS, FGlobalShader);
+
+    BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<uint>, Counts)
+        SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, Resolved)
+    END_SHADER_PARAMETER_STRUCT()
+
+    static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+    {
+        return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM6);
+    }
+};
+
+class FSCSeaCausticMipsCS : public FGlobalShader
+{
+    DECLARE_GLOBAL_SHADER(FSCSeaCausticMipsCS);
+    SHADER_USE_PARAMETER_STRUCT(FSCSeaCausticMipsCS, FGlobalShader);
+
+    BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+        SHADER_PARAMETER_SAMPLER(SamplerState, CausticSampler)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D<float4>, Light)
+        SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, CausticOutput)
+    END_SHADER_PARAMETER_STRUCT()
+
+    static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+    {
+        return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM6);
+    }
+};
+
 IMPLEMENT_GLOBAL_SHADER(FSCSeaRowsCS, "/Plugin/SCBridge/Private/SCSeaSpectrum.usf", "RowsCS", SF_Compute);
 IMPLEMENT_GLOBAL_SHADER(FSCSeaColumnsCS, "/Plugin/SCBridge/Private/SCSeaSpectrum.usf", "ColumnsCS", SF_Compute);
 IMPLEMENT_GLOBAL_SHADER(FSCSeaBreakingCS, "/Plugin/SCBridge/Private/SCSeaSpectrum.usf", "BreakingCS", SF_Compute);
 IMPLEMENT_GLOBAL_SHADER(FSCSeaFineMipsCS, "/Plugin/SCBridge/Private/SCSeaSpectrum.usf", "FineMipsCS", SF_Compute);
 IMPLEMENT_GLOBAL_SHADER(FSCSeaFoamStepCS, "/Plugin/SCBridge/Private/SCSeaFoam.usf", "FoamStepCS", SF_Compute);
+IMPLEMENT_GLOBAL_SHADER(FSCSeaCausticRaysCS, "/Plugin/SCBridge/Private/SCSeaCaustics.usf", "CausticRaysCS", SF_Compute);
+IMPLEMENT_GLOBAL_SHADER(FSCSeaCausticResolveCS, "/Plugin/SCBridge/Private/SCSeaCaustics.usf", "CausticResolveCS", SF_Compute);
+IMPLEMENT_GLOBAL_SHADER(FSCSeaCausticMipsCS, "/Plugin/SCBridge/Private/SCSeaCaustics.usf", "CausticMipsCS", SF_Compute);
 
 const TStaticArray<FVector4f, Side / 2>& TwiddleTable()
 {
@@ -225,6 +281,46 @@ void AddFineMips(FRDGBuilder& Graph, FRDGTextureRef Surface)
     Copy.DestSliceIndex = CascadeCount;
     Copy.Size = FIntVector(Side, Side, 1);
     AddCopyTexturePass(Graph, Mips, Surface, Copy);
+}
+
+void AddCaustics(FRDGBuilder& Graph, FRDGTextureRef Surface, FRDGTextureRef Output, uint32 LoopTick, FVector3f Sun)
+{
+    RDG_EVENT_SCOPE(Graph, "SCSea Caustics");
+    const auto* Shaders = GetGlobalShaderMap(GMaxRHIShaderPlatform);
+    const FIntPoint Size(CausticSide, CausticSide);
+    constexpr auto Flags = TexCreate_ShaderResource | TexCreate_UAV;
+    const FRDGTextureRef Counts = Graph.CreateTexture(FRDGTextureDesc::Create2DArray(
+        Size, PF_R32_UINT, FClearValueBinding::None, Flags, 4), TEXT("SCSea.CausticCounts"));
+    const FRDGTextureRef Light = Graph.CreateTexture(FRDGTextureDesc::Create2D(
+        Size, PF_FloatRGBA, FClearValueBinding::None, Flags), TEXT("SCSea.CausticLight"));
+    auto* Rays = Graph.AllocParameters<FSCSeaCausticRaysCS::FParameters>();
+    Rays->SunLocal = Sun;
+    Rays->ShoreSeconds = float(LoopTick) / 60.f;
+    Rays->CausticSampler = TStaticSamplerState<SF_Bilinear, AM_Wrap, AM_Wrap>::GetRHI();
+    Rays->CausticSurface = Surface;
+    Rays->RayCounts = Graph.CreateUAV(Counts);
+    AddClearUAVPass(Graph, Rays->RayCounts, FUintVector4(0, 0, 0, 0));
+    FComputeShaderUtils::AddPass(Graph, RDG_EVENT_NAME("Rays"), TShaderMapRef<FSCSeaCausticRaysCS>(Shaders),
+        Rays, FIntVector(CausticSide / 4, CausticSide / 4, 1));
+
+    auto* Resolve = Graph.AllocParameters<FSCSeaCausticResolveCS::FParameters>();
+    Resolve->Counts = Counts;
+    Resolve->Resolved = Graph.CreateUAV(Light);
+    FComputeShaderUtils::AddPass(Graph, RDG_EVENT_NAME("Resolve"), TShaderMapRef<FSCSeaCausticResolveCS>(Shaders),
+        Resolve, FIntVector(CausticSide / 8, CausticSide / 8, 1));
+    FRHICopyTextureInfo Copy;
+    Copy.Size = FIntVector(CausticSide, CausticSide, 1);
+    Copy.NumSlices = 1;
+    AddCopyTexturePass(Graph, Light, Output, Copy);
+
+    auto* Mips = Graph.AllocParameters<FSCSeaCausticMipsCS::FParameters>();
+    Mips->CausticSampler = Rays->CausticSampler;
+    Mips->Light = Light;
+    Mips->CausticOutput = Graph.CreateUAV(Output);
+    const int32 Groups = FMath::DivideAndRoundUp(CausticSide / 2 + 2, 8);
+    FComputeShaderUtils::AddPass(Graph, RDG_EVENT_NAME("Mips"), TShaderMapRef<FSCSeaCausticMipsCS>(Shaders),
+        Mips, FIntVector(Groups, Groups, 1));
+    Graph.SetTextureAccessFinal(Output, ERHIAccess::SRVMask);
 }
 
 UTextureRenderTarget2DArray* NewTarget(UObject& Owner, int32 Slices, int32 Size = Side)
@@ -319,6 +415,11 @@ struct FSCSeaGpu::FResources
     TStrongObjectPtr<UTextureRenderTarget2DArray> Surfaces[2];
     TStrongObjectPtr<UTextureRenderTarget2DArray> Breaking;
     TStrongObjectPtr<UTextureRenderTarget2DArray> Foam;
+    TStrongObjectPtr<UTextureRenderTarget2DArray> Caustics;
+    decltype(FSCSeaFrame::Caustics) CausticFrame;
+    FVector CausticAnchorM = FVector::ZeroVector;
+    FVector3f CausticSun = FVector3f::ZeroVector;
+    bool bHasCaustics = false;
     uint64 Tick = 0;
     uint64 Seed = 0;
     float Coverage = 0.f;
@@ -454,12 +555,44 @@ FSCSeaFrame FSCSeaGpu::Update(UObject& Owner, uint64 Seed, uint64 Tick, const FS
     }
 
     const int32 Next = bNewWaves ? 1 - Prev : Prev;
-    if (bNewWaves || !Steps.IsEmpty())
+    const FVector Up = View.CameraM.GetSafeNormal();
+    const float SunUp = float(Up | View.Sun);
+    const bool bWantCaustics = GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM6 && View.Shore
+        && View.Shore->bHasNearShallows && View.SeaRadiusM > 1.0 && State.WindMps > 0.45f
+        && FMath::Abs(View.CameraM.Size() - View.SeaRadiusM) < 88.0 && SunUp > 0.2588f && View.DirectSun > 0.01f;
+    bool bTraceCaustics = false;
+    if (bWantCaustics)
+    {
+        auto& Frame = Sea.CausticFrame;
+        const FVector Site = Up * View.SeaRadiusM;
+        if (!Sea.Caustics || FVector::DistSquared(Site, Sea.CausticAnchorM) > FMath::Square(256.0))
+        {
+            if (!Sea.Caustics) Sea.Caustics.Reset(NewTarget(Owner, 3, CausticSide));
+            Sea.CausticAnchorM = Site;
+            const FVector Grid = Site / MeshCellM;
+            Frame.Cell = FIntVector(FMath::FloorToInt(Grid.X), FMath::FloorToInt(Grid.Y), FMath::FloorToInt(Grid.Z));
+            Frame.Offset = FVector3f(Grid - FVector(Frame.Cell));
+            const FVector Reference = FMath::Abs(Up.Z) < 0.9 ? FVector::UpVector : FVector::ForwardVector;
+            Frame.AxisX = FVector3f((Reference ^ Up).GetSafeNormal());
+            Frame.AxisY = FVector3f(Up ^ FVector(Frame.AxisX));
+            Frame.Texture = Sea.Caustics.Get();
+            Sea.bHasCaustics = false;
+        }
+        const FVector3f Sun(View.Sun);
+        const FVector3f Local(Sun | Frame.AxisX, Sun | Frame.AxisY, Sun | (Frame.AxisX ^ Frame.AxisY));
+        bTraceCaustics = !Sea.bHasCaustics || bNewWaves || !Sea.CausticSun.Equals(Local, 0.001f);
+        Sea.CausticSun = Local;
+        Frame.DirectSun = View.DirectSun;
+    }
+    Sea.bHasCaustics = bWantCaustics;
+    if (bNewWaves || !Steps.IsEmpty() || bTraceCaustics)
     {
         FTextureRenderTargetResource* NextDisplacement = Sea.Displacements[Next]->GameThread_GetRenderTargetResource();
         FTextureRenderTargetResource* NextSurface = Sea.Surfaces[Next]->GameThread_GetRenderTargetResource();
         FTextureRenderTargetResource* BreakingTarget = Sea.Breaking->GameThread_GetRenderTargetResource();
         FTextureRenderTargetResource* FoamTarget = Steps.IsEmpty() ? nullptr : Sea.Foam->GameThread_GetRenderTargetResource();
+        FTextureRenderTargetResource* CausticTarget = bTraceCaustics ? Sea.Caustics->GameThread_GetRenderTargetResource() : nullptr;
+        const FVector3f CausticSun = Sea.CausticSun;
         const FSCSeaFoamFrame FoamFrame = Sea.FoamFrame;
         ENQUEUE_RENDER_COMMAND(SCSeaTransform)([=, Steps = MoveTemp(Steps)](FRHICommandListImmediate& RHICmdList)
         {
@@ -496,9 +629,14 @@ FSCSeaFrame FSCSeaGpu::Update(UObject& Owner, uint64 Seed, uint64 Tick, const FS
                     if (Step.Tick == int64(Tick)) AddFoamStep(Graph, Seed, View, FoamFrame, State, Step, Breaking, Displacement, Map, Shore);
                 Graph.SetTextureAccessFinal(Map, ERHIAccess::SRVMask);
             }
-            else AddSeaStep(Graph, Seed, LoopTick, State, true, Displacement, Surface, Breaking);
+            else if (bNewWaves) AddSeaStep(Graph, Seed, LoopTick, State, true, Displacement, Surface, Breaking);
 
             if (bNewWaves) AddFineMips(Graph, Surface);
+            if (CausticTarget)
+            {
+                FRDGTextureRef Light = RegisterExternalTexture(Graph, CausticTarget->GetRenderTargetTexture(), TEXT("SCSea.Caustics"));
+                AddCaustics(Graph, Surface, Light, LoopTick, CausticSun);
+            }
             Graph.SetTextureAccessFinal(Displacement, ERHIAccess::SRVMask);
             Graph.SetTextureAccessFinal(Surface, ERHIAccess::SRVMask);
             Graph.SetTextureAccessFinal(Breaking, ERHIAccess::SRVMask);
@@ -513,5 +651,6 @@ FSCSeaFrame FSCSeaGpu::Update(UObject& Owner, uint64 Seed, uint64 Tick, const FS
     Sea.Coverage = State.FoamCoverage;
     Sea.bHasWaves = true;
     return {Sea.Displacements[Next].Get(), Sea.Displacements[bResetWaves ? Next : Prev].Get(), Sea.Surfaces[Next].Get(),
-        Sea.Breaking.Get(), Sea.bHasFoam ? Sea.FoamFrame : FSCSeaFoamFrame{}};
+        Sea.Breaking.Get(), Sea.bHasFoam ? Sea.FoamFrame : FSCSeaFoamFrame{},
+        Sea.bHasCaustics ? Sea.CausticFrame : decltype(Sea.CausticFrame){}};
 }

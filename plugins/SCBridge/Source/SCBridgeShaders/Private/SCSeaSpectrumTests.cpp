@@ -90,17 +90,44 @@ void CheckShoreFoam(FAutomationTestBase& Test, uint64 Seed, uint64 Tick, const U
     FSCSeaFoamView View = ProbeView;
     auto Patch = MakeShared<FSCSeaShorePatch>();
     Patch->CentreM = FVector(0, 0, View.SeaRadiusM);
-    constexpr int32 Half = FSCSeaShorePatch::Side / 2;
-    for (int32 Y = -Half; Y <= Half; ++Y)
-        for (int32 X = -Half; X <= Half; ++X)
-            Patch->DepthExposure.Emplace(X * FSCSeaShorePatch::StepM * 0.03f, 1.f);
+    Patch->SampleDepth([](float X, float, float& Depth) { Depth = X * 0.03f; return true; });
     View.Shore = Patch;
+    View.Sun = FVector(0.54, 0.0, 0.84).GetSafeNormal();
     FSCSeaGpu GPU;
     const SCSeaSpectrum::FSeaState State(10.f);
     const FSCSeaFrame Frame = GPU.Update(*GetTransientPackage(), Seed, Tick, State, View);
     if (!Test.TestNotNull(TEXT("allocate the shoreline foam map"), Frame.Foam.Texture)) return;
     const auto Pixels = ReadFoam(Frame, Film, State, true);
     if (!Test.TestEqual(TEXT("read the coastal history"), Pixels.Num(), ProbeSide * ProbeSide)) return;
+    if (Test.TestNotNull(TEXT("sunlit shallows produce a ray density map"), Frame.Caustics.Texture))
+    {
+        TArray<FFloat16Color> Light;
+        const auto* Target = Frame.Caustics.Texture->GameThread_GetRenderTargetResource();
+        const int32 Size = Frame.Caustics.Texture->SizeX;
+        ENQUEUE_RENDER_COMMAND(SCSeaReadCaustics)([Target, Size, &Light](FRHICommandListImmediate& RHICmdList)
+        {
+            RHICmdList.ReadSurfaceFloatData(Target->GetRenderTargetTexture(), FIntRect(0, 0, Size, Size),
+                Light, CubeFace_PosX, 0, 0);
+        });
+        FlushRenderingCommands();
+        if (Test.TestEqual(TEXT("read every caustic texel"), Light.Num(), Size * Size))
+        {
+            FVector4d Sum(0.0, 0.0, 0.0, 0.0);
+            float Min = 1.f, Max = 1.f;
+            for (const FFloat16Color& Texel : Light)
+            {
+                Sum += FVector4d(Texel.R.GetFloat(), Texel.G.GetFloat(), Texel.B.GetFloat(), Texel.A.GetFloat());
+                Min = FMath::Min(Min, Texel.G.GetFloat());
+                Max = FMath::Max(Max, Texel.G.GetFloat());
+            }
+            const FVector4d Mean = Sum / double(Light.Num());
+            Test.TestTrue(TEXT("the rays conserve light at every depth"), Mean.Equals(FVector4d(1.0, 1.0, 1.0, 1.0), 0.05));
+            Test.TestTrue(TEXT("the rays concentrate light at 30 centimetres"), Min < 0.8f && Max > 2.5f);
+        }
+    }
+    View.Sun = FVector::ForwardVector;
+    Test.TestNull(TEXT("the caustic map is inactive with the sun on the horizon"),
+        GPU.Update(*GetTransientPackage(), Seed, Tick, State, View).Caustics.Texture);
     float Breaker = 0.f, Dry = 0.f, GlintError = 0.f;
     for (int32 I = 0; I < Pixels.Num(); ++I)
     {

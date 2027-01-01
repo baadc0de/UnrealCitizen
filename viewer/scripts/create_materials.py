@@ -2168,7 +2168,7 @@ def ground_master():
             sand *= lerp(1.0, SCShoreSand(at, Shore.x, Shore.y, wet, pixelM), Layers.w * shoreDetail);
             [branch] if (rim > 0.012)
             {
-                float rank = SCShoreRank(Film, FilmSampler, at, up);
+                float rank = SCShoreFilmRank(Film, FilmSampler, at, up, SCShoreFilmMip(pixelM), 0.0);
                 FSCShoreFoamRelief relief = SCShoreFoamRelief(Film, FilmSampler, at, up, TileX, TileY,
                     rim, 0.0, rank, ViewDir, SunDir, Distance * 0.01, pixelM);
                 float3 n = normalize(up + TileX * relief.Slope.x + TileY * relief.Slope.y);
@@ -2322,6 +2322,11 @@ def planet_sea_master():
                                 ("OpticalPath", f1), ("ShoreLight", f3)),
                        **body, WindDirection=wind_dir, BandSlope=band_slope, UnresolvedSlope=unresolved,
                        SurfaceTex=sea_surface, BreakTex=breaking, BubbleTex=bubbles, SandWeight=(vertex, "A"),
+                       CausticMap=field("ShoreCaustics"), CausticSun=g.scalar("ShoreCausticSun", 0.0, "Sea"),
+                       CausticCell=g.vector("ShoreCausticCell", (0.0, 0.0, 0.0), "Sea"),
+                       CausticOffset=g.vector("ShoreCausticOffset", (0.0, 0.0, 0.0), "Sea"),
+                       CausticX=g.vector("ShoreCausticX", (1.0, 0.0, 0.0), "Sea"),
+                       CausticY=g.vector("ShoreCausticY", (0.0, 1.0, 0.0), "Sea"),
                        SunDir=sun_dir, SunLux=sun_lux, Sunlight=sun_light,
                        ShoreSeconds=shore_time, WindSpeed=shore_wind, WaveHeight=shore_height, WaveOffsetM=wave_offset,
                        BiasM=g.const(SEA_CONSTANTS["surface_bias_m"]),

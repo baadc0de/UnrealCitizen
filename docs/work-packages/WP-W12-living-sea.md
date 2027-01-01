@@ -66,7 +66,8 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
    A short bathymetry chart attenuates waves in sheltered channels. Alongshore phase offsets break up the depth-driven fronts.
    Mesh spacing limits their slope and width, and the breaking surface moves radially. The canonical tick drives overlapping
    swash on the same mesh. Foam follows the distance along the face. A shared height field gives the foam relief, scattering
-   and partial cover. `M_SC_Ground` uses the peak run-up of the last minute for wet sand and the last fronts for residual rims.
+   and partial cover. The last bores leave lace in the backwash for up to 17 seconds. `M_SC_Ground` uses the peak run-up
+   of the last minute for wet sand and shades the remaining rims with the same bubble height as the water.
    Steep shores have reflected waves and backwash. Coastal foam decays in the drifting whitecap map.
 4. **Engine wash & wake.** Run one camera/ship-centred `256²` or `512²` ping-pong height+foam RT (`64–128 m`, texel-snapped), read as
    gradient in PS and height in VS, trailing rearward along velocity behind fast ships (`≥ 60 m/s`). **Multi-ship limit:** one window
@@ -74,8 +75,10 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
    publishes per-frame `FSCExhaustStamp` (`WorldPos`, `Direction`, `Strength`, `RadiusM`, `CutoffSpeedMps`, `Kind`) from `FSCThrusterBinding`,
    `UcActuation` and `uc-pack` thrust; sea sim reads them on water, and dust, sand, snow and grass read the same stamps on land.
 5. **Opaque water.** `M_SC_PlanetSea` remains opaque and works on Nanite. A refracted eye ray finds the sloping bed in the
-   shallows. Sand details, caustics and foam shadows share that bed point. The ray shades the bed plane only, so submerged
-   parts of ships and rocks are absent. Actual scene refraction is a later decision.
+   shallows. Sand details, caustics and foam shadows share that bed point. Near a sunlit shore, compute sends rays through
+   fine wave slopes to four depths in an 8 m tile. The bed interpolates between depths and filters the ray density with mips.
+   Each layer preserves mean light. The ray shades the bed plane only, so submerged parts of ships and rocks are absent.
+   Actual scene refraction is a later decision.
 
 ## 4. Pull requests
 

@@ -11,33 +11,21 @@ float3 SCShoreBedTrace(float3 ray, float2 slope, float depth)
     return float3(x * distance, y * distance, distance);
 }
 
-float SCShoreFocusedLine(float phase, float spread)
+float SCShoreFresnelWeight(float depth)
 {
-    float lobe = 0.5f + 0.5f * cos(phase);
-    float squared = lobe * lobe;
-    float fourth = squared * squared;
-    // The integrals of cos^8(x/2) and cos^16(x/2) over a period.
-    float soft = fourth * (256.0f / 70.0f);
-    float sharp = fourth * fourth * (65536.0f / 12870.0f);
-    return sharp + (soft - sharp) * spread;
+    return 1.0f - smoothstep(1.7f, 4.3f, depth);
 }
 
-float SCShoreCaustic(float phaseA, float phaseB, float depth)
+float SCShoreLaceAge(float seconds)
 {
-    float spread = smoothstep(0.35f, 2.4f, depth);
-    // Each line family is displaced along its crest. Its integral stays one.
-    float a = phaseA + 1.36f * sin(phaseB) + 0.31f * sin(2.0f * phaseB);
-    float b = phaseB - 1.15f * sin(phaseA + 0.42f);
-    float c = phaseA + phaseB + 0.76f * sin(phaseB - phaseA);
-    return 0.44f * SCShoreFocusedLine(a, spread) + 0.39f * SCShoreFocusedLine(b, spread)
-        + 0.17f * SCShoreFocusedLine(c, spread);
+    return smoothstep(0.25f, 1.10f, seconds) * (1.0f - smoothstep(3.0f, 17.0f, seconds));
 }
 
 // Rounded walls grow in the same ranked field used for cover.
 float2 SCShoreFoamMass(float amount, float rank, float lip)
 {
-    float wall = smoothstep(1.0f - amount - 0.09f, 1.0f - amount + 0.09f, rank);
-    float height = smoothstep(0.0f, 0.13f, amount) * wall * (0.48f + 0.52f * wall)
-        * (0.012f + 0.029f * amount + 0.21f * lip * smoothstep(0.39f, 0.88f, amount));
-    return float2(height, 1.0f - exp(-38.0f * height));
+    float wall = smoothstep(1.03f - amount, 1.22f - amount, rank);
+    float height = smoothstep(0.0f, 0.13f, amount) * wall
+        * (0.013f + 0.028f * smoothstep(0.46f, 0.88f, amount) + 0.21f * lip * smoothstep(0.39f, 0.88f, amount));
+    return float2(height, 1.0f - exp(-75.0f * height));
 }

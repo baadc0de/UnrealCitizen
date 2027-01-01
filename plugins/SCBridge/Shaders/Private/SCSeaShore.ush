@@ -1,5 +1,6 @@
 #pragma once
 #include "SCSeaShoreScalar.ush"
+#include "SCSeaShoreOptics.ush"
 
 // Coordinates repeat on the same body-fixed lattice on both sides of the waterline.
 float3 SCShorePosition(int3 origin, float3 p)
@@ -43,8 +44,30 @@ struct FSCWetBeach
     float FilmEdgeM;
 };
 
+float SCShoreBackwashLace(float depth, float slope, float3 p, float seconds, float wind, float height, float wave)
+{
+    [branch] if (wind < 2.5 || slope > 0.18 || depth > 0.75) return 0.0;
+    float time = seconds * (6.2831853 / 1024.0);
+    float3 q = p * (6.2831853 / 8192.0);
+    float timeSinceBore = frac(wave - 0.19 + 0.13 * depth) * 6.4;
+    float lace = 0.0;
+    [unroll] for (int back = 0; back < 3; ++back)
+    {
+        float age = timeSinceBore + 6.4 * back;
+        float strength = SCShoreSet(p, seconds - age);
+        float runup = SCShoreRunup(wind, height, slope, strength);
+        float sheet = 1.0 - smoothstep(0.38, 0.75, depth);
+        sheet *= smoothstep(-runup, -0.75 * runup, depth + 0.005);
+        lace = max(lace, sheet * SCShoreLaceAge(age) * smoothstep(0.18, 0.73, strength));
+    }
+    float folds = sin(dot(q, float3(1827, -1553, 433)) + 37.0 * time);
+    float channels = sin(dot(q, float3(10393, 3161, -3917)) - 89.0 * time + 2.8 * folds);
+    float bands = smoothstep(-0.49, 0.78, 0.59 * folds + 0.41 * channels);
+    return 0.52 * lace * smoothstep(2.5, 6.0, wind) * lerp(0.20, 1.0, bands);
+}
+
 FSCShore SCShoreSurface(float depth, float slope, float3 p, float seconds, float wind, float height, float pixelM,
-                        float postM = 0.0, float breakerDetail = 0.0)
+                        float postM = 0.0, float breakerDetail = 0.0, bool withLace = false)
 {
     FSCShore shore = (FSCShore)0;
     [branch] if (depth < -SC_SHORE_RUNUP_LIMIT || depth > 4.0 || slope < 0.002 || wind <= 1.5) return shore;
@@ -110,6 +133,7 @@ FSCShore SCShoreSurface(float depth, float slope, float3 p, float seconds, float
             beach * (1.0 - smoothstep(-0.02, 0.10, depth)));
         shore.Lip = max(shore.Lip, rim * running);
     }
+    if (withLace) shore.Foam = max(shore.Foam, SCShoreBackwashLace(depth, slope, p, seconds, wind, height, wave));
     return shore;
 }
 
@@ -147,6 +171,7 @@ FSCWetBeach SCShoreWetBeach(float depth, float slope, float3 p, float seconds, f
     // Break the leftover rims at much larger scales than individual bubbles.
     float gap = sin(dot(p, float3(939, -470, 602)) * (6.2831853 / 8192.0) + seconds * (6.2831853 / 1024.0));
     beach.Rim *= 0.30 * smoothstep(4.0, 10.0, wind) * smoothstep(-0.55, 0.56, gap);
+    beach.Rim = max(beach.Rim, SCShoreBackwashLace(depth, slope, p, seconds, wind, height, wave));
     return beach;
 }
 

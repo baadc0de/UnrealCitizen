@@ -89,6 +89,9 @@ bool FSCSeaShorePatch::SampleDepth(TFunctionRef<bool(float, float, float&)> Dept
     constexpr int32 Half = Side / 2;
     float MinDepth = MAX_flt;
     float MaxDepth = -MAX_flt;
+    float NearMin = MAX_flt;
+    float NearMax = -MAX_flt;
+    bHasNearShallows = false;
     DepthExposure.Init(FVector2f(0.f, 1.f), Side * Side);
     for (int32 Y = -Half; Y <= Half; ++Y)
         for (int32 X = -Half; X <= Half; ++X)
@@ -97,7 +100,13 @@ bool FSCSeaShorePatch::SampleDepth(TFunctionRef<bool(float, float, float&)> Dept
             if (!Depth(X * StepM, Y * StepM, D)) return false;
             MinDepth = FMath::Min(MinDepth, D);
             MaxDepth = FMath::Max(MaxDepth, D);
+            if ((X * X + Y * Y) * StepM * StepM < FMath::Square(128.f))
+            {
+                NearMin = FMath::Min(NearMin, D);
+                NearMax = FMath::Max(NearMax, D);
+            }
         }
+    bHasNearShallows = NearMin < 2.5f && NearMax > 0.f;
     if (MinDepth > 16.f || MaxDepth < 0.f) DepthExposure.Reset();
     return true;
 }
@@ -213,15 +222,11 @@ bool FSCSeaShallowsTest::RunTest(const FString&)
     TestTrue(TEXT("the bed trace vanishes at the waterline"),
         SCShoreBedTrace(Ray, FVector2f(0.14f, 0), 0.f).IsZero());
 
-    for (float D : {0.1f, 0.25f, 0.4f, 1.0f, 2.4f})
-    {
-        constexpr int32 Count = 64;
-        double Sum = 0.0;
-        for (int32 Y = 0; Y < Count; ++Y)
-            for (int32 X = 0; X < Count; ++X)
-                Sum += SCShoreCaustic((X + 0.5f) * UE_TWO_PI / Count, (Y + 0.5f) * UE_TWO_PI / Count, D);
-        TestNearlyEqual(TEXT("caustic focusing conserves mean light at each depth"), Sum / (Count * Count), 1.0, 0.05);
-    }
+    TestTrue(TEXT("the bed Fresnel term crosses the old depth boundary smoothly"),
+        FMath::Abs(SCShoreFresnelWeight(2.99f) - SCShoreFresnelWeight(3.01f)) < 0.02f);
+    TestTrue(TEXT("the bore leaves lace until the backwash has run out"),
+        SCShoreLaceAge(0.f) == 0.f && SCShoreLaceAge(6.f) > 0.8f &&
+        SCShoreLaceAge(12.f) > 0.25f && SCShoreLaceAge(18.f) == 0.f);
     for (float Rank : {0.f, 0.33f, 0.72f, 1.f})
         TestTrue(TEXT("empty water has zero foam height and cover"), SCShoreFoamMass(0.f, Rank, 1.f).IsZero());
     const FVector2f Lace = SCShoreFoamMass(0.36f, 0.85f, 0.f);
