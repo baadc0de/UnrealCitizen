@@ -84,18 +84,25 @@ TArray<FFloat16Color> ReadFoam(const FSCSeaFrame& Frame, const UTexture2D& Film,
 void CheckFoam(FAutomationTestBase& Test, const TArray<FFloat16Color>& Pixels, const SCSeaSpectrum::FSeaState& State)
 {
     if (!Test.TestEqual(TEXT("read the shaded foam map"), Pixels.Num(), ProbeSide * ProbeSide)) return;
-    double Map = 0.0, Far = 0.0;
+    double Map = 0.0, Far = 0.0, Wide = 0.0, WideSquared = 0.0;
     for (const FFloat16Color& Pixel : Pixels)
     {
         Map += Pixel.R.GetFloat();
         Far += Pixel.G.GetFloat();
+        const double WideCover = Pixel.A.GetFloat();
+        Wide += WideCover;
+        WideSquared += WideCover * WideCover;
     }
     Map /= Pixels.Num();
     Far /= Pixels.Num();
     Test.AddInfo(FString::Printf(TEXT("Wind %g m/s: map foam %.2f%%, beyond the map %.2f%%"), State.WindMps, 100.0 * Map, 100.0 * Far));
     if (State.WindMps >= 18.f)
+    {
         Test.TestTrue(TEXT("storm foam covers 8 to 11 percent inside and outside the map"),
             Map >= 0.08 && Map <= 0.11 && Far >= 0.08 && Far <= 0.11);
+        const double WideVariance = WideSquared / Pixels.Num() - FMath::Square(Wide / Pixels.Num());
+        Test.TestTrue(TEXT("the far film breaks up a resolved constant swell patch"), WideVariance > 0.0025);
+    }
     else if (State.WindMps >= 12.f)
         Test.TestTrue(TEXT("strong breeze foam covers 2 to 4 percent inside and outside the map"),
             Map >= 0.02 && Map <= 0.04 && Far >= 0.02 && Far <= 0.04);
@@ -138,6 +145,12 @@ void CheckFoamMotion(FAutomationTestBase& Test, uint64 Seed, uint64 Tick, const 
         SeedDifference, ShiftDifference));
     Test.TestTrue(TEXT("a cold seed agrees with a stepped map"), SeedDifference < 0.035);
     Test.TestTrue(TEXT("integer scrolling preserves overlapping foam"), ShiftDifference < 0.001f);
+
+    FSCSeaFoamFrame Ramp;
+    for (const float Wind : {18.25f, 18.5f, 18.75f})
+        Ramp = Stepped.Update(Owner, Seed, Tick, SCSeaSpectrum::FSeaState(Wind), ProbeView).Foam;
+    Test.TestTrue(TEXT("a continuous wind ramp keeps the foam frame in place"),
+        Ramp.Origins == Step.Foam.Origins && FMath::IsNearlyEqual(Ramp.DriftM, Step.Foam.DriftM, 1e-4f));
 }
 
 void ReadFields(const FSCSeaFrame& Frame, TArray<FFloat16Color> (&Displacement)[SCSeaSpectrum::CascadeCount],

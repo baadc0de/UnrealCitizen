@@ -97,15 +97,22 @@ AUCPlanetHost::AUCPlanetHost()
 #if SC_WITH_RPC
     // The frame capture's console steps evaluate the loaded leg and sea wind on its output clock.
     static FAutoConsoleCommandWithWorldAndArgs PoseTime(
-        TEXT("uc.Planet.PoseTime"), TEXT("Evaluate the planet camera's current leg at a time in seconds."),
+        TEXT("uc.Planet.PoseTime"), TEXT("Evaluate the planet camera leg at a time in seconds, with an optional continuous wind speed in m/s."),
         FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
             double TimeS = 0.0;
             AUCPlanetHost* Host = Find(World);
-            if (Host && Host->IsBakeReady() && Args.Num() == 1 && LexTryParseString(TimeS, *Args[0]) && FMath::IsFinite(TimeS))
+            if (!Host || !Host->IsBakeReady() || Args.IsEmpty() || Args.Num() > 2
+                || !LexTryParseString(TimeS, *Args[0]) || !FMath::IsFinite(TimeS)) return;
+            if (Args.Num() == 2)
             {
-                Host->ActiveLegTimeS = TimeS;
-                Host->ApplyPoseNow();
+                double Speed = 0.0;
+                if (!LexTryParseString(Speed, *Args[1]) || !FMath::IsFinite(Speed) || Speed < 0.0 || Speed > 100.0)
+                    return;
+                Host->bWindOverride = true;
+                Host->WindSpeedMps = float(Speed);
             }
+            Host->ActiveLegTimeS = TimeS;
+            Host->ApplyPoseNow(Args.Num() == 2);
         }));
     static FAutoConsoleCommandWithWorldAndArgs SeaWindCmd(
         TEXT("uc.Planet.Wind"), TEXT("Set the planet sea wind speed (m/s) and optional body-frame direction (dx dy dz)."),
@@ -789,7 +796,7 @@ double AUCPlanetHost::QuerySurfaceHeightM(const FVector& UnitDir, uint64 Tick) c
     return SeaM + FVector::DotProduct(Wave, Up);
 }
 
-void AUCPlanetHost::ApplyPoseNow()
+void AUCPlanetHost::ApplyPoseNow(bool bSmoothMove)
 {
     ActiveLeg.BodyRadiusM = double(LoadParams.RadiusM);
     const FVector PrevPosM = CurrentPose.PositionM;
@@ -831,9 +838,12 @@ void AUCPlanetHost::ApplyPoseNow()
     if (bBakeReady)
     {
         bPosePending = false;
-        PoseStartWallS = FPlatformTime::Seconds();
-        FirstFullSeconds = -1.0;
-        bMeasuredFirstFull = false;
+        if (!bSmoothMove)
+        {
+            PoseStartWallS = FPlatformTime::Seconds();
+            FirstFullSeconds = -1.0;
+            bMeasuredFirstFull = false;
+        }
         if (TileFactory)
         {
             if (bPendingResetStats)
@@ -843,7 +853,7 @@ void AUCPlanetHost::ApplyPoseNow()
                 bPendingResetStats = false;
             }
             const bool bJumpedFar = !bHadPrevPose || (CurrentPose.PositionM - PrevPosM).Size() > 500.0;
-            if (!bPlayingLeg || bJumpedFar) TileFactory->NoteTeleport();
+            if ((!bPlayingLeg && !bSmoothMove) || bJumpedFar) TileFactory->NoteTeleport();
             else TileFactory->MarkSelectionDirty();
         }
     }

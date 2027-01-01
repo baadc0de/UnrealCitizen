@@ -9,23 +9,24 @@ float2 SCSeaFoamGrid(float2 driftingM, int level)
     return driftingM / SCSeaFoamSpacing[level];
 }
 
-float SCSeaFoamInterior(float2 grid, float2 origin, float border)
+float SCSeaFoamInterior(float2 grid, float2 origin)
 {
     float2 edge = min(grid - origin, origin + SCSeaFoamSide - grid);
-    return smoothstep(2.0, border, min(edge.x, edge.y));
+    return smoothstep(2.0, 2.0 + SCSeaFoamSide / 3.0, min(edge.x, edge.y));
 }
 
-float3 SCSeaFoamAmount(Texture2DArray map, SamplerState mapSampler, float2 driftingM,
+float2 SCSeaFoamAmount(Texture2DArray map, SamplerState mapSampler, float2 driftingM,
                       float4 origins, float swellCompression, float meanCover, float pixelM)
 {
     float2 fine = SCSeaFoamGrid(driftingM, 0);
-    float fineWeight = SCSeaFoamInterior(fine, origins.xy, 64.0);
+    float fineWeight = SCSeaFoamInterior(fine, origins.xy);
     float2 coarse = SCSeaFoamGrid(driftingM, 1);
-    float coarseWeight = SCSeaFoamInterior(coarse, origins.zw, 80.0);
+    float coarseWeight = SCSeaFoamInterior(coarse, origins.zw);
     // Keep whitecaps on resolved swells outside the map. Unresolved crests contribute their mean.
     float crest = smoothstep(0.55, 1.35, swellCompression);
     float resolved = 1.0 - smoothstep(3.0, 16.0, pixelM);
-    float farCover = saturate(meanCover * lerp(1.0, 0.12 + 5.0 * crest, resolved));
+    float crestGain = lerp(5.40, 4.68, smoothstep(0.025, 0.095, meanCover));
+    float farCover = saturate(meanCover * lerp(1.0, 0.16 + crestGain * crest, resolved));
     float amount = farCover;
     [branch] if (fineWeight < 1.0 && coarseWeight > 0.0)
     {
@@ -37,15 +38,25 @@ float3 SCSeaFoamAmount(Texture2DArray map, SamplerState mapSampler, float2 drift
         float2 foam = map.SampleLevel(mapSampler, float3(frac(fine / SCSeaFoamSide), 0), 0).rg;
         amount = lerp(amount, foam.x + foam.y, fineWeight);
     }
-    return float3(saturate(amount), max(fineWeight, coarseWeight), farCover);
+    return float2(saturate(amount), 1.0 - fineWeight);
 }
 
-float2 SCSeaFoamFilm(Texture2D film, SamplerState filmSampler, float2 driftingM, float pixelM, float amount)
+float SCSeaFilmCover(float share, float rank, float resolved)
 {
+    float width = max(1e-5, min(0.15, min(share, 1.0 - share)));
+    float walls = smoothstep(1.0 - share - width, 1.0 - share + width, rank);
+    return lerp(share, walls, resolved);
+}
+
+float2 SCSeaShadeFoam(Texture2D film, SamplerState filmSampler, float2 driftingM, float pixelM, float2 mapped)
+{
+    float amount = mapped.x;
     [branch] if (amount <= 1e-4) return float2(0.0, 0.72);
+    float widePower = 0.30 * mapped.y;
     float cover = 1.0;
     float albedo = 0.72;
-    float3 share = pow(saturate(amount), float3(0.50, 0.29, 0.21));
+    float logAmount = log2(amount);
+    float3 share = exp2(logAmount * (1.0 - widePower) * float3(0.50, 0.29, 0.21));
     static const float sizes[] = {6.0, 1.5, 0.30};
     [unroll] for (int layer = 0; layer < 3; ++layer)
     {
@@ -56,25 +67,25 @@ float2 SCSeaFoamFilm(Texture2D film, SamplerState filmSampler, float2 driftingM,
         {
             float2 uv = driftingM / (12.0 * size * float2(1.7, 1.0)) + float2(0.435, 0.325) * layer;
             float3 ranks = film.SampleLevel(filmSampler, uv, 0).rgb;
-            float rank = ranks[layer];
-            float width = max(1e-5, min(0.15, min(layerCover, 1.0 - layerCover)));
-            float walls = smoothstep(1.0 - layerCover - width, 1.0 - layerCover + width, rank);
-            layerCover = lerp(layerCover, walls, resolved);
+            layerCover = SCSeaFilmCover(layerCover, ranks[layer], resolved);
             if (layer > 0) albedo += (ranks[(layer + 1) % 3] - 0.5) * resolved * 0.28;
         }
         cover *= layerCover;
     }
-    return float2(cover, clamp(albedo, 0.55, 0.85));
-}
-
-float2 SCSeaShadeFoam(Texture2D film, SamplerState filmSampler, float2 driftingM, float pixelM, float3 mapped)
-{
-    float distant = mapped.z;
-    [branch] if (mapped.y < 1.0 && distant > 0.001 && pixelM < 6.0)
+    [branch] if (widePower > 0.0)
     {
-        float rank = film.SampleLevel(filmSampler, driftingM / float2(122.4, 72.0), 0).r;
-        distant *= lerp(1.0, 0.4 + 1.2 * rank, 1.0 - smoothstep(2.4, 6.0, pixelM));
+        float wideShare = exp2(logAmount * widePower);
+        const float size = 32.0;
+        float resolved = 1.0 - smoothstep(0.35 * size, size, pixelM);
+        [branch] if (resolved > 0.0)
+        {
+            float2 uv = driftingM / (12.0 * size * float2(2.3, 1.0)) + float2(0.31, 0.84);
+            float rank = film.SampleLevel(filmSampler, uv, 0).g;
+            wideShare = SCSeaFilmCover(wideShare, rank, resolved);
+        }
+        cover *= wideShare;
     }
-    [branch] if (mapped.y <= 0.0) return float2(distant, 0.72);
-    return lerp(float2(distant, 0.72), SCSeaFoamFilm(film, filmSampler, driftingM, pixelM, mapped.x), mapped.y);
+    albedo = clamp(albedo, 0.55, 0.85);
+    float denseAlbedo = 0.54 + 0.46 * (albedo - 0.55);
+    return float2(cover, lerp(albedo, denseAlbedo, smoothstep(0.20, 0.60, amount)));
 }

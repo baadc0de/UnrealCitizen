@@ -211,7 +211,7 @@ float openFoam = 0.0;
     float3 fromAnchor = 256.0 * (float3(origin - int3(round(FoamAnchor))) + p - FoamOffset);
     float2 driftingM = float2(dot(fromAnchor, FoamAlong) - FoamDrift, dot(fromAnchor, FoamAcross));
     float swellSigma = max(0.025, 1.2 * sqrt(BandSlope.x));
-    float3 mapped = SCSeaFoamAmount(FoamMap, FoamMapSampler, driftingM, FoamOrigins,
+    float2 mapped = SCSeaFoamAmount(FoamMap, FoamMapSampler, driftingM, FoamOrigins,
                                    swellCompression / swellSigma, FoamMeanCover, softPixel);
     float2 film = SCSeaShadeFoam(BubbleTex, BubbleTexSampler, driftingM, softPixel, mapped);
     openFoam = film.x * foamFade * smoothstep(0.05, 1.5, Depth);

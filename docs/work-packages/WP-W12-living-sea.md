@@ -54,8 +54,9 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
    the wind. Its snapped window scrolls by changing texel ownership, so overlapping foam keeps its texels.
    The inner level steps each tick and the outer level every fourth tick. A new frame seeds at coarser canonical steps and
    estimates where the crest passed between them. The map and its body-space frame are available to later foam writers.
-   The surface blends the levels into swell-modulated mean cover at the edge. A ranked bubble texture in the same drifting frame
-   controls thickness and colour at three scales. Subpixel bubbles contribute fractional cover. Calm or unseen seas skip the map.
+   The surface blends coverage over a third of each level before dissolving it. Beyond the map, resolved swells shape the cover.
+   A ranked bubble texture in the drifting frame uses three near scales and a 32 m octave for distant crests. Subpixel bubbles
+   contribute fractional cover. Dense foam has lower reflectance so it retains interior detail. Calm or unseen seas skip the map.
    The optical model keeps resolved swell slopes in the normal and unresolved slope energy in roughness. The deep water tint
    is dark, troughs lose some reflected light, and thin crests transmit light. The sky shelter texture masks rain ripples.
 3. **Shore.** Damp waves and add quartic shore foam from vertex depth (`UCPlanetSea.cpp` RG, `1/32 m` steps). On gentle beaches (depth
@@ -72,7 +73,7 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
 
 | PR | Files | Done means | Test | Film (s, heights, speeds) | Waits for |
 |---|---|---|---|---|---|
-| **W12-1** Waves & crest foam | `SCBridgeShaders`, `planet_sea.py`, `UCPlanetSea.cpp` | Directional spectrum, WPO velocity, drifting foam map and rain ripples | `SCBridge.Planet.SeaSpectrum`, `UnrealCitizen.Planet.SeaWaves` | 20–30 s ride from 2 m to 50 m in 18 m/s wind | `ucsim` sky `sample` |
+| **W12-1** Waves & crest foam | `SCBridgeShaders`, `planet_sea.py`, `UCPlanetSea.cpp` | Directional spectrum, WPO velocity, drifting foam map and rain ripples | `SCBridge.Planet.SeaSpectrum`, `UnrealCitizen.Planet.SeaWaves` | 20–30 s from 2 m at 12 m/s to 50 m at 18 m/s, then a sunward pass up to 300 m | `ucsim` sky `sample` |
 | **W12-2** Shore | `planet_sea.py`, `create_materials.py`, `UCPlanetSea.cpp` | Depth damping, shallow tint, quartic foam, beach run-up + drying wet sand, steep-shore line | `UnrealCitizen.Planet.SeaShore` | `15 s`: `2` & `25 m` (`0–10 m/s`), beach & cliff | W12-1 |
 | **W12-3** Window & water wash | `SCGroundWash.h/.cpp`, `UCPlanetSeaSim.h/.cpp`, `planet_sea.py`, `SCBridgeFx` | `FSCGroundWash` stamps, `256²`/`512²` ping-pong sim (`0 ms` idle), thruster craters/foam, water wash FX | `SCBridge.GroundWash.Stamps` + `SeaSim` | `20 s`: Cutlass hover `5/15/40 m` (`0–20 m/s`) + idle | W12-1, wash FX |
 | **W12-4** Fast-ship wake | `SCGroundWash.cpp`, `UCPlanetSeaSim.cpp`, `planet_sea.py`, `SCBridgeFx` | Trailing window, noise-swayed V-wake (`60–140 m/s`), wake spray, thruster cut-off handover | `UnrealCitizen.Planet.SeaWake` | `15 s`: Gladius & C2, `10/25 m`, `60/100/140 m/s` | W12-3 |

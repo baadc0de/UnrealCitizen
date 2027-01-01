@@ -390,6 +390,12 @@ FSCSeaFrame FSCSeaGpu::Update(UObject& Owner, uint64 Seed, uint64 Tick, const FS
             for (int32 Level = 0; Level < 2; ++Level)
                 Sea.FoamTicks[Level] = FoamTickAtOrBefore(Now, FoamStride[Level]) - FoamSeedTicks;
         }
+        else if (State.WindMps != Sea.FoamWindSpeed)
+        {
+            // Change the drift rate from this tick while keeping the map's current position.
+            Sea.FoamDriftBase += double(Now) * (State.WindMps - Sea.FoamWindSpeed) * (0.03 / 60.0);
+            Sea.FoamWindSpeed = State.WindMps;
+        }
 
         const double DriftPerTick = (0.03 / 60.0) * Sea.FoamWindSpeed;
         bool ResetLevel[] = {bReseed, bReseed};

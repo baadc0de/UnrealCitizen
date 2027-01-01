@@ -180,7 +180,7 @@ private:
     void RefreshAir();
     void ResolveGroundMaterial(FString& Detail);
     void RebuildTileFactory();
-    void ApplyPoseNow();
+    void ApplyPoseNow(bool bSmoothMove = false);
     void AdvanceLegPlayback(double DeltaSeconds);
     double CurrentWallSeconds() const;
     double QueryGroundHeightM(const FVector& UnitDir) const;
