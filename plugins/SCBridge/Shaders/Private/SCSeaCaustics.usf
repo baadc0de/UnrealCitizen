@@ -49,11 +49,13 @@ void CausticResolveCS(int2 p : SV_DispatchThreadID)
         + ReadCounts(p + int2(0, -1)) + ReadCounts(p + int2(0, 1));
     float4 diagonal = ReadCounts(p + int2(-1, -1)) + ReadCounts(p + int2(1, 1))
         + ReadCounts(p + int2(-1, 1)) + ReadCounts(p + int2(1, -1));
-    float4 wide = float4(0.10, 0.13, 0.28, 0.61);
+    float4 wide = float4(0.06, 0.08, 0.28, 0.61);
     // Both kernels sum to one. Four rays per pixel give unit mean at every depth.
-    float4 smoothLight = lerp((8.0 * center + cross) / 48.0,
+    float4 centerWeight = float4(18.0, 22.0, 8.0, 8.0);
+    float4 smoothLight = lerp((centerWeight * center + cross) / (4.0 * (centerWeight + 4.0)),
         (4.0 * center + 2.0 * cross + diagonal) / 64.0, wide);
-    Resolved[p] = 0.64 + 0.36 * smoothLight;
+    float4 contrast = float4(0.41, 0.43, 0.36, 0.36);
+    Resolved[p] = 1.0 + contrast * (smoothLight - 1.0);
 }
 
 Texture2D<float4> Light;

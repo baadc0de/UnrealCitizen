@@ -2209,7 +2209,8 @@ def sea_foam_texture(shore=False):
     path = TEX + "/" + name
     texture = unreal.load_asset(path) if eal.does_asset_exist(path) else None
     version_tag = "SeaFoamRankVersion"
-    if texture and eal.get_metadata_tag(texture, version_tag) == "1":
+    version = "2" if shore else "1"
+    if texture and eal.get_metadata_tag(texture, version_tag) == version:
         return texture
     scratch = Path(__file__).resolve().parents[2] / "out" / "codex"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -2231,7 +2232,7 @@ def sea_foam_texture(shore=False):
     texture.set_editor_property("srgb", False)
     texture.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_VECTOR_DISPLACEMENTMAP)
     texture.set_editor_property("never_stream", True)
-    eal.set_metadata_tag(texture, version_tag, "1")
+    eal.set_metadata_tag(texture, version_tag, version)
     eal.save_loaded_asset(texture)
     return texture
 

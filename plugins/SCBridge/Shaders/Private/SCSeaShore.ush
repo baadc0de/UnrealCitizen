@@ -36,6 +36,7 @@ struct FSCShore
     float Thin;
     float SwashAge;
     float BreakerAge;
+    float Spill;
 };
 
 struct FSCWetBeach
@@ -53,16 +54,27 @@ float SCShoreNoisePost(int3 cell, uint mask)
     return float((hash ^ (hash >> 15)) >> 16) / 65535.0;
 }
 
-float SCShoreNoise(float3 grid, uint mask)
+float4 SCShoreNoiseGradient(float3 grid, uint mask)
 {
     int3 cell = int3(floor(grid));
     float3 f = frac(grid);
+    float3 df = 6.0 * f * (1.0 - f);
     f = f * f * (3.0 - 2.0 * f);
-    float a = lerp(SCShoreNoisePost(cell, mask), SCShoreNoisePost(cell + int3(1, 0, 0), mask), f.x);
-    float b = lerp(SCShoreNoisePost(cell + int3(0, 1, 0), mask), SCShoreNoisePost(cell + int3(1, 1, 0), mask), f.x);
-    float c = lerp(SCShoreNoisePost(cell + int3(0, 0, 1), mask), SCShoreNoisePost(cell + int3(1, 0, 1), mask), f.x);
-    float d = lerp(SCShoreNoisePost(cell + int3(0, 1, 1), mask), SCShoreNoisePost(cell + int3(1, 1, 1), mask), f.x);
-    return lerp(lerp(a, b, f.y), lerp(c, d, f.y), f.z);
+    float4 left = float4(SCShoreNoisePost(cell, mask), SCShoreNoisePost(cell + int3(0, 1, 0), mask),
+        SCShoreNoisePost(cell + int3(0, 0, 1), mask), SCShoreNoisePost(cell + int3(0, 1, 1), mask));
+    float4 right = float4(SCShoreNoisePost(cell + int3(1, 0, 0), mask), SCShoreNoisePost(cell + int3(1, 1, 0), mask),
+        SCShoreNoisePost(cell + int3(1, 0, 1), mask), SCShoreNoisePost(cell + int3(1, 1, 1), mask));
+    float4 edges = lerp(left, right, f.x);
+    float2 layers = lerp(edges.xz, edges.yw, f.y);
+    float4 dx = right - left;
+    float3 gradient = float3(lerp(lerp(dx.x, dx.y, f.y), lerp(dx.z, dx.w, f.y), f.z),
+        lerp(edges.y - edges.x, edges.w - edges.z, f.z), layers.y - layers.x);
+    return float4(lerp(layers.x, layers.y, f.z), gradient * df);
+}
+
+float SCShoreNoise(float3 grid, uint mask)
+{
+    return SCShoreNoiseGradient(grid, mask).x;
 }
 
 float SCShoreBackwashLace(float depth, float slope, float3 p, float seconds, float wind, float height, float wave)
@@ -118,6 +130,7 @@ FSCShore SCShoreSurface(float depth, float slope, float3 p, float seconds, float
     shore.Surf = beach * shallow * smoothstep(2.0, 5.0, wind);
     float breaking = lerp(active * rockLine, windGate * segment * shallow, beach);
     shore.Fresh = 0.91 * breaking * front;
+    shore.Spill = breaking * beach * smoothstep(0.94, 0.98, age) * (1.0 - smoothstep(0.985, 1.0, age));
     shore.Foam = shore.Fresh + breaking * wake;
     shore.Lip = smoothstep(0.0, 0.027, age) * (1.0 - smoothstep(0.055, 0.12, age)) * smoothstep(0.24, 0.8, breaking);
     shore.Shade = 0.19 * breaking * smoothstep(0.08, 0.35, profile.Height)

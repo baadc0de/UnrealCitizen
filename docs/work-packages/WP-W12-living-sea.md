@@ -65,7 +65,8 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
 3. **Shore.** Signed depth, slope and bottom layers come from the tiles. The opaque water reflects the sky at grazing angles.
    A short bathymetry chart attenuates waves in sheltered channels. Alongshore phase offsets break up the depth-driven fronts.
    Mesh spacing limits their slope and width, and the breaking surface moves radially. The canonical tick drives overlapping
-   swash on the same mesh. Foam follows the distance along the face. A shared height field gives the foam relief, scattering
+   swash on the same mesh. Billows shade the rolling front, with an opaque core and a ragged edge. Lace follows the distance
+   along the face behind it. A shared height field gives the lace relief, scattering
    and partial cover. The last bores leave lace in the backwash for up to 17 seconds. `M_SC_Ground` uses the peak run-up
    of the last minute for wet sand and shades the remaining rims with the same bubble height as the water.
    Steep shores have reflected waves and backwash. Coastal foam decays in the drifting whitecap map.

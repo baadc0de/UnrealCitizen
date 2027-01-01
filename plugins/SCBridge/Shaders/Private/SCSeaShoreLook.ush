@@ -41,7 +41,45 @@ float2 SCShoreSwashSlope(float3 at, float seconds, float age, float water)
 float3 SCShoreFoamDrift(float3 at, float3 downhill, float phase)
 {
     float travel = smoothstep(0.18, 0.74, phase) - smoothstep(0.74, 1.0, phase);
-    return at - downhill * (0.26 * travel);
+    float3 warp = sin(at * (6.2831853 * 2367.0 / 8192.0));
+    return at - downhill * (0.26 * travel + 0.12 * dot(warp, downhill));
+}
+
+struct FSCShoreBore
+{
+    float Cover;
+    float3 Slope;
+    float3 Albedo;
+};
+
+float SCShoreRoll(float age)
+{
+    return 1.0 - smoothstep(0.052, 0.14, age);
+}
+
+FSCShoreBore SCShoreBore(float3 surface, float3 sun, float fresh, float spill, float pixelM)
+{
+    FSCShoreBore bore = (FSCShoreBore)0;
+    float resolved = 1.0 - smoothstep(0.055, 0.24, pixelM);
+    float4 billow = float4(0.5, 0.0, 0.0, 0.0);
+    float drops = 0.0;
+    [branch] if (resolved > 0.0)
+    {
+        float4 large = SCShoreNoiseGradient(surface * 4.0, 32767u);
+        float4 small = SCShoreNoiseGradient(surface * 16.0 + 0.37, 131071u);
+        billow.x = lerp(0.5, 0.72 * large.x + 0.28 * small.x, resolved);
+        billow.yzw = resolved * (0.22 * large.yzw + 0.12 * small.yzw);
+        drops = spill * resolved * smoothstep(0.78, 0.94, small.x);
+    }
+    float crest = smoothstep(0.24, 0.73, SCShoreNoise(surface * 0.5, 4095u));
+    float rim = (billow.x - 0.48) * 0.58;
+    float roll = fresh * lerp(0.56, 1.25, crest) + rim * smoothstep(0.0, 0.09, fresh);
+    bore.Cover = max(smoothstep(0.10, 0.55, roll), drops * 0.55);
+    bore.Slope = -billow.yzw;
+    float lit = smoothstep(0.16, 0.78, billow.x + 0.45 * dot(bore.Slope, sun));
+    lit *= lerp(0.52, 1.0, smoothstep(0.10, 0.55, roll));
+    bore.Albedo = lerp(float3(0.29, 0.40, 0.49), float3(0.86, 0.88, 0.86), lit);
+    return bore;
 }
 
 float SCShoreFilmRank(Texture2D film, SamplerState filmSampler, float3 at, float3 up, float lod, float lip)

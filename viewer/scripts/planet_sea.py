@@ -323,7 +323,10 @@ float openFoamAlbedo = 0.75;
 float shoreFoam = 0.0;
 float2 foamSlope = 0.0;
 float wake = min(0.24, shoreFoamHistory * exposure) * smoothstep(0.015, 0.13, shore.Foam) * (1.0 - shore.Fresh);
-float shoreAmount = saturate(shore.Foam + wake);
+float rollDepth = smoothstep(0.028, 0.16, WaterM);
+float rollFront = rollDepth * shore.Fresh * SCShoreRoll(shore.BreakerAge);
+float shoreAmount = saturate(shore.Foam + wake - 0.67 * shore.Fresh * rollDepth)
+    * (1.0 - smoothstep(0.03, 0.25, rollFront));
 [branch] if (shoreAmount > 0.001)
 {
     float resolved = 1.0 - smoothstep(0.055, 0.28, pixelM);
@@ -346,6 +349,16 @@ float shoreAmount = saturate(shore.Foam + wake);
         FoamAlbedo = lerp(FoamAlbedo, FoamAlbedo * texture, foamDetail);
         foamSlope = relief.Slope * (1.6 * foamDetail * relief.Mass.y);
     }
+}
+float spatter = rollDepth * shore.Spill;
+[branch] if (rollFront > 0.002 || spatter > 0.002)
+{
+    float3 surface = SCShorePosition(origin, p) + WaveOffsetM;
+    FSCShoreBore bore = SCShoreBore(surface, SunDir, rollFront, spatter, pixelM);
+    float cover = bore.Cover * distanceFade;
+    FoamAlbedo = lerp(FoamAlbedo, bore.Albedo, cover / max(0.001, cover + shoreFoam * (1.0 - cover)));
+    shoreFoam = cover + shoreFoam * (1.0 - cover);
+    foamSlope = lerp(foamSlope, float2(dot(bore.Slope, TangentX), dot(bore.Slope, TangentY)), cover);
 }
 if (openFoam > shoreFoam) FoamAlbedo = openFoamAlbedo;
 float totalFoam = saturate(max(shoreFoam, openFoam));
@@ -413,7 +426,9 @@ float3 n = normalize(up + TangentX * tangentSlope.x + TangentY * tangentSlope.y)
             float shadowLip = shadow.Lip * smoothstep(0.08, 0.35, WaterM);
             float2 blocker = SCShoreBubble(ShoreFilm, ShoreFilmSampler, filmAt, up, shadow.Foam, shadowLip, SCShoreFilmMip(pixelM));
             float contact = smoothstep(0.007, 0.065, WaterM) * (1.0 - smoothstep(0.40, 0.90, WaterM));
-            sand *= 1.0 - lerp(0.78, 0.55, smoothstep(0.32, 0.75, sunUp)) * blocker.y * daylight * contact * shadowDetail;
+            float frontShadow = smoothstep(0.10, 0.55, shadow.Fresh * rollDepth * SCShoreRoll(shadow.BreakerAge));
+            sand *= 1.0 - lerp(0.78, 0.55, smoothstep(0.32, 0.75, sunUp))
+                * max(blocker.y, frontShadow) * daylight * contact * shadowDetail;
         }
     }
     float rim = smoothstep(0.001, 0.006, WaterM) * (1.0 - smoothstep(0.009, 0.024, WaterM));
