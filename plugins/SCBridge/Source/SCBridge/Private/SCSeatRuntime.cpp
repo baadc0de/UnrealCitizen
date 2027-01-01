@@ -824,16 +824,20 @@ bool FSCSeatRuntime::UpdateGateways(ASCFirstPersonCharacter& Character, const FR
             }
             GatewayIssued[Index] = true;
         }
-        if (bOpen && GatewayErrors->IsValidIndex(Index) && !(*GatewayErrors)[Index].IsEmpty())
+        const bool bPending = Host->IsDoorGrantPending(Door);
+        const bool bAtOpen = Host->IsDoorStateKnown(Door) && Host->IsDoorOpen(Door);
+        const bool bPlaying = bOpen && Host->IsDoorPlaying(Door, false, true);
+        const bool bInterrupted = GatewayIssued[Index] && !bPending && !bPlaying && !bAtOpen;
+        const FString Error = GatewayErrors->IsValidIndex(Index) ? (*GatewayErrors)[Index] : FString();
+        if (bOpen && (!Error.IsEmpty() || bInterrupted))
         {
             UE_LOGF(LogSCSeat, Display, "SEAT_GATEWAY_FAILED route=%ls fragment=%ls result=%ls", *Route.Entrance.Name, *Gate.Fragment.ToString(),
-                *(*GatewayErrors)[Index]);
+                Error.IsEmpty() ? TEXT("Opening interrupted") : *Error);
             if (bEnter) Stop(Character);
             else ReturnToSeat(Character, Route);
             return false;
         }
-        bReady &= GatewayIssued[Index] && !Host->IsDoorGrantPending(Door) &&
-            (!bOpen || (Host->IsDoorStateKnown(Door) && Host->IsDoorOpen(Door) && !Host->IsDoorPlaying(Door)));
+        bReady &= GatewayIssued[Index] && !bPending && (!bOpen || (bAtOpen && !bPlaying));
     }
     return bReady;
 }

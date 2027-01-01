@@ -279,7 +279,7 @@ bool FSCLift::DoorsAt(int32 Stop, bool bOpen, bool bRetry)
         const bool bKnown = DoorKnown(Rig);
         const bool bMoving = Host.IsDoorMoving && Host.IsDoorMoving(Rig);
         // Retry an interrupted order without restarting a door that is already moving to an endpoint.
-        if (bRetry && (Inert.Contains(Rig) || (bKnown && (bMoving || !Host.IsDoorOpen)))) return;
+        if (bRetry && (Inert.Contains(Rig) || bMoving || (bKnown && !Host.IsDoorOpen))) return;
         if (bKnown && !bMoving && Host.IsDoorOpen && Host.IsDoorOpen(Rig) == bOpen) return;
         const bool bPlayed = Host.PlayDoor && Host.PlayDoor(Rig, bOpen, Door.Speed);
         bAny |= bPlayed;
@@ -337,6 +337,13 @@ void FSCLift::ReopenDoorsAfterReset()
     if ((State != ESCLiftState::Opening && State != ESCLiftState::Open) || !Stops.IsValidIndex(CurrentStop)) return;
     const bool bAny = DoorsAt(CurrentStop, true); // the doors at rest closed are started; open ones are left
     UE_LOGF(LogSCLift, Display, "LIFT_DOORS_AFTER_RESET lift=%d stop=%d state=%ls started=%d", Id, CurrentStop, LexToString(State), bAny);
+}
+void FSCLift::InterruptOpening(USCRigComponent* Rig)
+{
+    if (State != ESCLiftState::Opening || !Stops.IsValidIndex(CurrentStop)) return;
+    auto Matches = [Rig](const FSCLiftDoor& Door) { return Door.Rig.Get() == Rig; };
+    if (Gate.ContainsByPredicate(Matches) || Stops[CurrentStop].LandingDoors.ContainsByPredicate(Matches))
+        SetState(ESCLiftState::Idle);
 }
 bool FSCLift::CloseDoors()
 {
@@ -614,8 +621,8 @@ bool FSCLift::ReceiveCarriage(FName Slot, const FString& Source, FName SourceSlo
 {
     int32 Stop, Dir;
     if (FSCInteractionNetwork::StopSlot(Slot, Stop, Dir)) return Dir == 0 ? RequestStop(Stop, Source, SourceSlot) : Call(Stop, Dir, Source, SourceSlot);
-    if (Slot == OpenInnerDoor) return OpenDoors() || true;
-    if (Slot == CloseAllDoors) return CloseDoors() || true;
+    if (Slot == OpenInnerDoor) return OpenDoors();
+    if (Slot == CloseAllDoors) return CloseDoors();
     return false;
 }
 bool FSCLift::ReceiveNode(int32 Stop, FName Slot, const FString& Source, FName SourceSlot)
@@ -630,12 +637,11 @@ bool FSCLift::ReceiveNode(int32 Stop, FName Slot, const FString& Source, FName S
         {
             UE_LOGF(LogSCLift, Display, "LIFT_IGNORED lift=%d stop=%d slot=%ls source=%ls reason=carriage_at_%d", Id, Stop, *Slot.ToString(), *Source,
                    CurrentStop);
-            return true;
+            return false;
         }
-        if (Slot == Open) OpenDoors(); else CloseDoors();
-        return true;
+        return Slot == Open ? OpenDoors() : CloseDoors();
     }
-    if (Slot == Cancel) { CancelStop(Stop); return true; }
+    if (Slot == Cancel) return CancelStop(Stop);
     return false;
 }
 FString FSCLift::Describe() const

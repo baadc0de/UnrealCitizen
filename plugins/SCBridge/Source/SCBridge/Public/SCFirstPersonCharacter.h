@@ -13,6 +13,7 @@
 class ASCVehicle;
 struct FSCUsableTarget;
 struct FSCLiftPoint;
+struct FSCPointInteraction;
 class USpotLightComponent;
 class USCPlayerBodyComponent;
 class FSCSeatRuntime;
@@ -189,7 +190,7 @@ public:
      *  without (ASCVehicle::FindUsableTarget). */
     const FSCUsableTarget* AimedUsable(int32* OutPoint = nullptr, const ASCVehicle** OutHost = nullptr, FVector* OutWorld = nullptr) const;
     /** The ship's call place that E presses from here; null without (ASCVehicle::FindLiftPoint). */
-    const FSCLiftPoint* AimedLiftPoint() const;
+    const FSCLiftPoint* AimedLiftPoint(TArray<FSCPointInteraction>* OutOffers = nullptr) const;
     /** Whether a usable, a door, its pad or a lift's call place is looked at, not only near: E at a middle deck of a ladder is for that. */
     bool AimsAtInteraction() const;
     /** Where the view ray first meets something within Reach (else a point 1.5 m along it): a popout anchor. */
@@ -292,7 +293,6 @@ private:
     FVector ViewHoldLocal = FVector::ZeroVector;
     void ApplyViewHold();
     double LastRideLog = -1;
-    void UpdateLiftFocusAndRide();
     /** WP-I1-4: the game's hover look on the operating panel button under the crosshair (ASCVehicle::AimPanelButton). */
     void UpdatePanelHover();
     FSCInteractionPrompt Prompt;

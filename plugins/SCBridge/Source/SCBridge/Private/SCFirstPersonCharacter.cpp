@@ -217,7 +217,7 @@ void ASCFirstPersonCharacter::Tick(float DeltaSeconds)
     if (!TraversalOwnsMovement())
     {
         ApplyViewHold();
-        UpdateLiftFocusAndRide();
+        if (!Vehicle->Lifts.IsEmpty()) UpdateRideLog();
     }
     UpdatePanelHover();
     UpdatePrompt();
@@ -711,7 +711,6 @@ bool ASCFirstPersonCharacter::Interact()
     // WP-P5: a floor panel under the crosshair sends the option there (nothing off its rows); another lift panel (a call
     // button) its primary interaction, along its exported links; anything else is the door interaction. The aim is taken
     // now, not from the last tick: the view may have turned since.
-    UpdateFloorPanelAim();
     if (Vehicle->FloorPanels.IsValidIndex(AimedFloorPanel))
     {
         if (AimedFloorOption == INDEX_NONE)
@@ -720,10 +719,9 @@ bool ASCFirstPersonCharacter::Interact()
                    *Vehicle->FloorPanels[AimedFloorPanel].EntityId);
             return false;
         }
-        return Vehicle->PressFloorPanel(AimedFloorPanel, AimedFloorOption) > 0;
+        return Vehicle->PressFloorPanel(AimedFloorPanel, AimedFloorOption, TOptional<FVector>(GetActorLocation())) > 0;
     }
-    auto Press = [this](const ASCVehicle::FLiftPanel& Panel) {
-        const TArray<FSCPointInteraction> Offers = Vehicle->LiftPanelOffers(Panel); // the prompt lists them in this order
+    auto Press = [this](const ASCVehicle::FLiftPanel& Panel, const TArray<FSCPointInteraction>& Offers) {
         if (!Offers.IsValidIndex(Prompt.Selected))
         {
             UE_LOGF(LogTemp, Display, "FP_PANEL_PRESS panel=%ls option=none handled=0 (a floor-select panel: the crosshair is off its face's rows)",
@@ -731,13 +729,15 @@ bool ASCFirstPersonCharacter::Interact()
             return false;
         }
         const FName Interaction = Offers[Prompt.Selected].Name;
-        const FString Refusal = Vehicle->LiftOfferRefusal(Panel.Interior, Panel.EntityId, Interaction); // greyed in the prompt
-        const int32 Handled = Refusal.IsEmpty() ? Vehicle->SendInteractionIn(Panel.Interior, Panel.EntityId, Interaction, TOptional<FVector>(GetActorLocation())) : 0;
+        const TOptional<FVector> At(GetActorLocation());
+        const FString Refusal = Vehicle->LiftOfferRefusal(Panel.Interior, Panel.EntityId, Interaction, At);
+        const int32 Handled = Refusal.IsEmpty() ? Vehicle->SendInteractionIn(Panel.Interior, Panel.EntityId, Interaction, At) : 0;
         UE_LOGF(LogTemp, Display, "FP_PANEL_PRESS panel=%ls label=\"%ls\" interaction=\"%ls\" handled=%d refused=\"%ls\"", *Panel.EntityId, *Panel.Label,
                *Interaction.ToString(), Handled, *Refusal);
         return Handled > 0;
     };
-    if (const ASCVehicle::FLiftPanel* Panel = Vehicle->FindLiftPanel(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this)) return Press(*Panel);
+    if (const ASCVehicle::FLiftPanel* Panel = Vehicle->FindLiftPanel(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this))
+        return Press(*Panel, Vehicle->LiftPanelOffers(*Panel));
     if (Seats && Seats->Interact(*this)) return true;
     if (Ladder && Ladder->Interact(*this)) return true;
     // WP-I1-4, WP-P6-4: a usable (a bed, a sofa) offers the interactions that start a use; the wheel picked one.
@@ -747,7 +747,8 @@ bool ASCFirstPersonCharacter::Interact()
         const TArray<FSCPointInteraction>& Options = Usable->Points[Point].Options; // the prompt lists them in this order
         return Usables && Options.IsValidIndex(Prompt.Selected) && Usables->Interact(*this, Options[Prompt.Selected].Name);
     }
-    if (const FSCLiftPoint* Call = AimedLiftPoint()) return Press(Call->Panel);
+    TArray<FSCPointInteraction> Offers;
+    if (const FSCLiftPoint* Call = AimedLiftPoint(&Offers)) return Press(Call->Panel, Offers);
     // The door interaction (a pad, the rig under the crosshair, or the nearest driven joint), logged with how it was found.
     FSCInteractionPick Pick;
     const int32 Door = Vehicle->FindInteraction(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this, &Pick);
@@ -772,10 +773,11 @@ bool ASCFirstPersonCharacter::FocusedPanel(FString& EntityId, FName& Choice) con
         return true;
     }
     const ASCVehicle::FLiftPanel* Panel = Vehicle->FindLiftPanel(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this);
-    if (const FSCLiftPoint* Call = Panel ? nullptr : AimedLiftPoint()) Panel = &Call->Panel;
+    TArray<FSCPointInteraction> Offers;
+    if (Panel) Offers = Vehicle->LiftPanelOffers(*Panel);
+    else if (const FSCLiftPoint* Call = AimedLiftPoint(&Offers)) Panel = &Call->Panel;
     if (!Panel || Panel->Choices.IsEmpty()) return false;
     EntityId = Panel->EntityId;
-    const TArray<FSCPointInteraction> Offers = Vehicle->LiftPanelOffers(*Panel);
     Choice = Offers.IsValidIndex(Prompt.Selected) ? Offers[Prompt.Selected].Name : NAME_None;
     return true;
 }
@@ -795,17 +797,9 @@ void ASCFirstPersonCharacter::EndPlay(const EEndPlayReason::Type Reason)
         if (V) V->SetPanelHover(INDEX_NONE, FString());
     Super::EndPlay(Reason);
 }
-void ASCFirstPersonCharacter::UpdateLiftFocusAndRide()
-{
-    if (!Vehicle) return;
-    UpdateFloorPanelAim(); // drawn panels: lift floor lists and the game's light panels (a ship without lifts has those too)
-    if (Vehicle->Lifts.IsEmpty()) return;
-    // Riding: the movement base is a part the carriage carries. Logged on change and once a second while riding.
-    UpdateRideLog();
-}
 void ASCFirstPersonCharacter::UpdateFloorPanelAim()
 {
-    if (bMenuOpen || bTeleportMenuOpen) return; // nothing is aimed while a menu is up (UpdatePanelHover clears the row)
+    if (TraversalOwnsMovement() || bMenuOpen || bTeleportMenuOpen) return; // UpdatePanelHover clears the row
     // WP-P5 floor panel: the option under the crosshair is highlighted (nothing off the panel's face or its rows).
     if (Vehicle && !Vehicle->FloorPanels.IsEmpty())
     {
@@ -1162,26 +1156,26 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
         if (!Panel.Layout.Options.IsValidIndex(AimedFloorOption)) return P; // on the face, off its rows: E does nothing
         P.Key = FString::Printf(TEXT("panel:%s:%d"), *Panel.EntityId, AimedFloorOption);
         const FSCFloorPanelOption& Option = Panel.Layout.Options[AimedFloorOption];
-        const FString Why = Panel.Kind == ESCPanelKind::Buttons ? FString() : Vehicle->LiftOfferRefusal(Panel.Interior, Panel.EntityId, Option.Interaction);
+        const FString Why = Panel.Kind == ESCPanelKind::Buttons ? FString() :
+            Vehicle->LiftOfferRefusal(Panel.Interior, Panel.EntityId, Option.Interaction, TOptional<FVector>(GetActorLocation()));
         Add(Option.Label, Why.IsEmpty(), Why);
         FVector Row;
         Pin(Vehicle->FloorPanelWorldPoint(AimedFloorPanel, AimedFloorOption, Row) ? Row : AimPoint(InteractReach));
         return P;
     }
-    auto Offer = [&](const ASCVehicle::FLiftPanel& Panel, const FString& Key, const FVector& Where) {
-        const TArray<FSCPointInteraction> Offers = Vehicle->LiftPanelOffers(Panel);
+    auto Offer = [&](const ASCVehicle::FLiftPanel& Panel, const TArray<FSCPointInteraction>& Offers, const FString& Key, const FVector& Where) {
         if (Offers.IsEmpty()) return;
         P.Key = TEXT("lift:") + Key;
         for (const FSCPointInteraction& C : Offers)
         {
-            const FString Why = Vehicle->LiftOfferRefusal(Panel.Interior, Panel.EntityId, C.Name);
+            const FString Why = Vehicle->LiftOfferRefusal(Panel.Interior, Panel.EntityId, C.Name, TOptional<FVector>(GetActorLocation()));
             Add(C.DisplayName.IsEmpty() ? C.Name.ToString() : C.DisplayName, Why.IsEmpty(), Why);
         }
         Pin(Where);
     };
     if (const ASCVehicle::FLiftPanel* Panel = Vehicle->FindLiftPanel(Eye, View, InteractReach, this))
     {
-        Offer(*Panel, Panel->EntityId, AimPoint(InteractReach));
+        Offer(*Panel, Vehicle->LiftPanelOffers(*Panel), Panel->EntityId, AimPoint(InteractReach));
         return P;
     }
     if (Seats && Seats->BuildAccessPrompt(*this, P))
@@ -1210,12 +1204,15 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
         }
         return P;
     }
-    if (const FSCLiftPoint* Call = AimedLiftPoint())
+    TArray<FSCPointInteraction> Offers;
+    if (const FSCLiftPoint* Call = AimedLiftPoint(&Offers))
     {
         // One button can be at several places (the Reclaimer's at three), each with its own popout; and it is used from where
         // it is out of view, over the player's head.
         const int32 Place = int32(Call - Vehicle->LiftPoints.GetData());
-        Offer(Call->Panel, FString::Printf(TEXT("%s:%d"), *Call->Panel.EntityId, Place), Vehicle->GetActorTransform().TransformPosition(Call->Local));
+        const FString Choices = FString::JoinBy(Offers, TEXT(","), [](const FSCPointInteraction& C) { return C.Name.ToString(); });
+        Offer(Call->Panel, Offers, FString::Printf(TEXT("%s:%d:%s"), *Call->Panel.EntityId, Place, *Choices),
+              Vehicle->GetActorTransform().TransformPosition(Call->Local));
         P.bHoldInView = true;
         return P;
     }
@@ -1224,7 +1221,7 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
     if (Door == INDEX_NONE) return P;
     int32 Aim = INDEX_NONE;
     FString Node;
-    FVector Button;
+    FVector Button = FVector::ZeroVector;
     const bool bButton = Vehicle->AimPanelButton(Eye, View, InteractReach, this, Aim, Node) && Vehicle->PanelButtonWorldPoint(Aim, Node, Button);
     if (!Pick.PadButton.IsNone())
     {
@@ -1254,6 +1251,7 @@ FSCInteractionPrompt ASCFirstPersonCharacter::BuildPrompt() const
 }
 void ASCFirstPersonCharacter::UpdatePrompt()
 {
+    UpdateFloorPanelAim();
     const FString Before = Prompt.Describe();
     Prompt.Update(BuildPrompt());
     if (const FString After = Prompt.Describe(); After != Before) UE_LOGF(LogTemp, Display, "FP_PROMPT %ls", *After);
@@ -1285,9 +1283,9 @@ const FSCUsableTarget* ASCFirstPersonCharacter::AimedUsable(int32* OutPoint, con
         }
     return nullptr;
 }
-const FSCLiftPoint* ASCFirstPersonCharacter::AimedLiftPoint() const
+const FSCLiftPoint* ASCFirstPersonCharacter::AimedLiftPoint(TArray<FSCPointInteraction>* OutOffers) const
 {
-    return Vehicle ? Vehicle->FindLiftPoint(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this, Body ? Body->GetKit() : nullptr) : nullptr;
+    return Vehicle ? Vehicle->FindLiftPoint(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this, Body ? Body->GetKit() : nullptr, OutOffers) : nullptr;
 }
 bool ASCFirstPersonCharacter::AimsAtInteraction() const
 {

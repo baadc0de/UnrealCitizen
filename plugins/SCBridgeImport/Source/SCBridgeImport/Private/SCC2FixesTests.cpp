@@ -75,6 +75,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "UObject/Package.h"
 #include "HAL/IConsoleManager.h"
+#include "StaticMeshAttributes.h"
 
 namespace
 {
@@ -998,6 +999,11 @@ bool FSCButtonPanelTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCDoorPadLightsTest, "SCBridge.Panels.DoorPadLights", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCDoorPadLightsTest::RunTest(const FString&)
 {
+    FSCFloorPanel TagOnly;
+    TagOnly.Sendables = {{TEXT("Lamp"), TEXT("/Interaction/LightGroup/SetAuxiliary")},
+                        {TEXT("Door"), TEXT("/Interaction/Door/Open")}};
+    TestTrue(TEXT("the sent LightGroup tag suffices without state transitions"), TagOnly.SwitchesLights(TEXT("Lamp")));
+    TestFalse(TEXT("a sent tag in another family is not a light button"), TagOnly.SwitchesLights(TEXT("Door")));
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
     World->InitializeActorsForPlay(FURL());
     World->BeginPlay();
@@ -1340,7 +1346,7 @@ bool FSCLiftTransportDoorsTest::RunTest(const FString&)
 {
     const TCHAR* Cases[] = {TEXT("scrub while open"), TEXT("loop while open"), TEXT("scrub while idle"),
                             TEXT("scrub while waiting for the hatch"), TEXT("untargeted Close while open"),
-                            TEXT("scrub during Closing")};
+                            TEXT("scrub during Closing"), TEXT("stop during Opening"), TEXT("scrub during Opening")};
     for (int32 Case = 0; Case < UE_ARRAY_COUNT(Cases); ++Case)
     {
         UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
@@ -1374,6 +1380,23 @@ bool FSCLiftTransportDoorsTest::RunTest(const FString&)
         SCVehicleLifts::BindLift(V, *Lift);
         V->ResetPreviewPose();
         TestTrue(TEXT("reset keeps an idle lift at rest"), Lift->IsIdle() && V->LiftsAtRest());
+        if (Case >= 6)
+        {
+            Lift->RequestStop(0, TEXT("call"), NAME_None);
+            V->Tick(.02f);
+            V->Tick(.06f);
+            TestEqual(TEXT("the lift is opening its doors"), Lift->State, ESCLiftState::Opening);
+            V->PausePreviewClip(0, true);
+            const double Paused = BoneX(Gate);
+            for (int32 I = 0; I < 30; ++I) V->Tick(.02f);
+            TestEqual(TEXT("a paused opening keeps its pose"), BoneX(Gate), Paused);
+            if (Case == 6) V->StopPreviewClip(0);
+            else V->SeekPreviewClip(0, 2);
+            const double Edited = BoneX(Gate);
+            for (int32 I = 0; I < 30; ++I) V->Tick(.02f);
+            TestTrue(TEXT("the interrupted opening ends without restarting the door"), Lift->IsIdle() && BoneX(Gate) == Edited);
+            continue;
+        }
         const bool bOpen = Case != 2 && Case != 3;
         if (bOpen)
         {
@@ -1603,7 +1626,8 @@ bool FSCLiftHullDoorTest::RunTest(const FString&)
     FSCSceneInstance& Panel = Interior.Placements.AddDefaulted_GetRef();
     Panel.EntityId = TEXT("panel");
     Panel.InteractionLinks = Links({{TEXT("Exit"), TEXT("platform"), TEXT("From Elevator call 0")}, {TEXT("Exit"), TEXT("shaft"), TEXT("Open")},
-                                    {TEXT("Drop"), TEXT("platform"), TEXT("From Elevator call 0")}});
+                                    {TEXT("Drop"), TEXT("platform"), TEXT("From Elevator call 0")},
+                                    {TEXT("Up"), TEXT("platform"), TEXT("From Elevator call 1")}});
     FSCInteriorEntity& Shaft = Interior.Entities.AddDefaulted_GetRef();
     Shaft.EntityId = TEXT("shaft");
     Shaft.Kind = TEXT("door");
@@ -1640,6 +1664,50 @@ bool FSCLiftHullDoorTest::RunTest(const FString&)
     TestEqual(TEXT("a press that opens it is not refused"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Exit")), FString());
     TestEqual(TEXT("one that does not is, by the door's name"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Drop")),
               V->ShipDoorLabel(BellyDoor) + TEXT(" is closed"));
+    // A skinned leaf with collision on the rig and its origin well beyond the lift's path.
+    FSCDerivedMesh GateMesh;
+    GateMesh.MaterialNames.Add(TEXT("Gate"));
+    GateMesh.RigNodes.AddDefaulted_GetRef().SourceName = TEXT("Bone");
+    GateMesh.GltfToRig.Add(0, 0);
+    FStaticMeshAttributes Attributes(GateMesh.Description);
+    Attributes.Register();
+    Attributes.GetVertexInstanceUVs().SetNumChannels(2);
+    const FPolygonGroupID Group = GateMesh.Description.CreatePolygonGroup();
+    TArray<FVertexInstanceID> Corners;
+    for (const FVector3f Position : {FVector3f(-2200, -200, 0), FVector3f(-1800, -200, 0), FVector3f(-2000, 200, 0)})
+    {
+        const FVertexID Vertex = GateMesh.Description.CreateVertex();
+        Attributes.GetVertexPositions()[Vertex] = Position;
+        FSCVertexWeights& Weight = GateMesh.SkinWeights.Add(Vertex);
+        Weight.Joints[0] = 0;
+        Weight.Weights[0] = 1;
+        const FVertexInstanceID Corner = GateMesh.Description.CreateVertexInstance(Vertex);
+        Attributes.GetVertexInstanceNormals()[Corner] = FVector3f::UpVector;
+        Attributes.GetVertexInstanceTangents()[Corner] = FVector3f::ForwardVector;
+        Attributes.GetVertexInstanceBinormalSigns()[Corner] = 1.f;
+        Attributes.GetVertexInstanceColors()[Corner] = FVector4f(1, 1, 1, 1);
+        Corners.Add(Corner);
+    }
+    GateMesh.Description.CreateTriangle(Group, Corners);
+    FString Error;
+    USkeleton* Skeleton = nullptr;
+    USkeletalMesh* Mesh = FSCSkeletonBuilder::Build(GateMesh, V, Skeleton);
+    if (!TestTrue(TEXT("the second gate builds: ") + Error, Mesh && FSCSkeletalMeshImporter::DeriveCollision(GateMesh, Error) &&
+                                                                    FSCSkeletalMeshImporter::Build(GateMesh, Mesh, Error))) return false;
+    USCRigComponent* Second = NewObject<USCRigComponent>(V);
+    Second->SetSkeletalMesh(Mesh);
+    Second->OwnerEntity = TEXT("Second_Gate");
+    Second->SetWorldLocation(FVector(2000, 0, -700));
+    if (!TestTrue(TEXT("the second gate has collision"), Second->InitializeCollision(GateMesh))) return false;
+    Second->RegisterComponent();
+    Second->ResetPose();
+    FSCDoorInteraction& SecondDoor = V->Doors.AddDefaulted_GetRef();
+    SecondDoor.Rig = Second;
+    SecondDoor.DisplayName = TEXT("Second gate");
+    TestEqual(TEXT("opening the first gate still leaves the second in the way"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Exit")),
+              FString(TEXT("Second gate is closed")));
+    V->Doors.Pop();
+    Second->DestroyComponent();
     TestEqual(TEXT("Exit reaches the lift and the door"), V->SendInteractionIn(0, TEXT("panel"), TEXT("Exit")), 2);
     TestTrue(TEXT("the belly door opens"), V->IsDoorOpen(BellyDoor));
     TestTrue(TEXT("opening: waited for"), V->SweepLiftLeg(0, 1, 0, By, &Door) == FSCLiftHost::ELeg::Wait);
@@ -1653,6 +1721,11 @@ bool FSCLiftHullDoorTest::RunTest(const FString&)
     for (int32 I = 0; I < 1200 && Lift.State == ESCLiftState::Moving; ++I) V->Tick(1.f / 60);
     TestEqual(TEXT("and arrives below"), Lift.CurrentStop, 0);
     TestEqual(TEXT("then it can be closed"), V->DoorInUse(BellyDoor), FString());
+    V->PlayDoorRig(Belly, false, 1);
+    TestEqual(TEXT("closing: a call that does not reopen it is refused"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Up")),
+              V->ShipDoorLabel(BellyDoor) + TEXT(" is closing"));
+    V->PlayDoorRig(Belly, true, 1);
+    for (int32 I = 0; I < 60 && V->IsRigPlaying(Belly); ++I) V->Tick(1.f / 60);
     TestTrue(TEXT("a part between the rails, over a rider's head, is not in the way back up"), V->SweepLiftLeg(0, 0, 1, By) == FSCLiftHost::ELeg::Clear);
     // Under way to the upper stop with the belly door closed behind it: what it will not do is said there too.
     V->Lifts[0]->RequestStop(1, TEXT("panel"), TEXT("Up"));
@@ -1660,6 +1733,7 @@ bool FSCLiftHullDoorTest::RunTest(const FString&)
     V->PlayDoorRig(Belly, false, 1);
     for (int32 I = 0; I < 60 && V->IsRigPlaying(Belly); ++I) V->Tick(1.f / 60);
     TestEqual(TEXT("still under way"), Lift.State, ESCLiftState::Moving);
+    TestEqual(TEXT("a sweep from a moving carriage has a starting pose"), V->SweepLiftLeg(0, Lift.CurrentStop, 0, By), FSCLiftHost::ELeg::Blocked);
     TestEqual(TEXT("moving: the floor behind the closed door is refused"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Drop")), V->ShipDoorLabel(BellyDoor) + TEXT(" is closed"));
     TestEqual(TEXT("not by the press that opens it"), V->LiftOfferRefusal(0, TEXT("panel"), TEXT("Exit")), FString());
     return !HasAnyErrors();
@@ -1725,7 +1799,8 @@ bool FSCLiftCallPointTest::RunTest(const FString&)
     Button.EntityId = TEXT("button");
     Button.Kind = TEXT("interaction");
     Button.LocalMatrix.SetOrigin(FVector(0, 0, 5));
-    Button.InteractionLinks = {{TEXT("Descend"), TEXT("lower"), TEXT("DescentRequest")}, {TEXT("Descend"), TEXT("shaft"), TEXT("Open")}};
+    Button.InteractionLinks = {{TEXT("Descend"), TEXT("lower"), TEXT("DescentRequest")}, {TEXT("Descend"), TEXT("shaft"), TEXT("Open")},
+                               {TEXT("OtherCall"), TEXT("platform"), TEXT("From Elevator call 0")}};
     FSCInteractionPoint Point;
     Point.Radius = 6;
     Point.ViewAngleLimit = 110.f;
@@ -1736,7 +1811,9 @@ bool FSCLiftCallPointTest::RunTest(const FString&)
     Call.DisplayName = TEXT("Call Elevator");
     FSCPointInteraction Spare; // sends nothing
     Spare.Name = TEXT("Spare");
-    Point.Interactions = {Spare, Call};
+    FSCPointInteraction OtherCall;
+    OtherCall.Name = TEXT("OtherCall");
+    Point.Interactions = {Spare, Call, OtherCall};
     Button.InteractionPoints = {Point};
     Interior.Entities.Add(Button);
     // Buttons with a mesh and a point of no helper of its own: an outside one (the Starlancer's), and one that asks
@@ -1786,12 +1863,15 @@ bool FSCLiftCallPointTest::RunTest(const FString&)
     TestTrue(TEXT("the outside button is a place too, that of the landing is not"),
              Outside->Panel.EntityId == TEXT("outside") && Outside->Local.Equals(FVector(0, -600, 150), 0.1) && Outside->RadiusCm == 160);
     TestTrue(TEXT("where it is"), P.Local.Equals(FVector(0, 0, 510), 0.1) && P.RadiusCm == 600 && P.ViewAngleLimit == 110);
-    TestTrue(TEXT("what it offers"), V->LiftPanelOffers(P.Panel).Num() == 1 && V->LiftPanelOffers(P.Panel)[0].Name == TEXT("Descend"));
+    TestTrue(TEXT("what it offers"), V->LiftPanelOffers(P.Panel).Num() == 2 && V->LiftPanelOffers(P.Panel)[0].Name == TEXT("Descend"));
 
     const FVector Ship = V->GetActorLocation(), Eye = Ship + FVector(0, 0, 170), Up = FVector::UpVector;
     auto Found = [&](const FVector& From, const FVector& View) { return V->FindLiftPoint(From, View, 300, nullptr) == &P; };
     auto Tilted = [](double Degrees) { return FVector(-FMath::Sin(FMath::DegreesToRadians(Degrees)), 0, FMath::Cos(FMath::DegreesToRadians(Degrees))); };
     TestTrue(TEXT("from the ground, through the door it opens"), Found(Eye, Up));
+    TArray<FSCPointInteraction> SeenThroughDoor;
+    V->FindLiftPoint(Eye, Up, 300, nullptr, nullptr, &SeenThroughDoor);
+    TestTrue(TEXT("only the call that opens the door is seen through it"), SeenThroughDoor.Num() == 1 && SeenThroughDoor[0].Name == TEXT("Descend"));
     TestTrue(TEXT("within half its angle of the view"), Found(Eye, Tilted(50)));
     TestFalse(TEXT("not beyond"), Found(Eye, Tilted(60)));
     TestFalse(TEXT("nor beyond its radius"), Found(Eye - FVector(0, 0, 300), Up));
@@ -1808,7 +1888,7 @@ bool FSCLiftCallPointTest::RunTest(const FString&)
     Hull->DestroyComponent();
     // In the shaft, over the closed door: seen from there, and offered only as long as the ship has no room there.
     const FVector InShaft = Ship + FVector(0, -180, 700);
-    TestTrue(TEXT("a place in no room"), Found(InShaft, ButtonAt - InShaft));
+    TestFalse(TEXT("the closed gateway still separates the outside call from the shaft"), Found(InShaft, ButtonAt - InShaft));
     FSCLightArea& Rooms = V->LightAreas.AddDefaulted_GetRef();
     Rooms.Anchor = V->GetRootComponent();
     Rooms.AnchorToContainer = FMatrix(FPlane(0.01, 0, 0, 0), FPlane(0, 0.01, 0, 0), FPlane(0, 0, 0.01, 0), FPlane(0, 0, 0, 1));
@@ -1822,6 +1902,8 @@ bool FSCLiftCallPointTest::RunTest(const FString&)
     const FVector Before = Ship + FVector(0, -730, 180);
     auto Seen = [&](const FVector& View) { return V->FindLiftPoint(Before, View, 300, nullptr) == Outside; };
     TestTrue(TEXT("the outside button's place"), Seen(FVector::YAxisVector));
+    Block(Parts[TEXT("outside")].Anchor, FVector(0, -3, 0), FVector(10, 4, 10));
+    TestTrue(TEXT("its housing does not hide the outside button's place"), Seen(FVector::YAxisVector));
     TestFalse(TEXT("looking away it is not"), Seen(-FVector::YAxisVector));
     Block(V->GetRootComponent(), FVector(0, -650, 150), FVector(100, 5, 100));
     TestFalse(TEXT("nor through the hull"), Seen(FVector::YAxisVector));
@@ -1858,12 +1940,17 @@ bool FSCPlacedDoorSwitchTest::RunTest(const FString&)
     Placement.SocEntityName = TEXT("Hatch switch");
     Placement.ItemPortLinks = {{TEXT("Raise"), TEXT("port_hatch"), TEXT("Open")},
                                {TEXT("Raise"), TEXT("port_hatch"), TEXT("OpenSelf")},
-                               {TEXT("Lower"), TEXT("port_hatch"), TEXT("Close")}};
+                               {TEXT("Lower"), TEXT("port_hatch"), TEXT("Close")},
+                               {TEXT("Raise"), TEXT("port_hatch"), TEXT("OpenRequest")}};
     Placement.InteractionPoints.AddDefaulted_GetRef().Interactions = {
         {TEXT("Raise"), TEXT("Raise hatch"), true}, {TEXT("Lower"), TEXT("Lower hatch"), false},
         {TEXT("Other"), TEXT("Other"), false}};
     TMap<FString, FSCLiftBuildPart> Parts;
     Parts.Add(Placement.EntityId, {Switch, nullptr});
+    FSCInteriorEntity& Broken = Interior.Entities.AddDefaulted_GetRef();
+    Broken.EntityId = TEXT("broken");
+    Broken.ItemPortLinks = {{TEXT("Raise"), TEXT("missing"), TEXT("Open")}, {TEXT("Lower"), TEXT("missing"), TEXT("Close")}};
+    AddExpectedError(TEXT("SWITCH_PORT source=broken"), EAutomationExpectedErrorFlags::Contains, 1);
     SCVehicleLifts::BuildInteriorLifts(V, 0, Interior, V->GetRootComponent(), false, Parts);
     V->BuildExploration();
 
@@ -1876,12 +1963,27 @@ bool FSCPlacedDoorSwitchTest::RunTest(const FString&)
     }
     const int32 Door = V->DoorForRig(DoorRig);
     if (!TestTrue(TEXT("hull port has a door"), Door != INDEX_NONE)) return false;
+    const TOptional<FVector> PlayerUse(FVector::ZeroVector);
+    V->SetDoorLocked(Door, true);
+    TestEqual(TEXT("the switch gives a locked door's refusal"), V->LiftOfferRefusal(0, TEXT("switch"), TEXT("Raise"), PlayerUse), FString(TEXT("Locked")));
+    TestEqual(TEXT("a player's press cannot open the locked hull door"), V->SendInteractionIn(0, TEXT("switch"), TEXT("Raise"), PlayerUse), 0);
+    FSCFloorPanel& Drawn = V->FloorPanels.AddDefaulted_GetRef();
+    Drawn.Interior = 0;
+    Drawn.EntityId = TEXT("switch");
+    Drawn.Layout.Options.Add({0, TEXT("Raise"), TEXT("Raise hatch")});
+    TestEqual(TEXT("a drawn row also refuses the player's port order"), V->PressFloorPanel(0, 0, PlayerUse), 0);
+    V->FloorPanels.Reset();
+    V->SetDoorLocked(Door, false);
     TestEqual(TEXT("raise is delivered once"), V->SendInteractionIn(0, TEXT("switch"), TEXT("Raise")), 1);
     TestTrue(TEXT("raised door target"), V->IsDoorOpen(Door));
     TestEqual(TEXT("unlinked choice delivers nothing"), V->SendInteractionIn(0, TEXT("switch"), TEXT("Other")), 0);
     TestEqual(TEXT("lower is delivered once"), V->SendInteractionIn(0, TEXT("switch"), TEXT("Lower")), 1);
     TestFalse(TEXT("lowered door target"), V->IsDoorOpen(Door));
-    return true;
+    V->bLiftsOmitted = true;
+    V->RestoreLifts();
+    TestTrue(TEXT("a switch of a ship saved without lifts still works"), V->LiftPanels.Contains(Switch) &&
+             V->SendInteractionIn(0, TEXT("switch"), TEXT("Raise"), PlayerUse) == 1);
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCReaderC2FixesTest, "SCBridge.Reader.C2FixesFields", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -2120,6 +2222,15 @@ bool FSCPlatformDoorsTest::RunTest(const FString&)
     const FString& Light = V->LightGroups[0].LightState;
     TestTrue(TEXT("an open order is met only with the gate open too"), !V->IsDoorOrderMet(DPad, true) && !V->IsDoorOrderMet(DPad, false));
     TestTrue(TEXT("both are one door to the registrar"), V->OrderedDoor(DGate) == DPad && V->OrderedDoor(DPad) == DPad);
+    V->DoorRecords.FindChecked(P.Gate).Door.bIsLocked = true;
+    V->BuildShipDoors();
+    TestTrue(TEXT("a gate's authored lock belongs to its platform"), V->ShipDoors[DPad].bLocked && !V->ShipDoors[DGate].bLocked && V->IsDoorLocked(DGate));
+    V->SetDoorLocked(DGate, false);
+    V->ShipDoors[DPad].Group = V->ShipDoors[DGate].Group = ESCShipDoorGroup::Exterior;
+    TestEqual(TEXT("secure visits the platform once for both exterior parts"), V->SecureShip(NAME_None).Num(), 1);
+    V->LiftDrivenRigs.Add(P.Gate);
+    TestTrue(TEXT("a lift-driven gate excludes the entire platform from secure"), V->SecureShip(NAME_None).IsEmpty());
+    V->LiftDrivenRigs.Remove(P.Gate);
 
     TestTrue(TEXT("opened by its gate"), V->PlayDoor(DGate, true));
     V->Tick(1.f);
@@ -2151,6 +2262,15 @@ bool FSCPlatformDoorsTest::RunTest(const FString&)
     V->Tick(1.f);
     Expect(TEXT("a reset ends the order"), TEXT(""));
     TestTrue(TEXT("as it was loaded"), V->IsDoorOpen(DPad) && !V->IsDoorOpen(DGate) && !V->IsDoorPlaying(DPad) && Light != TEXT("Emergency"));
+    IConsoleManager::Get().ProcessUserConsoleInput(TEXT("sc.Doors.Play a toggle"), *GLog, World);
+    P.Settle();
+    TestTrue(TEXT("a batch toggle orders the platform once from its own state"), P.Stands(false, false));
+    TestTrue(TEXT("starts a fresh order"), V->PlayDoor(DPad, true));
+    V->Playback.Reset(); // another caller stops the part before it arrives
+    V->Tick(0.1f);
+    TestTrue(TEXT("an interrupted order restores the idle light"), !V->LoadingPlatforms[0].bMoving && Light != TEXT("Emergency"));
+    FSCEnvironment::BakeRigsStatic(V);
+    TestTrue(TEXT("a static bake drops loading platforms"), V->LoadingPlatforms.IsEmpty());
     return !HasAnyErrors();
 }
 
@@ -2256,6 +2376,23 @@ bool FSCLiftGrantSessionTest::RunTest(const FString&)
     auto Run = [](FSCLift& L) { for (int32 I = 0; I < 600; ++I) L.Tick(0.05); };
     FSCGrantOutcome Granted;
     Granted.bGranted = true;
+    {
+        FRegistrarWorld W(true);
+        W.Registrar.Claimed = Granted;
+        ASCVehicle* V = WithLift(W);
+        V->StampGrantRegistration(11, W.Registrar.Generation, {});
+        V->Interactions.At(0, TEXT("carriage")).Lift = 0;
+        V->Interactions.At(0, TEXT("panel")).Links = {{TEXT("Next"), TEXT("carriage"), TEXT("From Elevator call 1")},
+                                                        {TEXT("Bad"), TEXT("carriage"), TEXT("Unsupported")}};
+        FSCFloorPanel& Panel = V->FloorPanels.AddDefaulted_GetRef();
+        Panel.Interior = 0;
+        Panel.EntityId = TEXT("panel");
+        Panel.Layout.Options = {{1, TEXT("Next"), TEXT("Next")}, {1, TEXT("Bad"), TEXT("Bad")}};
+        TestEqual(TEXT("an inline grant still reports the lift's refusal"), V->PressFloorPanel(0, 1), 0);
+        TestEqual(TEXT("a held lift takes a real press"), V->PressFloorPanel(0, 0), 1);
+        W.Registrar.bFailing = true;
+        TestEqual(TEXT("a held lift with unknown authority refuses the panel press"), V->PressFloorPanel(0, 0), 0);
+    }
     {
         // What nobody decided is no hold: the input is refused.
         FRegistrarWorld W(false);

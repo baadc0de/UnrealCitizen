@@ -285,6 +285,7 @@ struct FSCClipPlayback
     UPROPERTY() ESCClipLoop Loop = ESCClipLoop::Once;
     UPROPERTY() bool bReturnLeg = false; // Ping-pong has reversed the layer's start direction.
     UPROPERTY() bool bPaused = false;
+    UPROPERTY() bool bScrubbed = false;
     UPROPERTY() bool bPreview = false; // preview composition takes the whole bone
     UPROPERTY() bool bTransportEdited = false;
     UPROPERTY() TArray<FString> ReceiverOwners; // empty: all supported receivers
@@ -501,7 +502,7 @@ public:
     UFUNCTION(BlueprintPure, Category = "SC|Exploration") bool IsDoorOpen(int32 Index) const;
     /** A clip is moving this door, or it waits for its turn in its loading platform's order. Restrict to one-shots when
      *  waiting for a transition to finish. */
-    bool IsDoorPlaying(int32 Index, bool bOnceOnly = false) const;
+    bool IsDoorPlaying(int32 Index, bool bOnceOnly = false, bool bIncludePaused = false) const;
     /** Door control panels (the game's pads): a panel's anchor -> the rig of the door it operates (scene `links`, or
      *  the door whose loadout attached it). FindInteraction resolves a panel under the crosshair to its door. */
     UPROPERTY() TMap<TObjectPtr<USceneComponent>, TObjectPtr<USCRigComponent>> DoorControls;
@@ -724,14 +725,14 @@ public:
     void EndLiftControl(int32 LiftIndex, const TCHAR* Why);
     /** The lift panel under the view ray (its anchor owns the hit part), or null. */
     const FLiftPanel* FindLiftPanel(FVector Eye, FVector Direction, float Reach, const AActor* Ignore) const;
-    /** The call place (LiftPoints) that is used from Eye: within its radius and its angle of the view, nothing in front of it
-     *  but the lift itself or a door that its press opens; of several the one nearest the middle of the view. None inside the
-     *  ship (IsInsideLightArea) or on a lift's carriage, and none while a door's pad, or a door that its press does not open,
-     *  is under the crosshair within Reach. */
-    const FSCLiftPoint* FindLiftPoint(FVector Eye, FVector Direction, float Reach, const AActor* Player, const AActor* PlayerBody = nullptr) const;
+    /** The closest call place to the middle of the view, with the actions visible from Eye. Item-port switches may also be
+     *  offered inside. An unrelated door or pad under the crosshair takes priority. */
+    const FSCLiftPoint* FindLiftPoint(FVector Eye, FVector Direction, float Reach, const AActor* Player, const AActor* PlayerBody = nullptr,
+                                    TArray<FSCPointInteraction>* OutOffers = nullptr) const;
     /** WP-P5 section 5 step 3: which door stands in lift LiftIndex's leg From -> To (a sweep of the carriage's collision box);
-     *  OutDoor: its index in Doors when the leg is not clear. */
-    FSCLiftHost::ELeg SweepLiftLeg(int32 LiftIndex, int32 From, int32 To, FString& OutBy, int32* OutDoor = nullptr);
+     *  OutDoor: its index in Doors when the leg is not clear. For a press, ignore the doors it opens and treat closing doors as shut. */
+    FSCLiftHost::ELeg SweepLiftLeg(int32 LiftIndex, int32 From, int32 To, FString& OutBy, int32* OutDoor = nullptr,
+                                  const TSet<int32>* DoorsOpenedByPress = nullptr);
     /** Deliver again the opening door deliveries of a source's interaction (a queued request's gateway); returns the doors started. */
     int32 RedeliverDoorLinks(int32 Interior, const FString& SourceEntityId, FName Interaction, int32 LiftIndex = INDEX_NONE);
     /** WP-N5b: this instance operates lift LiftIndex under its grant (always with the immediate arbiter). A lift it does not
@@ -808,7 +809,7 @@ public:
     TArray<FSCPointInteraction> LiftPanelOffers(const FLiftPanel& Panel) const;
     /** Why a lift will not go where a panel's Interaction sends it: a closed door in the way from where it stands or is now
      *  that the same press does not open ("<door> is closed"). Empty: nothing known against it. */
-    FString LiftOfferRefusal(int32 Interior, const FString& EntityId, FName Interaction);
+    FString LiftOfferRefusal(int32 Interior, const FString& EntityId, FName Interaction, const TOptional<FVector>& PlayerUse = {});
     /** The floor panel face under the view ray within Reach (its front, nothing that collides in front of it) and the
      *  option under the crosshair there (INDEX_NONE off every row). False: no panel face under the ray. */
     bool AimFloorPanel(FVector Eye, FVector Direction, float Reach, const AActor* Ignore, int32& OutPanel, int32& OutOption,
@@ -818,7 +819,7 @@ public:
     /** Draw the panels whose view changed; returns the panels drawn. */
     int32 RefreshFloorPanels();
     /** E on an option: its interaction through the dispatcher. Returns the deliveries handled. */
-    int32 PressFloorPanel(int32 Panel, int32 Option);
+    int32 PressFloorPanel(int32 Panel, int32 Option, const TOptional<FVector>& PlayerUse = {});
     int32 FloorPanelOf(const FString& EntityId) const;
     /** World point of an option's centre on its face (scripted aim). */
     bool FloorPanelWorldPoint(int32 Panel, int32 Option, FVector& Out) const;
@@ -1027,8 +1028,8 @@ private:
                    double StartFrame = -1, const TArray<FName>& Contexts = {}, const FSCClipPlayback* Preview = nullptr);
     bool StartPreviewLayer(int32 Index, ESCClipLoop Loop, float Speed, int32 PausedFrame = INDEX_NONE);
     void SilenceEditedLayer(FSCClipPlayback& Layer);
-    void ReconcilePreviewDoorPose(const FSCClipPlayback& Layer);
-    bool IsLayerMovingOnRig(const FSCClipPlayback& Layer, const USCRigComponent* Rig, int32 Door) const;
+    void ReconcilePreviewDoorPose(const FSCClipPlayback& Layer, bool bInterruptOpening = false);
+    bool IsLayerMovingOnRig(const FSCClipPlayback& Layer, const USCRigComponent* Rig, int32 Door, bool bIncludePaused = false) const;
     bool AdvanceClip(FSCClipPlayback& Layer, double Frames);
     void ResetPoseInternal(bool bDoorRestPoses);
     /** Whether later layers on Rig (Playback or HeldPlayback, targeted at Rig or untargeted) drive every channel Entry drives
@@ -1040,7 +1041,7 @@ private:
      *  door's recorded state becomes what the clip ends in when it is the door's own open or close fragment, else unknown.
      *  The door's move (WP-A1 door effects) stops: the clip takes it over. */
     void ReconcileDoorStates(int32 Index, const USCRigComponent* Target, bool bEndsAtLast,
-                             const FSCClipPlayback* Layer = nullptr, bool bSettled = true);
+                             const FSCClipPlayback* Layer = nullptr, bool bSettled = true, bool bInterruptOpening = false);
     /** WP-A1: play the audio events of P's clip bindings crossed between Previous and P.Frame. */
     void FireClipAudio(FSCClipPlayback& P, double Previous);
     /** WP-A1: a fragment option that plays Clips takes its scopes on Target (null: untargeted): the sounds of what held them

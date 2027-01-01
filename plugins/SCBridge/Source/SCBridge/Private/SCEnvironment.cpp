@@ -239,6 +239,7 @@ FSCRigBakeStats FSCEnvironment::BakeRigsStatic(ASCVehicle* Environment)
 {
     FSCRigBakeStats Stats;
     if (!Environment || !Environment->GetRootComponent()) return Stats;
+    Environment->LoadingPlatforms.Reset();
     USceneComponent* Root = Environment->GetRootComponent();
     for (USCRigComponent* Rig : Environment->Rigs)
     {
