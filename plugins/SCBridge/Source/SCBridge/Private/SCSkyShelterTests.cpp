@@ -558,7 +558,8 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
             TestTrue(TEXT("hull filtering caps the extrapolation and uses fixed-height taps on steep faces"),
                 Code.Contains(TEXT("min(1.0, 0.5 / max(length(delta), 0.5))")) &&
                 Code.Contains(TEXT("float tilt = smoothstep(0.35, 0.65, slope);")) &&
-                Code.Contains(TEXT("tilt / max(0.30, slope)")));
+                Code.Contains(TEXT("dot(faceDelta * texelCm, gradient) * tilt")) &&
+                Code.Contains(TEXT("depthOpen(planeDepth, h, topOff, bias)), tilt * continuous")));
             TestTrue(TEXT("weather evaluates the visible face and returns the original normal convention"),
                 Code.Contains(TEXT("float side = Parameters.TwoSidedSign;")) &&
                 Code.Contains(TEXT("normalize(Parameters.TangentToWorld[2]) * side")) &&

@@ -2563,13 +2563,20 @@ struct SCWetUtil
         }
         return slope;
     }
-    float sampleOpen(Texture2D tex, SamplerState samp, float2 uv, float h, float topOff, float bias)
+    float shelterDepth(Texture2D tex, SamplerState samp, float2 uv)
     {
-        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 1.0;
-        float d = Texture2DSampleLevel(tex, samp, uv, 0).r;
+        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
+        return Texture2DSampleLevel(tex, samp, uv, 0).r;
+    }
+    float depthOpen(float d, float h, float topOff, float bias)
+    {
         if (d <= 0.0) return 1.0;
         float sh = topOff - d;
         return smoothstep(-bias - 4.0, -bias + 2.0, h - sh);
+    }
+    float sampleOpen(Texture2D tex, SamplerState samp, float2 uv, float h, float topOff, float bias)
+    {
+        return depthOpen(shelterDepth(tex, samp, uv), h, topOff, bias);
     }
 
     float hullOpen(Texture2D tex, SamplerState samp, float2 uv, float h, float3 face,
@@ -2580,10 +2587,11 @@ struct SCWetUtil
         float slope = dot(face, up);
         // Walls use a fixed-height bilinear check. Broaden the tent on rising faces.
         float tilt = smoothstep(0.35, 0.65, slope);
-        float2 gradient = -float2(dot(face, right), dot(face, forward)) * (tilt / max(0.30, slope));
+        float2 gradient = -float2(dot(face, right), dot(face, forward)) / max(0.30, slope);
         float radius = 1.0 + 0.5 * tilt;
         float texelCm = rcp(512.0 * invWidth);
         float open = 0.0, sum = 0.0;
+        float planeDepth = 0.0, planeWeight = 0.0, planeSecondMoment = 0.0;
         [unroll] for (int y = -1; y <= 1; ++y)
         {
             [unroll] for (int x = -1; x <= 1; ++x)
@@ -2593,12 +2601,25 @@ struct SCWetUtil
                 float2 w = saturate(1.0 - abs(delta) / radius);
                 // Neighboring taps soften the edge without extending the face under a roof.
                 float2 faceDelta = delta * min(1.0, 0.5 / max(length(delta), 0.5));
-                float slopeH = h + dot(faceDelta * texelCm, gradient);
-                open += w.x * w.y * sampleOpen(tex, samp, (at + 0.5) / 512.0, slopeH, topOff, bias);
+                float slopeH = h + dot(faceDelta * texelCm, gradient) * tilt;
+                float d = shelterDepth(tex, samp, (at + 0.5) / 512.0);
+                open += w.x * w.y * depthOpen(d, slopeH, topOff, bias);
                 sum += w.x * w.y;
+                float2 linearWeights = saturate(1.0 - abs(delta));
+                float weight = linearWeights.x * linearWeights.y;
+                planeDepth += weight * d;
+                planeWeight += weight * step(0.001, d);
+                float heightAbove = topOff - h - d;
+                planeSecondMoment += weight * heightAbove * heightAbove;
             }
         }
-        return open / sum;
+        float filtered = open / sum;
+        // Interpolate depth on a continuous slope. Keep the opacity tent at roof edges.
+        float span = 0.5 * texelCm * length(gradient);
+        float meanHeight = topOff - h - planeDepth;
+        float deviation = sqrt(max(0.0, planeSecondMoment - meanHeight * meanHeight));
+        float continuous = step(0.999, planeWeight) * (1.0 - smoothstep(span + 2.0, span + 8.0, deviation));
+        return lerp(filtered, max(filtered, depthOpen(planeDepth, h, topOff, bias)), tilt * continuous);
     }
     float2 rippleSlope(float2 xyCm, float cellCm, int period, float timeS, float seed)
     {
