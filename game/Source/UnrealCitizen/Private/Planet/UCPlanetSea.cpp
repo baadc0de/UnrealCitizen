@@ -193,7 +193,8 @@ void UCPlanetSea::DescribeShore(TConstArrayView<UcPlanetPost> Posts, int32 SeaMm
             const int32 P = Y * Stride + X;
             const FVector2d Dx = Span(Posts[P + 1], Posts[P - 1]);
             const FVector2d Dy = Span(Posts[P + Stride], Posts[P - Stride]);
-            const float Slope = float(FMath::Min(2.0, FVector2d(Dx.X / Dx.Y, Dy.X / Dy.Y).Size()));
+            const float Slope = IsIce(Posts[P]) ? 0.f
+                : float(FMath::Min(2.0, FVector2d(Dx.X / Dx.Y, Dy.X / Dy.Y).Size()));
             Shore[P] = FVector2f(float((double(SeaMm) - Posts[P].height_mm) * 0.001), Slope);
         }
 }
@@ -298,12 +299,17 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
     for (int32 Y = 0; Y < Side; ++Y)
         for (int32 X = 0; X < Side; ++X)
             Grid.Add(Vertex(X, Y, 0.0));
+    const auto Frozen = [&](int32 X, int32 Y) {
+        return IsIce(Posts[(Y + 1) * UC_PLANET_TILE_SIDE + X + 1]);
+    };
     for (int32 Y = 0; Y < Quads; ++Y)
         for (int32 X = 0; X < Quads; ++X)
         {
             const int32 A = Y * Side + X;
-            Mesh.CreateTriangle(Sea, {Grid[A], Grid[A + Side + 1], Grid[A + 1]});
-            Mesh.CreateTriangle(Sea, {Grid[A], Grid[A + Side], Grid[A + Side + 1]});
+            if (!Frozen(X, Y) || !Frozen(X + 1, Y + 1) || !Frozen(X + 1, Y))
+                Mesh.CreateTriangle(Sea, {Grid[A], Grid[A + Side + 1], Grid[A + 1]});
+            if (!Frozen(X, Y) || !Frozen(X, Y + 1) || !Frozen(X + 1, Y + 1))
+                Mesh.CreateTriangle(Sea, {Grid[A], Grid[A + Side], Grid[A + Side + 1]});
         }
 
     TArray<FIntPoint> Edge;
@@ -318,6 +324,7 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
     for (int32 I = 0; I < Edge.Num(); ++I)
     {
         const int32 Next = (I + 1) % Edge.Num();
+        if (Frozen(Edge[I].X, Edge[I].Y) && Frozen(Edge[Next].X, Edge[Next].Y)) continue;
         const FVertexInstanceID A = Grid[Edge[I].Y * Side + Edge[I].X];
         const FVertexInstanceID B = Grid[Edge[Next].Y * Side + Edge[Next].X];
         Mesh.CreateTriangle(Skirt, {A, B, Bottom[I]});

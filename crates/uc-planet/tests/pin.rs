@@ -10,11 +10,11 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 use uc_planet::{Node, PatchFrame, Planet, PostAddr, owner, step, witness};
 
 const LIBRARY_DIGEST: &str = "6ada5d605016ce6ecf7c1d010ab5b8de35062ea337b70523273a4877f9ffbb06";
-const MAP_DIGEST: &str = "292e6146d1b0d94c89ea6edc0a8a434d932ba6ff706fa8118f119e7a43cfe257";
-const BIG_PROBE: &str = "1d79f4eff329c8cf2f006e271553f73295920280d2807b83243ce61c6a406c01";
+const MAP_DIGEST: &str = "0f4d8b98e907154b6c49d1d6dbdf11c19a0e1200715cda0277b45b682c46dd02";
+const BIG_PROBE: &str = "ec6a579379a78ec9512d5923f8a78c9e893c0acad10771e08778f434a0019b7b";
 const CORPUS: &str = concat!(
     "planet lattice=219d32b8583fab932257cdd24cfb86d3e8e00ab1b94a3c9ca8572f668631e37b ",
-    "probe=d3e6c42bc726341bc81247897fc6e9f156f88773d922cadfed0aed25f4aaaedd",
+    "probe=a99cc7eae6736d53371a23ce37bcd53b397c30be34183756f947f4a6702d0092",
 );
 
 #[test]
@@ -201,6 +201,8 @@ fn big_chunks(planet: &Planet) {
 fn big_table(planet: &Planet) {
     let k = planet.k();
     let mut worst = vec![0; usize::from(k) + 1];
+    let mut cliffs = 0;
+    let painter = uc_planet::paint::Painter::new(0.18);
     for q in 0..50_000 {
         let z = mix(q + 1);
         let (i, j) = indexes(z, (1 << k) + 1);
@@ -212,7 +214,41 @@ fn big_table(planet: &Planet) {
             let slot = &mut worst[usize::from(detail)];
             *slot = (*slot).max(difference);
         }
+        if cliffs < 32 && i >= 32 && j >= 32 && i + 32 <= 1 << k && j + 32 <= 1 << k {
+            let at = PostAddr::new(BODY.id, face, k, i, j);
+            let local = |x, y| height(planet, face, x, y, k);
+            let steep = local(i - 8, j)
+                .abs_diff(local(i + 8, j))
+                .max(local(i, j - 8).abs_diff(local(i, j + 8)))
+                > 18_000;
+            if steep
+                && planet
+                    .paint_post_with_land(at, &painter)
+                    .unwrap()
+                    .1
+                    .rock_kind
+                    == uc_planet::paint::RockKind::Limestone
+            {
+                cliffs += 1;
+                for y in (j - 32..=j + 32).step_by(2) {
+                    for x in (i - 32..=i + 32).step_by(2) {
+                        let fine = local(x, y);
+                        for (detail, slot) in worst.iter_mut().enumerate() {
+                            *slot = (*slot).max(fine.abs_diff(height(
+                                planet,
+                                face,
+                                x,
+                                y,
+                                detail as u8,
+                            )));
+                        }
+                    }
+                }
+            }
+        }
     }
+    assert!(cliffs >= 8, "sampled only {cliffs} steep limestone windows");
+    println!("height omissions with {cliffs} steep limestone windows {worst:?} mm");
     let limits: Vec<_> = (0..=k)
         .map(|detail| planet.left_out_mm(detail) as u32)
         .collect();

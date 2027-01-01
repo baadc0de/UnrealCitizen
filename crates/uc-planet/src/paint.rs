@@ -358,7 +358,8 @@ impl Planet {
         if body != self.body.id || face >= 6 || level > self.k || i > 1 << level || j > 1 << level {
             return None;
         }
-        Some(self.paint_at(at, painter, self.slope_arc()))
+        let (texel, land, _) = self.paint_at(at, painter, self.slope_arc());
+        Some((texel, land))
     }
 
     fn paint_at(
@@ -366,7 +367,7 @@ impl Planet {
         at: PostAddr,
         painter: &Painter,
         arc: (f64, f64),
-    ) -> (PaintTexel, LandFields) {
+    ) -> (PaintTexel, LandFields, crate::Surface) {
         let direction = at.direction();
         let fields = self.surface_at(at, direction, arc);
         let (record, land) = painter.surface(self, direction, &fields);
@@ -378,6 +379,7 @@ impl Planet {
                 rock_tint: rock_tint(fields.landscape),
             },
             land,
+            fields.surface,
         )
     }
 
@@ -426,9 +428,10 @@ impl Planet {
                                     4 * i as u32 + x,
                                     4 * j as u32 + y,
                                 );
-                                self.paint_at(at, painter, arc).0
+                                let (paint, _, surface) = self.paint_at(at, painter, arc);
+                                (paint, surface)
                             });
-                            average(samples)
+                            average_orbit(samples, self.body.sea_mm)
                         })
                         .collect::<Vec<_>>()
                 },
@@ -487,12 +490,61 @@ fn average(samples: [PaintTexel; 4]) -> PaintTexel {
     }
 }
 
+fn average_orbit(samples: [(PaintTexel, crate::Surface); 4], sea_mm: i32) -> PaintTexel {
+    let ice = |(_, tag): &&(PaintTexel, crate::Surface)| *tag == crate::Surface::Ice;
+    let mut frozen = samples.iter().filter(ice);
+    let Some(&(sheet, _)) = frozen.next() else {
+        return average(samples.map(|(p, _)| p));
+    };
+    let wet = samples.iter().filter(|(p, _)| p.height_mm < sea_mm).count();
+    let cover = 1 + frozen.count() >= wet;
+    average(samples.map(|(mut p, _)| {
+        // A lead in an ice-covered texel contributes its visible water plane.
+        // Its seabed must not pull the entire texel under the sea.
+        if cover && p.height_mm < sea_mm {
+            p.height_mm = sea_mm;
+            p.normal_q15 = sheet.normal_q15;
+        }
+        p
+    }))
+}
+
 const PALETTE_JSON: &str = include_str!("../planet_palette.json");
 
 #[cfg(test)]
 mod rounding_tests {
     //! The orbit key and the painted texels use the same rounded inputs.
     use super::*;
+
+    #[test]
+    fn an_open_lead_does_not_sink_an_orbit_texel_covered_by_ice() {
+        let planet = Planet::test_body();
+        let painter = Painter::new(0.18);
+        let arc = planet.slope_arc();
+        let level = 6;
+        let side = 1 << level;
+        for face in [4, 5] {
+            let map = planet.map(face, level, &painter, 1).unwrap();
+            for j in 0..side {
+                for i in 0..side {
+                    let mut frozen = 0;
+                    let mut open = 0;
+                    for (x, y) in [(1, 1), (3, 1), (1, 3), (3, 3)] {
+                        let at = PostAddr::new(0, face, level + 2, 4 * i + x, 4 * j + y);
+                        let fields = planet.surface_at(at, at.direction(), arc);
+                        let ice = fields.surface == crate::Surface::Ice;
+                        frozen += usize::from(ice);
+                        open += usize::from(!ice && fields.heights_mm[2] < -1000);
+                    }
+                    if frozen >= 2 && frozen + open == 4 && open > 0 {
+                        assert!(map.texels[(j * side + i) as usize].height_mm >= 0);
+                        return;
+                    }
+                }
+            }
+        }
+        panic!("no mixed ice and lead texel");
+    }
 
     #[test]
     fn orbit_average_rounds_four_samples() {

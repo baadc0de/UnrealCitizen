@@ -411,6 +411,41 @@ mod tests {
     use super::{Q, dune_profile, longitude};
 
     #[test]
+    fn steep_beds_fit_the_omission_envelope_at_every_detail() {
+        use super::{strata, terrace_footprint};
+        use crate::planet::{LEFT_OUT_MM, MAP_ONLY_LEFT_OUT_MM, REFERENCE_DETAIL};
+        let mut worst = [0; REFERENCE_DETAIL as usize + 1];
+        for spacing in [501, 749, 1000] {
+            for slope in [1, 2, 3, 5].map(|s| s << 18) {
+                for seed in 0..8 {
+                    for z in (-192_000..192_000).step_by(173) {
+                        let fine = strata(seed, z, terrace_footprint(spacing, slope))[0];
+                        for shift in 1..=REFERENCE_DETAIL {
+                            let h = if REFERENCE_DETAIL - shift >= 16 {
+                                strata(seed, z, terrace_footprint(spacing << shift, slope))[0]
+                            } else {
+                                0
+                            };
+                            let slot = &mut worst[usize::from(shift)];
+                            *slot = (*slot).max((fine - h).abs());
+                        }
+                    }
+                }
+            }
+        }
+        for (shift, &mm) in worst.iter().enumerate() {
+            let bound = LEFT_OUT_MM
+                .get(shift)
+                .copied()
+                .unwrap_or(MAP_ONLY_LEFT_OUT_MM);
+            assert!(
+                mm <= bound,
+                "bed envelope {worst:?} mm, shift {shift} exceeds {bound}"
+            );
+        }
+    }
+
+    #[test]
     fn oblique_riser_foot_does_not_zip_across_tiles() {
         // Packet zero of seed zero has its first resistant bed at 27.971 m.
         let mut teeth = Vec::new();

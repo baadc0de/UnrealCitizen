@@ -28,11 +28,11 @@ const PATCH_LEVEL: u8 = 9;
 /// Maximum magnitude of a patch-local coordinate in millimetres.
 const FRAME_LIMIT_MM: f64 = (1 << 23) as f64;
 /// Millimetres omitted at each nominal detail, indexed from finest to coarsest.
-/// The margins allow for local differences in the fitted relief and river beds.
-const LEFT_OUT_MM: [i64; 12] = [
-    0, 3_000, 5_000, 19_000, 22_000, 27_000, 58_000, 93_000, 98_000, 143_000, 143_000, 143_000,
+/// The margins include widened strata and the small sheets at coarser mips.
+pub(crate) const LEFT_OUT_MM: [i64; 12] = [
+    0, 16_000, 20_000, 32_000, 36_000, 45_000, 75_000, 115_000, 125_000, 180_000, 180_000, 180_000,
 ];
-const MAP_ONLY_LEFT_OUT_MM: i64 = 2_000_000;
+pub(crate) const MAP_ONLY_LEFT_OUT_MM: i64 = 2_000_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Body {
@@ -90,6 +90,7 @@ pub struct Planet {
     seed: u64,
     body: Body,
     k: u8,
+    ice: ice::Ice,
     ground: Ground,
 }
 
@@ -146,6 +147,7 @@ impl Planet {
             seed,
             body,
             k,
+            ice: ice::Ice::new(seed),
             ground: Ground::build_with_progress(seed, body, k, pieces, threads, progress)?,
         })
     }
@@ -163,6 +165,7 @@ impl Planet {
             seed,
             body,
             k,
+            ice: ice::Ice::new(seed),
             ground: Ground::from_cached(seed, body, k, pieces, cached, threads, progress)?,
         })
     }
@@ -286,13 +289,10 @@ impl Planet {
     }
 
     fn frozen_surface<const SNOW: bool>(&self, place: [i64; 3], h: i64) -> (i32, Surface) {
-        ice::freeze::<SNOW>(
-            self.seed,
-            place,
-            self.body.radius_m,
-            self.scale_height(h),
-            self.body.sea_mm,
-        )
+        let height = self.scale_height(h);
+        self.ice
+            .surface::<SNOW, false>(place, self.body.radius_m, height, self.body.sea_mm, height)
+            .0
     }
 
     fn scale_height(&self, h: i64) -> i32 {
@@ -542,7 +542,7 @@ mod pin {
         let posts = hash.finalize();
         assert_eq!(
             posts.to_hex().as_str(),
-            "bc0bdb6b21922c52e5f658b1cd40c0af94a7d58d4e881cefa2dd8d27fbe9c487"
+            "bc44847982be9fd0f9da9a4a69cbd59fd29e1def841b93996bd3a6acb0406aa4"
         );
     }
 }

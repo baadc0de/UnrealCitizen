@@ -174,12 +174,25 @@ pub(super) fn retain(
                 });
             }
             // An outlet carries the inflow even when it came through a second arm.
-            let outlet = if height[sill.outlet] < sill.level {
-                sill.bank
-            } else {
-                sill.outlet
-            };
-            water[outlet] = water[outlet].max(flow);
+            if height[sill.outlet] < sill.level {
+                water[sill.bank] = water[sill.bank].max(flow);
+            }
+            let mut out = sill.outlet;
+            while height[out] > 0 {
+                let water_before = water[out];
+                water[out] = water_before.max(flow);
+                let next = around(g, out)
+                    .filter(|&t| !member(t) && g.kind[t] != 0 && height[t] < height[out])
+                    .min_by_key(|&t| {
+                        (
+                            height[t] > 0 && water[t] < water_before.max(flow),
+                            height[t],
+                            t,
+                        )
+                    });
+                let Some(next) = next else { break };
+                out = next;
+            }
         } else {
             let bottom = sill.level - (depth / 2).min(sill.level - 1);
             for (index, z) in bed {
@@ -206,6 +219,7 @@ pub(super) fn retain(
             });
         }
     }
+    retained.sort_unstable_by_key(|lake| lake.index);
     Ok(retained)
 }
 
@@ -238,13 +252,14 @@ mod tests {
             flow[index(8, 8)] = 60;
             let lake = retain(&g, &st, &mut height, &mut flow, &NoProgress).unwrap();
             assert_eq!((height[sill], height[outside]), (9000, 5000));
-            (lake, height[index(8, 8)], flow[sill])
+            (lake, height[index(8, 8)], flow[sill], flow[outside])
         };
-        let (wet, bottom, outflow) = run(240);
+        let (wet, bottom, outflow, downstream) = run(240);
         assert!(wet.len() > 25);
         assert!(wet.iter().all(|node| node.level_mm == 9000));
         assert!(bottom < 9000 && outflow == 60);
-        let (dry, pan, outflow) = run(50);
+        assert_eq!(downstream, outflow);
+        let (dry, pan, outflow, _) = run(50);
         assert!(dry.iter().all(|node| node.level_mm == 0) && pan < 12_000 && outflow == 0);
     }
 }

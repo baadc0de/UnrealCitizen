@@ -120,8 +120,15 @@ fn lattice_fade<const M: u32>(x: i64) -> i64 {
     t3 * (10 * Q - 15 * t + 6 * t2) >> 16
 }
 
+#[inline]
 pub(crate) fn smooth16(x: i64, lo: i64, hi: i64) -> i64 {
-    let t = ((x - lo) * 65536).div_euclid(hi - lo).clamp(0, 65536);
+    if x <= lo {
+        return 0;
+    }
+    if x >= hi {
+        return 65536;
+    }
+    let t = (x - lo) * 65536 / (hi - lo);
     (t * t * (3 * 65536 - 2 * t)) >> 32
 }
 

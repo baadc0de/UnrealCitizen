@@ -277,9 +277,14 @@ impl Ground {
     }
 
     pub fn home(q: [i64; 3]) -> usize {
-        let ax = (0..3)
-            .max_by_key(|&k| (q[k].abs(), std::cmp::Reverse(k)))
-            .unwrap();
+        let [x, y, z] = q.map(i64::abs);
+        let ax = if x >= y && x >= z {
+            0
+        } else if y >= z {
+            1
+        } else {
+            2
+        };
         2 * ax + (q[ax] < 0) as usize
     }
 
@@ -637,8 +642,11 @@ impl Ground {
                                 if a < 0 || b < 0 || a > n || b > n {
                                     continue;
                                 }
-                                let drop = i128::from(h - self.map[self.index(g, a, b)].h);
-                                if drop <= 0 {
+                                let to = self.map[self.index(g, a, b)];
+                                let drop = i128::from(h - to.h);
+                                if drop <= 0
+                                    || to.lake_level().is_some_and(|level| level >= i64::from(h))
+                                {
                                     continue;
                                 }
                                 let len = i128::from(
@@ -650,7 +658,6 @@ impl Ground {
                                 let tilt = ((drop.min(h.into()) * 256)
                                     / (len as u128).isqrt().max(1) as i128)
                                     as i64;
-                                let to = self.map[self.index(g, a, b)];
                                 let carries =
                                     raw(g, a, b) >= w || to.h <= 0 || to.link & super::LAKE != 0;
                                 for (k, slot) in best.iter_mut().enumerate() {
@@ -758,6 +765,43 @@ impl Ground {
 mod tests {
     //! The falling line used by the river law.
     use super::*;
+
+    #[test]
+    fn a_sill_does_not_send_its_flow_into_its_own_lake() {
+        use crate::{Body, Pieces, progress::NoProgress};
+        let body = Body {
+            id: 0,
+            radius_m: 10_000,
+            sea_mm: 0,
+            relief_q16: 65_536,
+        };
+        let mut ground = Ground::new(1, body, 16, 19, std::sync::Arc::new(Pieces::sample()));
+        ground.map = vec![
+            Texel {
+                h: 90_000,
+                ..Texel::default()
+            };
+            6 * 19 * 19
+        ];
+        let mut flow = vec![0; ground.map.len()];
+        let sill = ground.index(0, 8, 8);
+        let outside = ground.index(0, 9, 8);
+        let lake = ground.index(0, 7, 8);
+        ground.map[sill].h = 9_000;
+        ground.map[outside].h = 5_000;
+        let [over, amp] = 8_000u16.to_le_bytes();
+        ground.map[lake] = Texel {
+            h: 1_000,
+            over,
+            amp,
+            link: super::super::LAKE,
+            ..Texel::default()
+        };
+        flow[sill] = 60;
+        flow[outside] = 60;
+        ground.links(&flow, 3, 1, 1, 1, &NoProgress).unwrap();
+        assert_eq!(ground.map[sill].link & 15, LINK);
+    }
 
     #[test]
     fn beds_never_rise() {

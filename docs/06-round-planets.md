@@ -62,7 +62,7 @@ The eroded pieces supply the finest relief. The remaining generic roughness has 
 
 **Marshes.** On wet, gentle banks the water stage anchors a low surface with branching creeks, pools and hummocks. Marsh strength fades with the slope, rain and sediment. The same strength wets the existing paint layers.
 
-**Sea ice.** Cold ocean patches carry ice 0.3 to 2 m above sea level. Leads widen towards the patch margin, and pressure ridges rise along them. Ice and lasting snow are tagged in the post and the tile. The painter uses the existing snow layer.
+**Sea ice.** Cold ocean patches carry ice 0.3 to 2 m above sea level. Leads widen towards the patch margin, and pressure ridges rise along them. Tiles sample cover and standing water at fixed detail 16. Orbit maps use the height and normal of the ice. The ground mesh lifts submerged lead edges to within 120 mm of the water where the ice meets the lead. Height queries still give the seabed in open water. The painter uses the existing snow layer.
 
 **Face edges.** A face reads its own map and a ring beyond each edge. Each face continues its line into its neighbour and averages both slopes at the edge. Past a corner the ghost texel extrapolates the edge line. A post shifts its place on the sphere and samples the face that holds the shifted point. Both addresses of an edge post therefore produce the same height. Erosion uses 3D Delaunay cotangent creep weights (with an isotropic 9-point interior blend) and Voronoi-flux receiver routing from true neighbour distances and dual areas, and pieces and wall slope use the face's spherical metric at each piece centre, so ridge directions do not flip across slanted face edges. The largest single-cell step across an edge stays below the ground's own change beside it [M].
 
@@ -127,7 +127,7 @@ pub trait Ground: Send + Sync {
 
 - `Overlay`: the session's edit tile heads, known stamps and held keys, from step 3 on.
 - `bound` adds edit reach only where the node has edits or a tile whose head the peer lacks, and vertical site reach only where it has known stamps or lacks a key (section 8).
-- A ship or a ray goes down `bound`, then coarse posts ± their level's error, then single posts and `blockers`. Only walkers build chunks.
+- A ship or a ray goes down `bound`, then coarse posts ± their level's error, then single posts and `blockers`. Only walkers build chunks. The nominal omission envelope from finest to coarsest is 0, 16, 20, 32, 36, 45, 75, 115, 125, 180, 180 and 180 m, then 2 km at map-only levels. Scale it by body relief and allow another 2 m for ice at coarser details. The ground pin checks the envelope on steep limestone at every detail.
 - **Who caches:** the implementation, by (world identity, body, kind, patch frame, chunk, heads of the edit tiles it touches, digest of the known site stamps it touches). A key without a site changes no content; authority is asked of the held keys, never of the cache. The rules cache nothing.
 
 | Asker | Path | Gate [A] |
