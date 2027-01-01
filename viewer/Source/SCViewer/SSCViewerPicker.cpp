@@ -637,7 +637,7 @@ TSharedRef<SWidget> SSCViewerPicker::MakeSunPanel()
             + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
             [SNew(SBox).WidthOverride(48).HAlign(HAlign_Right)[Txt(TAttribute<FText>::CreateLambda([Get, Say] { return Say(Get()); }), Label(), Ink2())]];
     };
-    auto Degrees = [](float D) { return FText::FromString(FString::Printf(TEXT("%.0f°"), D)); };
+    auto Degrees = [](float D) { return FText::FromString(FString::Printf(TEXT("%d°"), FMath::RoundToInt(D))); };
     const bool bBiomes = FSCOutdoors::AreBiomesEnabled();
     return Panel(bBiomes ? LOCTEXT("OutdoorsControls", "Outdoors") : LOCTEXT("Sun", "Sun"), FText(),
         SNew(SVerticalBox)

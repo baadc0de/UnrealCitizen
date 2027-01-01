@@ -248,7 +248,7 @@ void USCViewerSubsystem::OnWorldCleanup(UWorld* World, bool, bool)
         UE_LOGF(LogSCViewer, Display, "ENVIRONMENT cancelled: %ls", TornDown);
     }
     EnvLevel = nullptr; // a shown hangar's streaming level is the world's too
-    Outdoors.Reset();
+    LeaveOutdoors();
     if (bKitCancelled)
     {
         if (KitProgress) KitProgress->RequestCancel();
@@ -469,8 +469,7 @@ void USCViewerSubsystem::CompleteSearches(bool bBlocking)
 
 bool USCViewerSubsystem::IsBusy() const
 {
-    return bWorldTornDown || Phase == ESCLoadPhase::Exporting || Phase == ESCLoadPhase::Parsing || Phase == ESCLoadPhase::Importing ||
-           (bEnvironmentPending && !EnvironmentAwaitsArchive()) || EnvJob.IsValid() || EnvExport.IsValid() || EnvParse.IsValid() ||
+    return bWorldTornDown || IsShipLoading() || IsEnvironmentWorking() || (bEnvironmentPending && !EnvironmentAwaitsArchive()) ||
            EnvPlaceInTicks > 0 || (EnvLevel && !Environment.IsValid());
 }
 bool USCViewerSubsystem::IsAppearing() const
@@ -483,7 +482,7 @@ bool USCViewerSubsystem::IsAppearing() const
 bool USCViewerSubsystem::IsLoadingByFrames() const
 {
     const bool bCharacter = KitState != EPlayerKitState::None && KitState != EPlayerKitState::Ready && KitState != EPlayerKitState::Failed;
-    return IsBusy() || IsOutdoorsBiomeLoading() || IsAppearing() || IsSpawningVehicles() || bCharacter || (GeometryStreaming && GeometryStreaming->IsWorking()) ||
+    return IsBusy() || IsAppearing() || IsSpawningVehicles() || bCharacter || (GeometryStreaming && GeometryStreaming->IsWorking()) ||
            (LoadingNotedFrame.IsSet() && GFrameCounter <= *LoadingNotedFrame + 1);
 }
 bool USCViewerSubsystem::StreamsPreparedTogether()
@@ -499,7 +498,7 @@ bool USCViewerSubsystem::IsBusyForPreparedLoad() const
     if (!StreamsPreparedTogether()) return IsBusy();
     // IsBusy, less a prepared environment level streaming or about to (PreparedEnvironmentStreaming): imports and exports
     // share the archive client and the import budget and keep the exclusion; streamed levels do not depend on each other.
-    return bWorldTornDown || IsShipLoading() || EnvJob.IsValid() || EnvExport.IsValid() || EnvParse.IsValid() || EnvPlaceInTicks > 0 ||
+    return bWorldTornDown || IsShipLoading() || IsEnvironmentWorking() || EnvPlaceInTicks > 0 ||
            (bEnvironmentPending && !EnvironmentAwaitsArchive() && CookedEnvironmentLevel(EnvironmentFolder).IsEmpty());
 }
 bool USCViewerSubsystem::PreparedEnvironmentStreaming() const
@@ -684,11 +683,28 @@ void USCViewerSubsystem::FitEnvironmentToShip()
 void USCViewerSubsystem::CancelEnvironmentWork()
 {
     if (EnvProgress && (EnvExport.IsValid() || EnvParse.IsValid())) EnvProgress->RequestCancel();
+    CancelOutdoorsBiome();
+}
+
+void USCViewerSubsystem::LeaveOutdoors()
+{
+    if (Outdoors && (bCancellingOutdoorsBiome || !Outdoors->IsBiomeReady())) OutdoorsBiome = TEXT("plain");
+    Outdoors.Reset();
+    OutdoorsBiomeNotice.Reset();
+    OutdoorsArchiveGeneration.Reset();
+    bCancellingOutdoorsBiome = false;
+    EnvironmentAfterBiome.Reset();
 }
 
 void USCViewerSubsystem::RequestEnvironment(const FString& Folder)
 {
     if (RefuseInTornDownWorld(TEXT("RequestEnvironment"))) return;
+    if (IsOutdoorsBiomeLoading())
+    {
+        EnvironmentAfterBiome = Folder;
+        CancelOutdoorsBiome();
+        return;
+    }
     OnEnvironmentRequested.Broadcast();
     if (EnvProgress) EnvProgress->RequestCancel();
     if (EnvExport.IsValid()) EnvExport.Wait();
@@ -704,10 +720,8 @@ void USCViewerSubsystem::RequestEnvironment(const FString& Folder)
         Environment->Destroy(); // a cooked environment leaves with its level
     }
     Environment.Reset();
-    const bool bHadBiome = Outdoors && (Outdoors->IsBiomeReady() || Outdoors->IsBiomeLoading());
-    Outdoors.Reset();
-    OutdoorsBiomeNotice.Reset();
-    bCancellingOutdoorsBiome = false;
+    const bool bHadBiome = Outdoors && (Outdoors->IsBiomeReady() || Outdoors->IsBiomeFailed());
+    LeaveOutdoors();
     if (bHadBiome && GEngine) GEngine->ForceGarbageCollection(/*bFullPurge=*/true);
     UnloadEnvironmentLevel();
     EnvironmentFolder = Folder.TrimQuotes();
@@ -1003,6 +1017,11 @@ void USCViewerSubsystem::SetOutdoorsBiome(const FString& Biome)
     const auto Choice = FSCOutdoors::ParseBiome(Biome);
     if (!Choice || !FSCOutdoors::IsOpen() || RefuseInTornDownWorld(TEXT("SetOutdoorsBiome"))) return;
     if (*Choice != TEXT("plain") && !FSCOutdoors::AreBiomesEnabled()) return;
+    if (*Choice == TEXT("plain") && IsOutdoorsBiomeLoading())
+    {
+        CancelOutdoorsBiome();
+        return;
+    }
     OutdoorsBiomeNotice.Reset();
     bCancellingOutdoorsBiome = false;
     if (OutdoorsBiome != *Choice || (Outdoors && Outdoors->IsBiomeFailed()))
@@ -1070,7 +1089,7 @@ FString USCViewerSubsystem::GetOutdoorsBiomeFailure() const
 
 void USCViewerSubsystem::CancelOutdoorsBiome()
 {
-    if (!IsOutdoorsBiomeLoading()) return;
+    if (bCancellingOutdoorsBiome || !IsOutdoorsBiomeLoading()) return;
     bCancellingOutdoorsBiome = true;
     Outdoors->CancelBiome();
 }
@@ -1090,12 +1109,19 @@ void USCViewerSubsystem::StepOutdoorsBiome()
         Outdoors->ClearBiome();
         OutdoorsArchiveGeneration.Reset();
     }
-    if (!OutdoorsArchiveGeneration && ArchiveState == ESCArchiveState::Ready && Client)
+    if (!OutdoorsArchiveGeneration && ArchiveState == ESCArchiveState::Ready && Client && !IsBusy())
     {
         OutdoorsArchiveGeneration = ArchiveGeneration;
         Outdoors->StartBiome(OutdoorsBiome, ArchiveBuildId, Client.ToSharedRef(), ProcessedCache);
     }
     Outdoors->TickBiome();
+    if (EnvironmentAfterBiome && !IsOutdoorsBiomeLoading())
+    {
+        const FString Folder = MoveTemp(*EnvironmentAfterBiome);
+        EnvironmentAfterBiome.Reset();
+        RequestEnvironment(Folder);
+        return;
+    }
     if (bCancellingOutdoorsBiome && !IsOutdoorsBiomeLoading())
     {
         SetOutdoorsBiome(TEXT("plain"));
@@ -1543,7 +1569,7 @@ bool USCViewerSubsystem::RebuildLoadedEntity()
 
 void USCViewerSubsystem::CancelLoad()
 {
-    if (!IsBusy()) return;
+    if (!IsShipLoading()) return;
     if (ShipLevel && !Vehicle.IsValid())
     {
         UnloadShipLevel();
@@ -1553,8 +1579,7 @@ void USCViewerSubsystem::CancelLoad()
     Report.MeshesBuiltAtCancel = Job ? Job->GetResult().MeshStats.Num() : 0;
     Report.bWorkersPendingAtCancel = Job ? Job->HasPendingWorkers() : (ExportTask.IsValid() && !ExportTask.IsCompleted()) ||
                                                                           (ParseTask.IsValid() && !ParseTask.IsCompleted());
-    // A vehicle load being stopped, until it finishes (FinishLoad); an environment-only busy state is not one.
-    bLoadCancelRequested = Phase == ESCLoadPhase::Exporting || Phase == ESCLoadPhase::Parsing || Phase == ESCLoadPhase::Importing;
+    bLoadCancelRequested = true;
     if (ExportProgress) ExportProgress->RequestCancel(); // export: FFI callback returns nonzero; parse: checked after
     if (Job) Job->Cancel();
 }
@@ -1576,7 +1601,7 @@ bool USCViewerSubsystem::WaitForLoad(float TimeoutSeconds)
 bool USCViewerSubsystem::WaitForPhase(ESCLoadPhase Target, float TimeoutSeconds)
 {
     const double Deadline = FPlatformTime::Seconds() + TimeoutSeconds;
-    while (Phase != Target && IsBusy() && FPlatformTime::Seconds() < Deadline)
+    while (Phase != Target && IsShipLoading() && FPlatformTime::Seconds() < Deadline)
     {
         // Advance one phase at a time: the import job is created on entering Importing and not stepped here.
         const ESCLoadPhase Before = Phase;
@@ -1627,8 +1652,8 @@ bool USCViewerSubsystem::IsEnvironmentLoading() const
 {
     const bool bBiomePending = Outdoors && OutdoorsBiome != TEXT("plain") && !OutdoorsArchiveGeneration &&
         (ArchiveState == ESCArchiveState::Opening || ArchiveState == ESCArchiveState::Ready);
-    return bEnvironmentPending || EnvJob.IsValid() || EnvExport.IsValid() || EnvParse.IsValid() || EnvPlaceInTicks > 0 ||
-        (EnvLevel && !Environment.IsValid()) || bBiomePending || (Outdoors && Outdoors->IsBiomeLoading());
+    return bEnvironmentPending || IsEnvironmentWorking() || EnvPlaceInTicks > 0 ||
+        (EnvLevel && !Environment.IsValid()) || bBiomePending;
 }
 
 float USCViewerSubsystem::GetEnvironmentProgress() const

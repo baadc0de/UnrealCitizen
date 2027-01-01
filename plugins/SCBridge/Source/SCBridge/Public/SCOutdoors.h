@@ -83,6 +83,8 @@ public:
 private:
     friend class FSCBiomePatchTeardownTest;
     friend class FSCOutdoorsBiomeChoiceTest;
+    friend class FSCOutdoorsBiomeBusyTest;
+    friend class FSCOutdoorsBiomeLeavingTest;
     void AdvanceWeather(double DeltaSec, bool bInstant = false);
     void ApplyExposure(const FVector& Eye);
     FSCSky Sky;
