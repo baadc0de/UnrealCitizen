@@ -2,14 +2,6 @@
 #include "SCSeaShore.ush"
 #include "SCSeaCaustics.ush"
 
-float SCShoreSandGrain(int3 cell)
-{
-    uint3 key = uint3(cell) & 1048575u;
-    uint hash = key.x * 1597334677u ^ key.y * 3812015801u ^ key.z * 2246822519u;
-    hash = (hash ^ (hash >> 16)) * 0x7feb352du;
-    return float((hash ^ (hash >> 15)) >> 16) / 65535.0;
-}
-
 float SCShoreSand(float3 at, float depth, float slope, float wet, float pixelM)
 {
     float3 q = at * (6.2831853 / 8192.0);
@@ -23,15 +15,7 @@ float SCShoreSand(float3 at, float depth, float slope, float wet, float pixelM)
     float grainResolved = 1.0 - smoothstep(0.0025, 0.0051, pixelM);
     [branch] if (grainResolved > 0.0)
     {
-        float3 grid = at * 128.0;
-        int3 cell = int3(floor(grid));
-        float3 f = frac(grid);
-        f = f * f * (3.0 - 2.0 * f);
-        float a = lerp(SCShoreSandGrain(cell), SCShoreSandGrain(cell + int3(1, 0, 0)), f.x);
-        float b = lerp(SCShoreSandGrain(cell + int3(0, 1, 0)), SCShoreSandGrain(cell + int3(1, 1, 0)), f.x);
-        float c = lerp(SCShoreSandGrain(cell + int3(0, 0, 1)), SCShoreSandGrain(cell + int3(1, 0, 1)), f.x);
-        float d = lerp(SCShoreSandGrain(cell + int3(0, 1, 1)), SCShoreSandGrain(cell + int3(1, 1, 1)), f.x);
-        float grain = lerp(lerp(a, b, f.y), lerp(c, d, f.y), f.z);
+        float grain = SCShoreNoise(at * 128.0, 1048575u);
         float shell = smoothstep(0.67, 0.92, grain) * smoothstep(-0.15, 0.8, fork);
         sand += grainResolved * (0.18 * (grain - 0.5) + 0.24 * shell);
     }

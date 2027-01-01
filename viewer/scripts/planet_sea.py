@@ -279,7 +279,7 @@ float shoreFoamHistory = 0.0;
     float shoreHeight = WaveHeight * shoreDrive;
     float postM = SCShorePosts(LeafPostM, smoothstep(FadeStartM.z, FadeEndM.z, Metres), smoothstep(FadeStartM.y, FadeEndM.y, Metres));
     shore = SCShoreSurface(Depth, ShoreSlope, at, ShoreSeconds, shoreWind, shoreHeight, pixelM, postM,
-        1.0 - smoothstep(70.0, 170.0, Metres), shoreLook > 0.0);
+        1.0 - smoothstep(70.0, 170.0, Metres), shoreLook);
     float profileWeight = (1.0 - smoothstep(2.0, 4.0, Depth)) * (1.0 - smoothstep(130.0, 320.0, Metres));
     [branch] if (profileWeight > 0.0)
     {
@@ -404,7 +404,7 @@ float3 n = normalize(up + TangentX * tangentSlope.x + TangentY * tangentSlope.y)
         float3 shadowOffset = source - at;
         float shadowDepth = Depth + dot(shadowOffset, TangentX) * bedSlope.x + dot(shadowOffset, TangentY) * bedSlope.y;
         FSCShore shadow = SCShoreSurface(shadowDepth, ShoreSlope, source, ShoreSeconds, WindSpeed * shoreDrive,
-            WaveHeight * shoreDrive, pixelM, LeafPostM, 1.0 - smoothstep(70.0, 170.0, Metres), true);
+            WaveHeight * shoreDrive, pixelM, LeafPostM, 1.0 - smoothstep(70.0, 170.0, Metres), shoreLook);
         [branch] if (shadow.Foam > 0.012)
         {
             float3 down = downhill.x * TangentX + downhill.y * TangentY;
@@ -412,7 +412,7 @@ float3 n = normalize(up + TangentX * tangentSlope.x + TangentY * tangentSlope.y)
             float shadowLip = shadow.Lip * smoothstep(0.08, 0.35, WaterM);
             float2 blocker = SCShoreBubble(ShoreFilm, ShoreFilmSampler, filmAt, up, shadow.Foam, shadowLip, SCShoreFilmMip(pixelM));
             float contact = smoothstep(0.007, 0.065, WaterM) * (1.0 - smoothstep(0.40, 0.90, WaterM));
-            sand *= 1.0 - 0.78 * blocker.y * daylight * contact * shadowDetail;
+            sand *= 1.0 - lerp(0.78, 0.55, smoothstep(0.32, 0.75, sunUp)) * blocker.y * daylight * contact * shadowDetail;
         }
     }
     float rim = smoothstep(0.001, 0.006, WaterM) * (1.0 - smoothstep(0.009, 0.024, WaterM));
