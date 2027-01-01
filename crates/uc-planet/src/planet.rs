@@ -2,10 +2,10 @@
 use std::sync::Arc;
 
 use crate::{
-    BakeError, Node, PatchFrame, Pieces, PostAddr, Progress, climate,
+    BakeError, Node, PatchFrame, Pieces, PostAddr, Progress, Surface, climate,
     r#gen::v1::{CachedGround, Ground},
     hash::mix,
-    lattice,
+    ice, lattice,
     progress::NoProgress,
 };
 
@@ -16,23 +16,23 @@ mod tile;
 pub use tile::{SurfaceFields, TILE_SIDE, Tile};
 
 /// Version of the ground shape (WP-W9 §5.1). Surface paint and cache layout have their own versions.
-pub const GENERATOR_VERSION: u32 = 3;
+pub const GENERATOR_VERSION: u32 = 4;
 pub(crate) const CORPUS_RADIUS_M: u32 = 10_000;
 /// The corpus body's seed (WP-W9 §5.1 "A test door"): what `Planet::test_body()` bakes.
 pub const CORPUS_SEED: u64 = 0x7C3A_91E5_0000_0001;
 const FULL_RELIEF_Q16: u32 = 1 << 16;
-const REFERENCE_DETAIL: u8 = 21;
+pub(crate) const REFERENCE_DETAIL: u8 = 21;
 const CHUNK_SHIFT: u8 = 4;
 const CHUNK_SIDE: usize = 1 << CHUNK_SHIFT;
 const PATCH_LEVEL: u8 = 9;
 /// Maximum magnitude of a patch-local coordinate in millimetres.
 const FRAME_LIMIT_MM: f64 = (1 << 23) as f64;
 /// Millimetres omitted at each nominal detail, indexed from finest to coarsest.
-/// The margins allow for local differences in the fitted relief and river beds.
-const LEFT_OUT_MM: [i64; 12] = [
-    0, 3_000, 5_000, 19_000, 22_000, 27_000, 58_000, 93_000, 98_000, 143_000, 143_000, 143_000,
+/// The margins include widened strata and the small sheets at coarser mips.
+pub(crate) const LEFT_OUT_MM: [i64; 12] = [
+    0, 16_000, 20_000, 32_000, 36_000, 45_000, 75_000, 115_000, 125_000, 180_000, 180_000, 180_000,
 ];
-const MAP_ONLY_LEFT_OUT_MM: i64 = 2_000_000;
+pub(crate) const MAP_ONLY_LEFT_OUT_MM: i64 = 2_000_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Body {
@@ -46,6 +46,23 @@ pub struct Body {
 pub struct Post {
     /// Height above the reference sphere, in millimetres.
     pub height_mm: i32,
+    pub surface: Surface,
+}
+
+/// A water surface above the reference sphere, in millimetres.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WaterLevel {
+    Sea(i32),
+    Lake(i32),
+    Marsh(i32),
+}
+
+impl WaterLevel {
+    pub fn level_mm(self) -> i32 {
+        match self {
+            Self::Sea(level) | Self::Lake(level) | Self::Marsh(level) => level,
+        }
+    }
 }
 
 /// Climate and river information at body-map resolution.
@@ -73,6 +90,7 @@ pub struct Planet {
     seed: u64,
     body: Body,
     k: u8,
+    ice: ice::Ice,
     ground: Ground,
 }
 
@@ -129,6 +147,7 @@ impl Planet {
             seed,
             body,
             k,
+            ice: ice::Ice::new(seed),
             ground: Ground::build_with_progress(seed, body, k, pieces, threads, progress)?,
         })
     }
@@ -146,6 +165,7 @@ impl Planet {
             seed,
             body,
             k,
+            ice: ice::Ice::new(seed),
             ground: Ground::from_cached(seed, body, k, pieces, cached, threads, progress)?,
         })
     }
@@ -219,20 +239,60 @@ impl Planet {
         self.height(place, self.k)
     }
 
+    /// Water above the ground at a body-frame direction.
+    pub fn water_at(&self, direction: [f64; 3]) -> Option<WaterLevel> {
+        self.height_and_water_at(direction).1
+    }
+
+    /// Sample the ground and its water surface at the finest detail.
+    pub fn height_and_water_at(&self, direction: [f64; 3]) -> (i32, Option<WaterLevel>) {
+        let place = lattice::place(direction, self.body.radius_m);
+        let (height, lake, marsh) = self.ground.water_post(place, REFERENCE_DETAIL);
+        let [lake, marsh] =
+            [lake, marsh].map(|level| level.map(|h| self.scale_height(i64::from(h))));
+        let height = self.frozen_surface::<false>(place, height).0;
+        (height, self.standing_water(height, lake, marsh))
+    }
+
+    fn standing_water(
+        &self,
+        height: i32,
+        lake: Option<i32>,
+        marsh: Option<i32>,
+    ) -> Option<WaterLevel> {
+        if let Some(level) = lake.filter(|&level| height < level) {
+            Some(WaterLevel::Lake(level))
+        } else if height < self.body.sea_mm {
+            Some(WaterLevel::Sea(self.body.sea_mm))
+        } else {
+            marsh.filter(|&level| height < level).map(WaterLevel::Marsh)
+        }
+    }
+
     /// Shift the post's sphere position and evaluate on the face that contains it.
     pub fn post(&self, a: PostAddr, detail: u8) -> Post {
         let (body, face, level, i, j) = a.parts();
         assert!(body == self.body.id && face < 6 && level <= self.k && detail <= self.k);
         assert!(i <= 1 << level && j <= 1 << level);
-        Post {
-            height_mm: self.height(a.place(self.body.radius_m), detail),
-        }
+        let (height_mm, surface) = self.post_at::<true>(a.place(self.body.radius_m), detail);
+        Post { height_mm, surface }
     }
 
     fn height(&self, place: [i64; 3], detail: u8) -> i32 {
+        self.post_at::<false>(place, detail).0
+    }
+
+    fn post_at<const SNOW: bool>(&self, place: [i64; 3], detail: u8) -> (i32, Surface) {
         // Piece and map levels are relative to the texel grid.
         let h = self.ground.post(place, detail + REFERENCE_DETAIL - self.k);
-        self.scale_height(h)
+        self.frozen_surface::<SNOW>(place, h)
+    }
+
+    fn frozen_surface<const SNOW: bool>(&self, place: [i64; 3], h: i64) -> (i32, Surface) {
+        let height = self.scale_height(h);
+        self.ice
+            .surface::<SNOW, false>(place, self.body.radius_m, height, self.body.sea_mm, height)
+            .0
     }
 
     fn scale_height(&self, h: i64) -> i32 {
@@ -310,7 +370,13 @@ impl Planet {
             .get(usize::from(self.k - detail))
             .copied()
             .unwrap_or(MAP_ONLY_LEFT_OUT_MM);
-        ((unscaled * i64::from(self.body.relief_q16) + 65_535) >> 16) as i32
+        let ordinary = ((unscaled * i64::from(self.body.relief_q16) + 65_535) >> 16) as i32;
+        ordinary
+            + if detail == self.k || self.body.relief_q16 == 0 {
+                0
+            } else {
+                ice::MAX_ICE_MM
+            }
     }
 
     /// Enclose the heights at all details throughout the cell.
@@ -318,7 +384,7 @@ impl Planet {
         let (body, face, level, i, j) = node.parts();
         assert!(body == self.body.id && face < 6 && level <= self.k);
         assert!(i < 1 << level && j < 1 << level);
-        let (lo, hi) = self.ground.bound(node, self.body.radius_m);
+        let (lo, hi, polar) = self.ground.bound(node, self.body.radius_m);
         let scale = |h: i64| {
             if self.body.relief_q16 == FULL_RELIEF_Q16 && self.body.sea_mm == 0 {
                 h.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
@@ -326,7 +392,11 @@ impl Planet {
                 self.scale_height(h)
             }
         };
-        (scale(lo), scale(hi))
+        let (lo, mut hi) = (scale(lo), scale(hi));
+        if polar && lo < self.body.sea_mm {
+            hi = hi.max(self.body.sea_mm.saturating_add(ice::MAX_ICE_MM));
+        }
+        (lo, hi)
     }
 
     /// The small corpus body with its two embedded pieces, for integration tests.
@@ -387,7 +457,9 @@ impl Planet {
         let mut post = |face, i, j| {
             let a = PostAddr::new(self.body.id, face, self.k, i, j);
             for detail in [self.k, self.k - 6] {
-                hash.update(&self.post(a, detail).height_mm.to_le_bytes());
+                let post = self.post(a, detail);
+                hash.update(&post.height_mm.to_le_bytes());
+                hash.update(&[post.surface as u8]);
             }
         };
         for face in 0..6 {
@@ -470,7 +542,7 @@ mod pin {
         let posts = hash.finalize();
         assert_eq!(
             posts.to_hex().as_str(),
-            "eb1afc4d11a8dbfd145432b0c9a806041a8359be503c36b2077ccf724da21cb5"
+            "6fdec174837fa389b3d1352094769442083fedbca9a8c09ac28ce4d24f351e6f"
         );
     }
 }

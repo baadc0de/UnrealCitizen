@@ -121,16 +121,23 @@ fn orbit_texels_are_four_samples_and_keep_unit_normals() {
     });
     assert_eq!(
         map.texels[0].height_mm,
-        sources.iter().map(|p| p.height_mm).sum::<i32>() / 4
+        libm::round(sources.iter().map(|p| f64::from(p.height_mm)).sum::<f64>() / 4.0) as i32
     );
-    for (i, byte) in map.texels[0].record.bytes().into_iter().enumerate().skip(1) {
-        let mean = sources
-            .iter()
-            .map(|p| u16::from(p.record.bytes()[i]))
-            .sum::<u16>()
-            / 4;
-        assert_eq!(u16::from(byte), mean);
+    let records = sources.map(|p| p.record.bytes());
+    let sums: [u16; 8] = std::array::from_fn(|i| records.iter().map(|p| u16::from(p[i])).sum());
+    let record = map.texels[0].record;
+    for (i, share) in record.layers.into_iter().enumerate() {
+        assert!((4 * u16::from(share)).abs_diff(sums[i]) < 4);
     }
+    assert_eq!(record.layers.map(u16::from).iter().sum::<u16>(), 255);
+    let cover = ((sums[4] + 2) / 4).min(u16::from(record.layers[0]));
+    assert_eq!(u16::from(record.cover), cover);
+    assert_eq!(
+        u16::from(record.litter),
+        ((sums[5] + 2) / 4).min(u16::from(record.layers[0]) - cover)
+    );
+    assert_eq!(u16::from(record.moisture), (sums[6] + 2) / 4);
+    assert_eq!(u16::from(record.warmth), (sums[7] + 2) / 4);
     let norm = map.texels[0]
         .normal_q15
         .iter()

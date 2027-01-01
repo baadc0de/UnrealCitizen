@@ -13,6 +13,15 @@ const SKIRT_MARGIN_MM: f64 = 20.0;
 /// Surface inputs sampled at fixed generator details on every tile level.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SurfaceFields {
+    pub surface: crate::Surface,
+    /// Standing water covering the tile post, if any.
+    pub water: Option<crate::WaterLevel>,
+    /// Nearby lake level, also present on its dry shore.
+    pub lake_level_mm: Option<i32>,
+    pub lake_shore: u8,
+    /// Wetland cover and the stage of its small channels beside a river.
+    pub marsh: u8,
+    pub marsh_level_mm: Option<i32>,
     /// Heights above the reference sphere at generator details 9, 13 and 16, in mm.
     pub heights_mm: [i32; 3],
     /// Height over the drainage receiver, capped at 60 m by the ground map.
@@ -194,7 +203,7 @@ impl Planet {
                     surface[k] = fields;
                     h
                 } else {
-                    self.height(place, detail)
+                    self.render_post(place, detail)
                 };
                 heights_mm[k] = h;
                 if (1..=CELLS + 1).contains(&i) && (1..=CELLS + 1).contains(&j) {
@@ -247,7 +256,7 @@ impl Planet {
                 let mut fields = surface[k];
                 self.surface_slope(grid.address(i, j), dirs[k], arc, &mut fields, |a| {
                     grid.index_of(a, self.k)
-                        .map(|q| (dirs[q], surface[q].heights_mm[2]))
+                        .map(|q| (dirs[q], surface[q].heights_mm[2], surface[q].surface))
                 });
                 surface[k] = fields;
             }
@@ -259,7 +268,44 @@ impl Planet {
         fields.heights_mm = fixed.map(|h| self.scale_height(h));
         fields.over_river_mm =
             ((u64::from(fields.over_river_mm) * u64::from(self.body.relief_q16)) >> 16) as u32;
-        (self.scale_height(h), fields)
+        fields.lake_level_mm = fields
+            .lake_level_mm
+            .map(|h| self.scale_height(i64::from(h)));
+        fields.marsh_level_mm = fields
+            .marsh_level_mm
+            .map(|h| self.scale_height(i64::from(h)));
+        let ((visible, surface), h) = self.ice.surface::<true, true>(
+            place,
+            self.body.radius_m,
+            fields.heights_mm[2],
+            self.body.sea_mm,
+            self.scale_height(h),
+        );
+        fields.heights_mm[2] = visible;
+        fields.surface = surface;
+        fields.water = self.standing_water(visible, fields.lake_level_mm, fields.marsh_level_mm);
+        (h, fields)
+    }
+
+    /// Height of the finest drawn ground, including the shallow bed drawn in ice leads.
+    pub fn render_height_at(&self, direction: [f64; 3]) -> i32 {
+        self.render_post(lattice::place(direction, self.body.radius_m), self.k)
+    }
+
+    fn render_post(&self, place: [i64; 3], detail: u8) -> i32 {
+        let detail = detail + REFERENCE_DETAIL - self.k;
+        let h = self.scale_height(self.ground.post(place, detail));
+        if !crate::ice::polar(place[2], self.body.radius_m) {
+            return h;
+        }
+        let reference = if detail == 16 {
+            h
+        } else {
+            self.scale_height(self.ground.post(place, 16))
+        };
+        self.ice
+            .surface::<false, true>(place, self.body.radius_m, reference, self.body.sea_mm, h)
+            .1
     }
 
     pub(super) fn slope_arc(&self) -> (f64, f64) {
@@ -284,8 +330,9 @@ impl Planet {
         center: [f64; 3],
         (sin, cos): (f64, f64),
         fields: &mut SurfaceFields,
-        cached: impl Fn(PostAddr) -> Option<([f64; 3], i32)>,
+        cached: impl Fn(PostAddr) -> Option<([f64; 3], i32, crate::Surface)>,
     ) {
+        let ice = fields.surface == crate::Surface::Ice;
         let (body, face, level, a, b) = owner(at).parts();
         let [x, y] = [a << (self.k - level), b << (self.k - level)];
         let normal = usize::from(face / 2);
@@ -303,13 +350,34 @@ impl Planet {
         let height = fields.heights_mm[2];
         let [u, v] = [(target_u, y), (x, target_v)].map(|(x, y)| {
             let a = PostAddr::new(body, face, self.k, x, y);
-            let (direction, h) = cached(a).unwrap_or_else(|| {
-                let d = a.direction();
-                (
-                    d,
-                    self.scale_height(self.ground.post(lattice::place(d, self.body.radius_m), 16)),
-                )
-            });
+            let (direction, h) = cached(a)
+                .filter(|&(_, _, tag)| ice || tag != crate::Surface::Ice)
+                .map(|(d, h, tag)| {
+                    (
+                        d,
+                        if ice && tag != crate::Surface::Ice {
+                            height
+                        } else {
+                            h
+                        },
+                    )
+                })
+                .unwrap_or_else(|| {
+                    let d = a.direction();
+                    let p = lattice::place(d, self.body.radius_m);
+                    let raw = self.ground.post(p, 16);
+                    let h = if ice {
+                        let (h, tag) = self.frozen_surface::<false>(p, raw);
+                        if tag == crate::Surface::Ice {
+                            h
+                        } else {
+                            height
+                        }
+                    } else {
+                        self.scale_height(raw)
+                    };
+                    (d, h)
+                });
             let offset = std::array::from_fn(|i| (direction[i] - center[i]) * radius);
             (offset, f64::from(h) - f64::from(height))
         });
@@ -360,9 +428,8 @@ impl Planet {
             if d > TILE_SHIFT {
                 let coarse = std::array::from_fn::<_, { CELLS / 2 + 1 }, _>(|t| {
                     let (i, j) = coord(2 * t as u32, 0);
-                    let h = self
-                        .post(PostAddr::new(grid.body, grid.face, d, i, j), d - 1)
-                        .height_mm;
+                    let a = PostAddr::new(grid.body, grid.face, d, i, j);
+                    let h = self.render_post(a.place(self.body.radius_m), d - 1);
                     (own(2 * t).0, radius + f64::from(h))
                 });
                 for t in 0..=CELLS {
@@ -381,7 +448,9 @@ impl Planet {
                     let a = PostAddr::new(grid.body, grid.face, d + 1, i, j);
                     let ray = a.direction();
                     let r = radius
-                        + f64::from(self.height(lattice::place(ray, self.body.radius_m), d + 1));
+                        + f64::from(
+                            self.render_post(lattice::place(ray, self.body.radius_m), d + 1),
+                        );
                     let other = if t % 2 == 0 {
                         own(t / 2).1
                     } else {
@@ -401,6 +470,23 @@ impl Planet {
 pub(super) fn unit_q15(v: [f64; 3]) -> [i16; 3] {
     let length = libm::sqrt(lattice::dot(v, v));
     v.map(|c| libm::round(c * 32767.0 / length) as i16)
+}
+
+#[cfg(test)]
+#[test]
+fn polar_fields_are_independent_of_requested_detail() {
+    let planet = Planet::test_body();
+    let side = 1 << planet.k();
+    for face in [4, 5] {
+        for i in (0..=side).step_by(side as usize / 64) {
+            for j in (0..=side).step_by(side as usize / 64) {
+                let place = PostAddr::new(0, face, planet.k(), i, j).place(planet.body.radius_m);
+                let (_, coarse) = planet.fixed_fields(place, 9);
+                let (_, fine) = planet.fixed_fields(place, REFERENCE_DETAIL);
+                assert_eq!((coarse.surface, coarse.water), (fine.surface, fine.water));
+            }
+        }
+    }
 }
 
 /// Move along a face line by the requested arc, using the inward direction at

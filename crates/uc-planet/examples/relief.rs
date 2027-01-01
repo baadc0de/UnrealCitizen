@@ -1,6 +1,6 @@
 //! Matched relief cuts and measurements for the seed-1, 1,000 km body.
-//! Modes: sites <cuts>, pictures <cuts> <suffix>, landing <posts> <record|compare>,
-//! coast <cuts> <record|check>, cost.
+//! Modes: sites <cuts>, pictures|bathymetry <cuts> <suffix> [folder], landing <posts> <record|compare>,
+//! lake-sites <cuts>, marsh-sites <cuts>, islet-sites <cuts>, ice-sites <cuts>, coast <cuts> <record|check>, cost.
 
 #[path = "relief/measure.rs"]
 mod measure;
@@ -14,8 +14,8 @@ use std::{
     sync::Arc,
 };
 use uc_planet::{
-    Body, Pieces, Planet, PostAddr,
-    paint::{Painter, colour, water},
+    Body, Pieces, Planet, PostAddr, WaterLevel,
+    paint::{Painter, colour},
 };
 
 const BODY: Body = Body {
@@ -25,6 +25,7 @@ const BODY: Body = Body {
     relief_q16: 65_536,
 };
 const PIXELS: usize = 1024;
+const WATER: [u8; 3] = [32, 90, 122];
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -42,8 +43,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         match (mode.as_str(), rest) {
             ("sites", [cuts]) => sites(&planet, &painter, Path::new(cuts))?,
-            ("pictures", [cuts, suffix]) => {
-                fs::create_dir_all("out/relief")?;
+            ("lake-sites", [cuts]) => lake_sites(&planet, Path::new(cuts))?,
+            ("marsh-sites", [cuts]) => marsh_sites(&planet, &painter, Path::new(cuts))?,
+            ("islet-sites", [cuts]) => measure::islet_sites(&planet, Path::new(cuts))?,
+            ("ice-sites", [cuts]) => measure::ice_sites(&planet, Path::new(cuts))?,
+            ("pictures" | "bathymetry", [cuts, suffix] | [cuts, suffix, _]) => {
+                let folder = rest.get(2).map_or(Path::new("out/relief"), Path::new);
+                fs::create_dir_all(folder)?;
                 for line in fs::read_to_string(cuts)?.lines() {
                     let v: Vec<_> = line.split_whitespace().collect();
                     let [name, lat, lon, width] = v.as_slice() else {
@@ -52,10 +58,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                     picture(
                         &planet,
                         &painter,
+                        folder,
                         name,
                         suffix,
-                        [lat.parse()?, lon.parse()?],
-                        width.parse()?,
+                        [lat.parse()?, lon.parse()?, width.parse()?],
+                        mode == "bathymetry",
                     )?;
                 }
             }
@@ -92,7 +99,7 @@ fn sites(planet: &Planet, painter: &Painter, path: &Path) -> Result<(), Box<dyn 
     let k = planet.k();
     let mut file = File::create(path)?;
     writeln!(file, "coast 30.980 -76.500 4000")?;
-    for (i, a) in measure::coastal_sites(planet).take(3).enumerate() {
+    for (i, a) in measure::coastal_sites(planet, 80_000).take(3).enumerate() {
         let [lat, lon] = position(a);
         writeln!(file, "coast-{} {lat} {lon} 4000", i + 2)?;
     }
@@ -147,6 +154,149 @@ fn direction(lat: f64, lon: f64) -> [f64; 3] {
     [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()]
 }
 
+fn lake_sites(planet: &Planet, cuts: &Path) -> Result<(), Box<dyn Error>> {
+    let mut lakes = std::collections::BTreeMap::new();
+    for q in 0..800_000 {
+        let at = random_post(mix(q + 829), planet.k());
+        if let Some(WaterLevel::Lake(level)) = planet.water_at(at.direction()) {
+            let p = at.place(BODY.radius_m);
+            let (count, _, min, max): &mut (_, _, [i64; 3], [i64; 3]) =
+                lakes.entry(level).or_insert((0, at, p, p));
+            *count += 1;
+            for axis in 0..3 {
+                min[axis] = min[axis].min(p[axis]);
+                max[axis] = max[axis].max(p[axis]);
+            }
+        }
+    }
+    let m_per_deg = std::f64::consts::PI * f64::from(BODY.radius_m) / 180.0;
+    let offset = |[lat, lon]: [f64; 2], east: f64, north: f64| {
+        [
+            lat + north / m_per_deg,
+            lon + east / (m_per_deg * lat.to_radians().cos()),
+        ]
+    };
+    let water =
+        |[lat, lon]: [f64; 2]| planet.water_at(direction(lat.to_radians(), lon.to_radians()));
+    let directions = [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)];
+    let extents = |site, level| {
+        directions.map(|(x, y)| {
+            (1..=280)
+                .map(|i| f64::from(i) * 125.0)
+                .find(|&r| water(offset(site, x * r, y * r)) != Some(WaterLevel::Lake(level)))
+                .unwrap_or(35_000.0)
+        })
+    };
+    let mut spans = Vec::new();
+    for (&level, &(samples, center, min, max)) in &lakes {
+        let site = position(center);
+        let ends = extents(site, level);
+        let spread = (0..3).map(|k| max[k] - min[k]).max().unwrap() / 1024;
+        let long = (ends[0] + ends[1])
+            .max(ends[2] + ends[3])
+            .max(spread as f64);
+        spans.push((long as u32, samples, site, ends, level));
+    }
+    spans.sort_unstable_by_key(|&(length, samples, ..)| (length, samples));
+    let &(longest, _, largest_site, ..) = spans.last().ok_or("no lake sampled")?;
+    let &(district, _, site, _, level) = spans
+        .iter()
+        .rev()
+        .find(|(size, _, [lat, _], _, level)| {
+            (6500..=14_000).contains(size) && lat.abs() < 55.0 && *level > 12_000
+        })
+        .unwrap_or_else(|| spans.last().unwrap());
+    let [lat, lon] = site;
+    let mut file = File::create(cuts)?;
+    writeln!(file, "lake-district {lat} {lon} 20000")?;
+    writeln!(
+        file,
+        "regional {} {} 200000",
+        largest_site[0], largest_site[1]
+    )?;
+    let mut outlet = None;
+    for i in 0..32 {
+        let angle = f64::from(i) * std::f64::consts::TAU / 32.0;
+        let (y, x) = angle.sin_cos();
+        let Some(r) = (1..=160)
+            .map(|j| f64::from(j) * 125.0)
+            .find(|&r| water(offset(site, x * r, y * r)) != Some(WaterLevel::Lake(level)))
+        else {
+            continue;
+        };
+        let [lat, lon] = offset(site, x * r, y * r);
+        let d = direction(lat.to_radians(), lon.to_radians());
+        let p = address(d, planet.k()).place(BODY.radius_m);
+        let river = planet.climate_sample(p).river;
+        if outlet.is_none_or(|(most, _, _)| river > most) {
+            outlet = Some((river, lat, lon));
+        }
+    }
+    let (_, lat, lon) = outlet.ok_or("no lake shore sampled")?;
+    writeln!(file, "lake-shore {lat} {lon} 2000")?;
+    writeln!(
+        file,
+        "lake-rivers {} {} {}",
+        site[0],
+        site[1],
+        (district * 2).clamp(8000, 32_000)
+    )?;
+    println!(
+        "lake levels={} over20km={} longest sampled span={longest}m",
+        lakes.len(),
+        spans.iter().filter(|(span, ..)| *span >= 20_000).count(),
+    );
+    Ok(())
+}
+
+fn marsh_sites(planet: &Planet, painter: &Painter, cuts: &Path) -> Result<(), Box<dyn Error>> {
+    let m_per_deg = std::f64::consts::PI * f64::from(BODY.radius_m) / 180.0;
+    let k = planet.k();
+    let mut best: Option<(usize, f64, f64, usize, usize)> = None;
+    for coast in measure::coastal_sites(planet, 80_000).take(384) {
+        let [lat, lon] = position(coast);
+        let point = |x: i32, y: i32| {
+            let a = lat + f64::from(y) / m_per_deg;
+            let b = lon + f64::from(x) / (lat.to_radians().cos() * m_per_deg);
+            ([a, b], direction(a.to_radians(), b.to_radians()))
+        };
+        for y in (-1600..=1600).step_by(250) {
+            for x in (-1600..=1600).step_by(250) {
+                let ([a, b], d) = point(x, y);
+                let (_, land) = planet.paint_post_with_land(address(d, k), painter).unwrap();
+                if land.marsh < 175 || land.temperature_centi < 850 {
+                    continue;
+                }
+                let (mut wet, mut dry) = (0, 0);
+                for dy in [-150, -75, 0, 75, 150] {
+                    for dx in [-150, -75, 0, 75, 150] {
+                        let d = point(x + dx, y + dy).1;
+                        let (_, land) =
+                            planet.paint_post_with_land(address(d, k), painter).unwrap();
+                        if land.marsh > 76 {
+                            if planet.water_at(d).is_some() {
+                                wet += 1;
+                            } else {
+                                dry += 1;
+                            }
+                        }
+                    }
+                }
+                let score = wet.min(dry) * 25 + wet + dry;
+                if wet >= 2 && dry >= 2 && best.is_none_or(|(most, ..)| score > most) {
+                    best = Some((score, a, b, wet, dry));
+                }
+            }
+        }
+    }
+    let (_, a, b, wet, dry) = best.ok_or("no marsh cut sampled")?;
+    let mut out = File::create(cuts)?;
+    writeln!(out, "marsh-wide {a} {b} 4000")?;
+    writeln!(out, "marsh-close {a} {b} 800")?;
+    println!("marsh witness {wet} wet and {dry} dry marsh samples of 25 near {a:.4} {b:.4}");
+    Ok(())
+}
+
 fn address(d: [f64; 3], k: u8) -> PostAddr {
     let axis = (0..3)
         .max_by(|&a, &b| d[a].abs().total_cmp(&d[b].abs()))
@@ -164,10 +314,11 @@ fn address(d: [f64; 3], k: u8) -> PostAddr {
 fn picture(
     planet: &Planet,
     painter: &Painter,
+    folder: &Path,
     name: &str,
     suffix: &str,
-    [lat, lon]: [f64; 2],
-    width: f64,
+    [lat, lon, width]: [f64; 3],
+    bathymetry: bool,
 ) -> Result<(), Box<dyn Error>> {
     let (lat, lon) = (lat.to_radians(), lon.to_radians());
     let center = direction(lat, lon);
@@ -193,13 +344,28 @@ fn picture(
                     let at = address(d, planet.k());
                     let p = planet.paint_post(at, painter).unwrap();
                     let length = d.iter().map(|x| x * x).sum::<f64>().sqrt();
-                    *h = planet.height_at(d.map(|x| x / length));
-                    let rgb = if *h < BODY.sea_mm {
-                        water(f64::from(BODY.sea_mm - *h) * 0.001)
+                    let (height, water) = planet.height_and_water_at(d.map(|x| x / length));
+                    *h = if bathymetry {
+                        height
                     } else {
-                        colour(p, false)
+                        water.map_or(height, WaterLevel::level_mm)
                     };
-                    dst.copy_from_slice(&rgb.map(|c| c.round().clamp(0.0, 255.0) as u8));
+                    let rgb = if let Some(level) = water.filter(|_| bathymetry) {
+                        let depth = ((level.level_mm() - height) as f64 / 360_000.0)
+                            .clamp(0.0, 1.0)
+                            .sqrt();
+                        [
+                            42.0 - 26.0 * depth,
+                            130.0 - 85.0 * depth,
+                            149.0 - 70.0 * depth,
+                        ]
+                        .map(|c| c.round() as u8)
+                    } else if water.is_some() {
+                        WATER
+                    } else {
+                        colour(p, false).map(|c| c.round().clamp(0.0, 255.0) as u8)
+                    };
+                    dst.copy_from_slice(&rgb);
                 }
             });
         }
@@ -208,7 +374,7 @@ fn picture(
     let reach = (5.0 / metres).ceil().max(1.0) as usize;
     let at = |x, y| f64::from(heights[y * PIXELS + x]) / 1000.0;
     for (i, dst) in rgb.chunks_exact_mut(3).enumerate() {
-        if heights[i] < BODY.sea_mm {
+        if !bathymetry && dst == WATER {
             continue;
         }
         let (x, y) = (i % PIXELS, i / PIXELS);
@@ -223,7 +389,7 @@ fn picture(
                 .clamp(0.0, 255.0) as u8;
         }
     }
-    let file = File::create(format!("out/relief/{name}-{suffix}.png"))?;
+    let file = File::create(folder.join(format!("{name}-{suffix}.png")))?;
     let mut png = png::Encoder::new(file, PIXELS as u32, PIXELS as u32);
     png.set_color(png::ColorType::Rgb);
     png.write_header()?.write_image_data(&rgb)?;

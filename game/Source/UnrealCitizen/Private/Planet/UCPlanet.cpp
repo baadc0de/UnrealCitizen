@@ -55,9 +55,12 @@ uint32 FUCPlanet::Bound(uint32 Body, uint32 Face, uint32 Level, uint32 I, uint32
     return UCSim::Call(UCSim::Api()->planet_bound, Planet, Body, Face, Level, I, J, &OutMm[0]);
 }
 
-uint32 FUCPlanet::Height(uint32 Body, const double (&Direction)[3], int32& OutMm)
+uint32 FUCPlanet::Height(uint32 Body, const double (&Direction)[3], int32& OutMm, bool bRender)
 {
-    return UCSim::Call(UCSim::Api()->planet_height, Planet, Body, &Direction[0], &OutMm);
+    const UcApi* Api = UCSim::Api();
+    const bool bHasRenderHeight = Api->size >= offsetof(UcApi, planet_render_height) + sizeof(Api->planet_render_height);
+    const auto Query = bRender && bHasRenderHeight ? Api->planet_render_height : Api->planet_height;
+    return UCSim::Call(Query, Planet, Body, &Direction[0], &OutMm);
 }
 
 uint32 FUCPlanet::Map(uint32 Body, uint32 Face, uint32 Level, TArray<UcPlanetTexel>& OutTexels)

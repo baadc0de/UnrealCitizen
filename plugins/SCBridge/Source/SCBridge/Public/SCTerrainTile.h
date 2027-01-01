@@ -22,6 +22,7 @@ struct SCBRIDGE_API FSCTerrainTile
     TArray<FVector2f> Cover;  // optional, living cover and litter in UV1
     TArray<FVector2f> Climate; // UV2 holds planet moisture and warmth or biome canopy in X. Without Cover, UV1 is zero.
     TArray<FVector2f> Shore; // optional, signed water depth in metres and the ground slope in UV3
+    TBitArray<> RadialNormals; // optional, posts on a floating ice sheet
     int32 SkirtMm = 0;        // optional, the skirt's depth in mm; 0 keeps a quarter of a step
     /** The body's centre from this tile's centre, in cm. With it set, every skirt vertex drops the full depth toward
      *  it — on a round body down is radial, and a coarse tile's edges bend by tens of degrees — while the skirt's

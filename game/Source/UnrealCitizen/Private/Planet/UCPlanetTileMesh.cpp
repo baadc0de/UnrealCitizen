@@ -62,11 +62,31 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
     OutPlacement.Quads = Quads;
     OutPlacement.bGroundHasShore = false;
 
+    const auto CoversSea = [&] {
+        for (int32 Y = 1; Y <= Quads + 1; ++Y)
+            for (int32 X = 1; X <= Quads + 1; ++X)
+                if (!UCPlanetSea::IsIce(Posts[Y * UC_PLANET_TILE_SIDE + X])) return false;
+        return true;
+    };
+    const auto IceBlocksBeach = [&] {
+        bool bIce = false;
+        bool bLand = false;
+        // Include the halo so a lead just outside the tile can feed the beach.
+        for (const UcPlanetPost& Post : Posts)
+        {
+            if (UCPlanetSea::IsIce(Post)) bIce = true;
+            else if (Post.height_mm < *SeaMm) return false;
+            else bLand = true;
+        }
+        return bIce && bLand;
+    };
+    const bool bNearShore = SeaMm.IsSet() && int64(UcTile.height_range_mm[0]) < int64(*SeaMm) + 1450 &&
+        int64(UcTile.height_range_mm[1]) > int64(*SeaMm) - 16000;
+    const bool bIceBlockedBeach = bNearShore && UcTile.height_range_mm[0] >= *SeaMm && IceBlocksBeach();
     const bool bSea = SeaMm.IsSet() && int64(UcTile.height_range_mm[0]) < int64(*SeaMm) + SCSeaShore::RunupLimitM * 1000.0 &&
-        BodyRadiusM + *SeaMm * 0.001 > 1.0;
+        BodyRadiusM + *SeaMm * 0.001 > 1.0 && !bIceBlockedBeach && !CoversSea();
     TArray<FVector2f> Shore;
-    if (SeaMm.IsSet() && int64(UcTile.height_range_mm[0]) < int64(*SeaMm) + 1450 &&
-        int64(UcTile.height_range_mm[1]) > int64(*SeaMm) - 16000)
+    if (bNearShore && !bIceBlockedBeach)
         UCPlanetSea::DescribeShore(Posts, *SeaMm, Shore);
     if (bSea && int64(UcTile.height_range_mm[1]) < int64(*SeaMm) - 1000)
     {
@@ -97,6 +117,15 @@ bool Describe(const UcPlanetTile& UcTile, TConstArrayView<UcPlanetPost> Posts, d
     for (int32 K = 0; K < Count; ++K)
     {
         const UcPlanetPost& P = Posts[K];
+        const int32 X = K % UC_PLANET_TILE_SIDE;
+        const int32 Y = K / UC_PLANET_TILE_SIDE;
+        if (UCPlanetSea::IsIce(P) && X > 0 && X <= Quads + 1 && Y > 0 && Y <= Quads + 1 &&
+            (!UCPlanetSea::IsIce(Posts[K - 1]) || !UCPlanetSea::IsIce(Posts[K + 1]) ||
+             !UCPlanetSea::IsIce(Posts[K - UC_PLANET_TILE_SIDE]) || !UCPlanetSea::IsIce(Posts[K + UC_PLANET_TILE_SIDE])))
+        {
+            if (Tile.RadialNormals.Num() == 0) Tile.RadialNormals.Init(false, Count);
+            Tile.RadialNormals[K] = true;
+        }
         Tile.Positions[K] = FVector3f(P.position_mm[0] * 0.1f, P.position_mm[1] * 0.1f, P.position_mm[2] * 0.1f);
         // Layer weights: R=soil, G=scree, B=rock, A=sand; UV1: living cover, litter; UV2: moisture, warmth.
         Tile.Weights[K] = FColor(P.record[0], P.record[1], P.record[2], P.record[3]);
