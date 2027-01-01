@@ -8,6 +8,15 @@ class ISCArchive;
 class ISCBiomePatch;
 class ISCProcessedCache;
 
+struct FSCOutdoorsBiome
+{
+    const TCHAR* Id;
+    FText Name;
+    int32 BuildSeconds;
+    int32 CacheMiB;
+    bool NeedsArchive() const { return BuildSeconds > 0; }
+};
+
 class SCBRIDGE_API FSCOutdoors
 {
 public:
@@ -42,6 +51,8 @@ public:
     static FVector ToSun(float Height, float Heading);
     static const TCHAR* WeatherId(ESCSkyWeather Weather);
     static TOptional<ESCSkyWeather> ParseWeather(const FString& Name);
+    static TConstArrayView<FSCOutdoorsBiome> Biomes();
+    static const FSCOutdoorsBiome* FindBiome(const FString& Name);
     static TOptional<FString> ParseBiome(const FString& Name);
     static FRotator SunAtHour(double Hour);
 
@@ -53,9 +64,11 @@ public:
     void StartBiome(const FString& Biome, const FString& ArchiveBuild, TSharedRef<ISCArchive, ESPMode::ThreadSafe> Archive,
         TSharedPtr<ISCProcessedCache, ESPMode::ThreadSafe> Cache);
     void TickBiome();
+    void CancelBiome();
     void ClearBiome();
     bool IsBiomeLoading() const { return BiomePatch.IsValid() && !bBiomeFinished; }
     bool IsBiomeReady() const;
+    bool IsBiomeFailed() const { return bBiomeFinished && !IsBiomeReady(); }
     float GetBiomeProgress() const;
     FString GetBiomePhase() const;
     void Leave();
@@ -66,6 +79,7 @@ public:
 
 private:
     friend class FSCBiomePatchTeardownTest;
+    friend class FSCOutdoorsBiomeChoiceTest;
     FSCSky Sky;
     FSCSkyState SkyState;
     TWeakObjectPtr<AActor> Ground;

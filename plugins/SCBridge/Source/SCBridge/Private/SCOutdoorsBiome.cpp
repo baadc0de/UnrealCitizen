@@ -5,10 +5,25 @@
 #include "Components/StaticMeshComponent.h"
 #include "GameFramework/Actor.h"
 
+TConstArrayView<FSCOutdoorsBiome> FSCOutdoors::Biomes()
+{
+    static const FSCOutdoorsBiome Choices[] = {
+        {TEXT("plain"), NSLOCTEXT("SCOutdoors", "Plain", "Plain"), 0, 0},
+        {TEXT("forest"), NSLOCTEXT("SCOutdoors", "Forest", "Forest"), 40, 300},
+    };
+    return Choices;
+}
+
+const FSCOutdoorsBiome* FSCOutdoors::FindBiome(const FString& Name)
+{
+    for (const auto& Choice : Biomes())
+        if (Name.Equals(Choice.Id, ESearchCase::IgnoreCase)) return &Choice;
+    return nullptr;
+}
+
 TOptional<FString> FSCOutdoors::ParseBiome(const FString& Name)
 {
-    const FString Choice = Name.ToLower();
-    if (Choice == TEXT("plain") || Choice == TEXT("forest")) return Choice;
+    if (const auto* Choice = FindBiome(Name)) return FString(Choice->Id);
     return {};
 }
 
@@ -47,6 +62,11 @@ void FSCOutdoors::TickBiome()
                 Component->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
         Actor->SetActorHiddenInGame(false);
     }
+}
+
+void FSCOutdoors::CancelBiome()
+{
+    if (IsBiomeLoading()) BiomePatch->Cancel();
 }
 
 void FSCOutdoors::ClearBiome()

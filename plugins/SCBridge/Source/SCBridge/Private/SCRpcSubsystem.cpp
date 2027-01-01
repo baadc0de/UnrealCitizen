@@ -761,11 +761,12 @@ private:
             USCViewerSubsystem* V = Viewer();
             if (!V) return Respond(Done, Error(TEXT("no viewer")));
             if (!FSCOutdoors::IsOpen()) return Respond(Done, Error(TEXT("Outdoors is not released")));
+            const FString Action = Str(B, TEXT("action"));
             TOptional<FString> Biome;
             if (B->HasField(TEXT("biome")))
             {
                 Biome = FSCOutdoors::ParseBiome(Str(B, TEXT("biome")));
-                if (!Biome) return Respond(Done, Error(TEXT("Choose plain or forest")));
+                if (!Biome) return Respond(Done, Error(TEXT("Unknown Outdoors biome")));
             }
             TOptional<ESCSkyWeather> Weather;
             if (B->HasField(TEXT("weather")))
@@ -777,7 +778,12 @@ private:
             const bool bHour = B->HasField(TEXT("hour"));
             if (bHour && (!B->TryGetNumberField(TEXT("hour"), Hour) || !FMath::IsFinite(Hour) || Hour < 0 || Hour >= 24))
                 return Respond(Done, Error(TEXT("Hour must be in [0, 24)")));
-            if (Biome) V->SetOutdoorsBiome(*Biome);
+            if (Action == TEXT("choose") && Biome) V->ChooseOutdoorsBiome(*Biome);
+            else if (Action == TEXT("build")) V->AnswerOutdoorsBiomeNotice(true);
+            else if (Action == TEXT("defer")) V->AnswerOutdoorsBiomeNotice(false);
+            else if (Action == TEXT("cancel")) V->CancelOutdoorsBiome();
+            else if (!Action.IsEmpty()) return Respond(Done, Error(TEXT("Choose requires a biome. Other actions are build, defer and cancel.")));
+            else if (Biome) V->SetOutdoorsBiome(*Biome);
             if (Weather) V->SetWeather(*Weather, USCViewerSettings::Get()->bLowCloudQuality, false);
             if (bHour)
             {
@@ -790,6 +796,9 @@ private:
             O->SetBoolField(TEXT("loading"), V->IsEnvironmentLoading());
             O->SetNumberField(TEXT("progress"), V->GetEnvironmentProgress());
             O->SetStringField(TEXT("phase"), V->GetEnvironmentPhaseText());
+            O->SetStringField(TEXT("notice"), V->GetOutdoorsBiomeNotice());
+            O->SetStringField(TEXT("failure"), V->GetOutdoorsBiomeFailure());
+            O->SetBoolField(TEXT("archive_ready"), V->CanBuildOutdoorsBiome());
             Respond(Done, O);
         });
         // Outdoors sun and weather. cloud_time holds the wind at an authored time for captures.

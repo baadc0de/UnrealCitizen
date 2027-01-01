@@ -187,13 +187,26 @@ RPC request to the ready poll took 2.09 s. Both cached visits restored 85 meshes
 At eye height, 1920×1080 and 5 m/s wind, GPU time over 300 frames was 11.69 ms median and 13.75 ms p95, with 3,564 MiB
 peak process video memory. WP-W6 specifies a 16.7 ms p95 load-test target on the RTX 4090.
 
+### 6.2 Choosing a place
+
+Plain starts immediately. The first Forest choice asks permission to use the local archive and shows the estimated build time
+and cache size. Build saves the acknowledgement for that biome. Not now leaves Plain available and asks again on the next choice.
+The plain ground stays usable while the forest builds. Cancelling or failing discards the place's pending cache writes.
+
+The viewer uses 1 m, 4 m and 16 m terrain posts from the clearing to the far ring. It joins height and paint across the grids
+and reuses the kit's normals for distant texture. Tree groves follow the terrain and taper through the rings, with rocks
+clustered below exposed slopes. The prepared valley uses its original layout. In the Win64 game target up to four mesh slots
+prepare their Nanite data ahead of installation.
+
 ## 7. The work
 
 | PR | Scope (first shows most for least) | Done criteria | Test (fails without change) |
 |---|---|---|---|
 | **1. `M_SC_Ground` array rework** | The trial of section 3 (how a triangle gets one set of layers); then replace `GROUND_TURN` with 3 packed `Texture2DArray`s + top-3 vertex layers, 2-tap stochastic hex tiling, macro normal fade, slope-gated biplanar rock | Compiles; fixes 13 m squares, 30 m grid repeat, and 50 reads/px (≤10 typical, ≤19 max) on `valley_meadow` and WP-W9 planet | Material stats check (samplers/reads) + editor tile-border seam test + 30 m / 300 m shots |
 | **2. Exporter fixes & `sc_export_kit` FFI** | Whole-body kit with mesh/material variants, all boulder sizes, soil and water flags, plus snow, biplanar, medium and shading layers. Add `sc_export_kit` and `ISCArchive::ExportKit`. | Every resolvable native species, record-selected shared dry-ground plants, and the authored rock and layer sets. Report unresolved GUIDs. | Synthetic record and FFI tests, the nightly `nyx1` archive test, and a single-place kit file comparison |
-| **3. Outdoors multi-biome places** | Biome + weather + hour in `FSCOutdoors` / `FSCSky` / Picker / `/outdoors` RPC; on-demand 2 km patch import & cache for Forest, Desert, Arctic; snow & dust weather presets | Plain ground works without install; Forest/Desert/Arctic import once (~20 s), cache, reload <1.5 s | Editor tests for preset parsing, no-archive fallback, cache hit, and `/outdoors` RPC round-trip |
+| **3a. Forest** | Runtime patch import and cache behind `-SCOutdoors` and `/outdoors` | Plain works without the archive. Forest draws its Nanite meshes and restores them on a revisit. | The forest test in the cooked Win64 Development gate |
+| **3b. Choosing a place** | Plain and Forest in the picker, first-use notice, cancellation, distant ground and parallel mesh builds | The player sees progress over Plain and can cancel a build or retry after failure. | Headless choice and cancellation tests, cooked Forest test and camera witnesses |
+| **3c. Desert and Arctic** | New biome entries and dust and snow weather | Both biomes open from the player's archive. | Cooked biome witnesses |
 | **4. Continuous biome fields in `uc-planet`** | Store rock, sediment and coast distance at 4×4 texels. Derive soil, waterlogging and ice and paint the existing atlas layers. | All nine biomes on the 1,000 km body with seed 1. Rock and soil kind queryable at any post. Cache 2 and paint 3. | `pin::biomes` checks area, 100,000 paired face posts, three weights summing to 255 and the Windows/Linux digest. `biome_maps` writes the atlas and two cut-outs. |
 | **5. Biome relief in `uc-planet`** | Limestone fine-terrace pieces, wind-aligned dunes, closed-basin lakes & marsh flats, small coastal islets, arctic sea-ice shelves + low-grip surface tag in `Post` | All 6 landforms present with post time ≤1 µs and intact face-edge continuity | Rust unit tests per landform (dune axis vs `winds()`, lake retention, terrace steps, ice tag, edge continuity) |
 | **6. Planet scatter & WP-W11 handoff** | Move scatter into `uc-planet::scatter(node, classes)`, compile whole-body kit pack (<1.5 MB), snap `bSpawnOceanSurface` to `Ground::water()`, freeze 32-byte instance contract for WP-W11 | Deterministic blocker cut (≥20 mm stem / rock), cell independence, kit-pack digest match, tile-density report for WP-W11 | Rust unit tests for blocker cut, water-surface height, cell independence, and whole-body pack round-trip |

@@ -206,7 +206,11 @@ impl Valley {
         mut progress: impl FnMut(f32, &str) -> Result<()>,
     ) -> Result<(Manifest, BTreeMap<&'static str, Vec<u8>>, Vec<Object>)> {
         progress(0.0, "Baking terrain")?;
-        let mut terrain = Terrain::new(&self.key, &self.kit, specs);
+        let mut terrain = if with_contact {
+            Terrain::new(&self.key, &self.kit, specs)
+        } else {
+            Terrain::viewer_patch(&self.key, &self.kit)
+        };
         terrain.cache_heights();
         let mut files = BTreeMap::new();
         for (grid, height_name, ground_name) in [
@@ -233,13 +237,15 @@ impl Valley {
         let mut instances = Vec::new();
         let mut tiles = Vec::new();
         let mut triangles = 0;
-        let rows: i32 = specs.iter().map(|spec| spec.tile_count()).sum();
+        let grids = placement.terrain.grids();
+        let rows: i32 = grids.iter().map(|&grid| placement.terrain.spec(grid).tile_count()).sum();
         let mut row_number = 0;
-        for grid in Grid::ALL {
+        for &grid in grids {
             let n = placement.terrain.spec(grid).tile_count();
             for iy in 0..n {
-                progress(0.2 + 0.6 * row_number as f32 / rows as f32, "Scattering plants and rocks")?;
                 row_number += 1;
+                let phase = format!("Scattering plants and rocks {row_number}/{rows}");
+                progress(0.2 + 0.6 * (row_number - 1) as f32 / rows as f32, &phase)?;
                 for ix in 0..n {
                     if !placement.terrain.has_tile(grid, ix, iy) {
                         continue;
@@ -274,8 +280,8 @@ impl Valley {
         let manifest = Manifest {
             version: 1,
             kit: self.kit_digest.to_hex().to_string(),
-            core: specs[0],
-            ring: specs[1],
+            core: placement.terrain.spec(Grid::Core),
+            ring: placement.terrain.spec(Grid::Ring),
             far: placement.terrain.spec(Grid::Far),
             ground,
             tiles,

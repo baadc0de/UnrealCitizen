@@ -224,6 +224,13 @@ public:
     void SetWeather(ESCSkyWeather Weather, bool bLow, bool bSave, TOptional<double> CloudTime = {});
     bool IsOutdoors() const { return Outdoors.IsValid(); }
     void SetOutdoorsBiome(const FString& Biome);
+    bool CanBuildOutdoorsBiome() const;
+    void ChooseOutdoorsBiome(const FString& Biome);
+    void AnswerOutdoorsBiomeNotice(bool bBuild, bool bSave = true);
+    const FString& GetOutdoorsBiomeNotice() const { return OutdoorsBiomeNotice; }
+    bool IsOutdoorsBiomeLoading() const;
+    FString GetOutdoorsBiomeFailure() const;
+    void CancelOutdoorsBiome();
     FString GetOutdoorsBiome() const { return OutdoorsBiome; }
     FString GetActiveOutdoorsBiome() const;
     bool IsSpace() const { return bSpace; }
@@ -490,6 +497,7 @@ public:
 
 private:
     friend class FSCBiomePatchTeardownTest;
+    friend class FSCOutdoorsBiomeChoiceTest;
     bool Tick(float DeltaSeconds);
     /** LoadEntity's body: Cooked, when set, is the level streamed instead of an export from the archive. */
     bool StartLoad(const FString& Entity, USCViewOptions* InOptions, const FString& Cooked, uint64 ShipIdentity = 0, bool bBesidePreparedEnvironment = false);
@@ -636,6 +644,8 @@ private:
     TWeakObjectPtr<ASCVehicle> Environment;
     TSharedPtr<FSCOutdoors> Outdoors; // while the ship stands there; Environment is empty then
     FString OutdoorsBiome = TEXT("plain");
+    FString OutdoorsBiomeNotice;
+    bool bCancellingOutdoorsBiome = false;
     TOptional<uint32> OutdoorsArchiveGeneration;
     bool bOutdoorsCaptureDriven = false; // offline /render drives Outdoors->UpdateView per rendered frame
     TOptional<FCaptureClock> CaptureClock;

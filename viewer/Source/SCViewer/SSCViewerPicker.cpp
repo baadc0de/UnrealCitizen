@@ -2,6 +2,7 @@
 #include "SSCViewerPicker.h"
 #include "SSCViewerAnimation.h"
 #include "SCOutdoors.h"
+#include "Widgets/Notifications/SProgressBar.h"
 #include "SCVehicle.h"
 #include "SCViewerSettings.h"
 #include "SCViewerShell.h"
@@ -25,6 +26,7 @@
 #include "Widgets/Views/STableRow.h"
 #include "Widgets/Colors/SColorPicker.h"
 #include "Widgets/Layout/SSpacer.h"
+#include "Widgets/Layout/SWrapBox.h"
 
 #define LOCTEXT_NAMESPACE "SCViewerPicker"
 using namespace SCHudStyle;
@@ -475,19 +477,23 @@ TArray<FSCCatalogEntry> SSCViewerPicker::OwnPlaces(bool bOutdoors)
     FSCCatalogEntry& Outdoors = Places.AddDefaulted_GetRef();
     Outdoors.Id = FSCOutdoors::Id;
     Outdoors.Label = LOCTEXT("Outdoors", "Outdoors").ToString();
-    Outdoors.Detail = LOCTEXT("OutdoorsDetail", "Open ground and a sun you can move, not from the game").ToString();
+    Outdoors.Detail = LOCTEXT("OutdoorsDetail", "Choose the ground, weather and sun").ToString();
     return Places;
 }
 
 TSharedRef<SWidget> SSCViewerPicker::MakeWeatherRow(TFunction<void(ESCSkyWeather)> Select)
 {
-    auto Row = SNew(SHorizontalBox);
-    const FText Labels[] = {LOCTEXT("Clear", "Clear"), LOCTEXT("Broken", "Broken cloud"),
-        LOCTEXT("Deck", "Closed deck"), LOCTEXT("Storm", "Storm")};
+    auto Rows = SNew(SVerticalBox);
+    auto Top = SNew(SHorizontalBox);
+    auto Bottom = SNew(SHorizontalBox);
+    Rows->AddSlot().AutoHeight()[Top];
+    Rows->AddSlot().AutoHeight().Padding(0, 3, 0, 0)[Bottom];
+    const FText Labels[] = {LOCTEXT("Clear", "Clear"), LOCTEXT("Broken", "Broken"),
+        LOCTEXT("Deck", "Deck"), LOCTEXT("Storm", "Storm")};
     for (uint8 I = 0; I < UE_ARRAY_COUNT(Labels); ++I)
     {
         const auto Weather = ESCSkyWeather(I);
-        Row->AddSlot().FillWidth(1).Padding(2, 0)
+        (I < 2 ? Top : Bottom)->AddSlot().FillWidth(1).Padding(2, 0)
         [
             SNew(SButton).ButtonStyle(&FlatButton()).HAlign(HAlign_Center)
             .OnClicked_Lambda([Select, Weather] { Select(Weather); return FReply::Handled(); })
@@ -497,7 +503,115 @@ TSharedRef<SWidget> SSCViewerPicker::MakeWeatherRow(TFunction<void(ESCSkyWeather
             }))]
         ];
     }
-    return Row;
+    return Rows;
+}
+
+TSharedRef<SWidget> SSCViewerPicker::MakeBiomeChoice()
+{
+    const auto Weak = Subsystem;
+    const auto Visible = [](bool bShow) { return bShow ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed; };
+    auto Choices = SNew(SWrapBox).UseAllottedSize(true);
+    for (const FSCOutdoorsBiome& Entry : FSCOutdoors::Biomes())
+    {
+        const FString Id = Entry.Id;
+        Choices->AddSlot().Padding(0, 0, 3, 3)
+        [
+            SNew(SButton).Tag(FName(*(TEXT("OutdoorsBiome_") + Id))).ButtonStyle(&FlatButton())
+            .IsEnabled_Lambda([Weak, bArchive = Entry.NeedsArchive()] {
+                return Weak.IsValid() && (!bArchive || (Weak->CanBuildOutdoorsBiome() && !Weak->IsOutdoorsBiomeLoading()));
+            })
+            .OnClicked_Lambda([Weak, Id] {
+                if (auto* Viewer = Weak.Get()) Viewer->ChooseOutdoorsBiome(Id);
+                return FReply::Handled();
+            })
+            [Txt(Entry.Name, Label(), TAttribute<FSlateColor>::CreateLambda([Weak, Id] {
+                return Weak.IsValid() && Weak->GetActiveOutdoorsBiome() == Id ? FSlateColor(Accent()) : FSlateColor(Ink());
+            }))]
+        ];
+    }
+    return SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight()[Choices]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+        [
+            SNew(STextBlock).Font(Label()).ColorAndOpacity(Ink2()).AutoWrapText(true)
+            .Visibility_Lambda([Weak, Visible] { return Visible(Weak.IsValid() && !Weak->CanBuildOutdoorsBiome()); })
+            .Text_Lambda([Weak] {
+                return Weak.IsValid() && Weak->GetArchiveState() == ESCArchiveState::Opening
+                    ? LOCTEXT("BiomeArchiveOpening", "Opening Star Citizen files…")
+                    : LOCTEXT("BiomeNeedsArchive", "Generated places need an installed copy of Star Citizen.");
+            })
+        ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+        [
+            SNew(SVerticalBox)
+            .Visibility_Lambda([Weak, Visible] { return Visible(Weak.IsValid() && !Weak->GetOutdoorsBiomeNotice().IsEmpty()); })
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                SNew(STextBlock).Font(Body()).ColorAndOpacity(Ink()).AutoWrapText(true)
+                .Text_Lambda([Weak] {
+                    if (const auto* Entry = Weak.IsValid() ? FSCOutdoors::FindBiome(Weak->GetOutdoorsBiomeNotice()) : nullptr)
+                        return FText::Format(LOCTEXT("BiomeNotice", "Build reads your installed Star Citizen files. About {0} seconds and {1} MB. Nothing leaves this computer."),
+                            FText::AsNumber(Entry->BuildSeconds), FText::AsNumber(Entry->CacheMiB));
+                    return FText();
+                })
+            ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)
+            [
+                SNew(SWrapBox).UseAllottedSize(true)
+                + SWrapBox::Slot().Padding(0, 0, 3, 3)
+                [
+                    SNew(SButton).Tag(TEXT("OutdoorsBuild")).ButtonStyle(&FlatButton())
+                    .OnClicked_Lambda([Weak] { if (auto* V = Weak.Get()) V->AnswerOutdoorsBiomeNotice(true); return FReply::Handled(); })
+                    [Txt(LOCTEXT("BuildBiome", "Build"), Label(), Accent())]
+                ]
+                + SWrapBox::Slot().Padding(0, 0, 3, 3)
+                [
+                    SNew(SButton).Tag(TEXT("OutdoorsNotNow")).ButtonStyle(&FlatButton())
+                    .OnClicked_Lambda([Weak] { if (auto* V = Weak.Get()) V->AnswerOutdoorsBiomeNotice(false); return FReply::Handled(); })
+                    [Txt(LOCTEXT("NotNowBiome", "Not now"), Label(), Ink())]
+                ]
+            ]
+        ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+        [
+            SNew(SVerticalBox)
+            .Visibility_Lambda([Weak, Visible] { return Visible(Weak.IsValid() && Weak->IsOutdoorsBiomeLoading()); })
+            + SVerticalBox::Slot().AutoHeight()
+            [SNew(STextBlock).Font(Label()).ColorAndOpacity(Ink()).AutoWrapText(true).Text_Lambda([Weak] {
+                return Weak.IsValid() ? FText::FromString(Weak->GetEnvironmentPhaseText()) : FText();
+            })]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+            [SNew(SProgressBar).FillColorAndOpacity(Accent()).Percent_Lambda([Weak]() -> TOptional<float> {
+                return Weak.IsValid() ? Weak->GetEnvironmentProgress() : 0.f;
+            })]
+            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)
+            [
+                SNew(SButton).Tag(TEXT("OutdoorsCancel")).ButtonStyle(&FlatButton())
+                .OnClicked_Lambda([Weak] { if (auto* V = Weak.Get()) V->CancelOutdoorsBiome(); return FReply::Handled(); })
+                [Txt(LOCTEXT("CancelBiome", "Cancel"), Label(), Ink())]
+            ]
+        ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+        [
+            SNew(SVerticalBox)
+            .Visibility_Lambda([Weak, Visible] { return Visible(Weak.IsValid() && !Weak->GetOutdoorsBiomeFailure().IsEmpty()); })
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                SNew(STextBlock).Font(Label()).ColorAndOpacity(Ink()).AutoWrapText(true)
+                .Text(LOCTEXT("BiomeBuildFailed", "The place could not be built."))
+                .ToolTipText_Lambda([Weak] { return Weak.IsValid() ? FText::FromString(Weak->GetOutdoorsBiomeFailure()) : FText(); })
+            ]
+            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)
+            [
+                SNew(SButton).Tag(TEXT("OutdoorsRetry")).ButtonStyle(&FlatButton())
+                .IsEnabled_Lambda([Weak] { return Weak.IsValid() && Weak->CanBuildOutdoorsBiome(); })
+                .OnClicked_Lambda([Weak] {
+                    if (auto* V = Weak.Get()) V->ChooseOutdoorsBiome(V->GetOutdoorsBiome());
+                    return FReply::Handled();
+                })
+                [Txt(LOCTEXT("RetryBiome", "Try again"), Label(), Accent())]
+            ]
+        ];
 }
 
 TSharedRef<SWidget> SSCViewerPicker::MakeSunPanel()
@@ -524,8 +638,10 @@ TSharedRef<SWidget> SSCViewerPicker::MakeSunPanel()
             [SNew(SBox).WidthOverride(48).HAlign(HAlign_Right)[Txt(TAttribute<FText>::CreateLambda([Get, Say] { return Say(Get()); }), Label(), Ink2())]];
     };
     auto Degrees = [](float D) { return FText::FromString(FString::Printf(TEXT("%.0f°"), D)); };
-    return Panel(LOCTEXT("Sun", "Sun"), FText(),
+    return Panel(LOCTEXT("OutdoorsControls", "Outdoors"), FText(),
         SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
+        [MakeBiomeChoice()]
         + SVerticalBox::Slot().AutoHeight()
         [Line(LOCTEXT("SunHeight", "Time"), LOCTEXT("SunHeightTip", "From noon to sunset; the number is the sun's height above the horizon"),
               FSCOutdoors::NoonHeight, 0.f, &USCViewerSettings::SunHeight, Degrees)]
