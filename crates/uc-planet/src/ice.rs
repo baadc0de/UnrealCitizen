@@ -361,6 +361,7 @@ mod tests {
         let direction = PostAddr::new(0, face, k, i, j).direction();
         assert!(planet.height_at(direction) < -1000);
         assert_eq!(planet.render_height_at(direction), tile.heights_mm[index]);
+        assert!(tile.surface[index].ice_lead, "mark the lifted bed as lead water");
         assert!(tile.skirt_mm < 4_000, "lead skirt {} mm", tile.skirt_mm);
     }
 }

@@ -364,6 +364,7 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
             const bool bIce = X <= Quads / 2;
             Post.height_mm = bIce ? 1500 : 880;
             Post.reserved[0] = bIce ? 1 : 0;
+            Post.reserved[1] = !bIce && X < 48 ? 1 : 0;
             const FVector Dir = SCPlanetLattice::PostDirection(Tile.face, Tile.level + 6, Tile.i * Quads + X - 1, Tile.j * Quads + Y - 1);
             const FVector IceLocal = PostFrame.InverseTransformPositionNoScale(Dir * (RadiusM * 1000.0 + Post.height_mm));
             for (int32 I = 0; I < 3; ++I) Post.position_mm[I] = float(IceLocal[I]);
@@ -373,6 +374,18 @@ bool FUCPlanetSeaTest::RunTest(const FString&)
     TestEqual(TEXT("water triangles stop at the ice"), Mesh.Description.GetPolygonGroupTriangles(FPolygonGroupID(1)).Num(),
         2 * Quads * (Quads / 2 + 1));
     const FStaticMeshConstAttributes IceAttributes(Mesh.Description);
+    const auto LeadUVs = IceAttributes.GetVertexInstanceUVs();
+    bool bLeadWater = false;
+    bool bOrdinaryShallows = false;
+    for (const FTriangleID Id : Mesh.Description.GetPolygonGroupTriangles(FPolygonGroupID(1)))
+        for (const FVertexInstanceID Corner : Mesh.Description.GetTriangleVertexInstances(Id))
+        {
+            if (!FMath::IsNearlyEqual(LeadUVs.Get(Corner, 1).Y, 0.12f)) continue;
+            bLeadWater |= LeadUVs.Get(Corner, 3).X == 1.f;
+            bOrdinaryShallows |= LeadUVs.Get(Corner, 3).X == 0.f;
+        }
+    TestTrue(TEXT("liquid above a raised lead bed carries the ice-water mask"), bLeadWater);
+    TestTrue(TEXT("ordinary shallow water at the same depth retains its own optics"), bOrdinaryShallows);
     const FTriangleID EdgeTriangle = Mesh.Description.GetPolygonGroupTriangles(FPolygonGroupID(0))[Quads - 2];
     const FVertexInstanceID IceCorner = Mesh.Description.GetTriangleVertexInstances(EdgeTriangle)[0];
     const FVector IcePosition(IceAttributes.GetVertexPositions()[Mesh.Description.GetVertexInstanceVertex(IceCorner)]);
@@ -437,7 +450,7 @@ bool FUCPlanetSeaPhaseTest::RunTest(const FString&)
             const int32 CellIndex = UCPlanetSea::GroundShoreCpd + 1;
             if (!TestTrue(TEXT("open water supplies the wave cell"), Data.IsValidIndex(CellIndex + 2))) return false;
             const FVector Cell(Data[CellIndex], Data[CellIndex + 1], Data[CellIndex + 2]);
-            TestEqual(TEXT("open water needs only three UV sets"), UVs.GetNumChannels(), 3);
+            TestEqual(TEXT("the sea mesh includes the lead channel"), UVs.GetNumChannels(), 4);
 
             bool bFound = false;
             bool bSkirtOverlaps = false;
@@ -451,6 +464,7 @@ bool FUCPlanetSeaPhaseTest::RunTest(const FString&)
                 {
                     TestTrue(TEXT("split wave coordinates reconstruct the same point across tiles, levels and faces"),
                              WavePoint.Equals(SharedPoint, 0.1));
+                    TestEqual(TEXT("the open ocean does not carry the lead mask"), UVs.Get(Corner, 3).X, 0.f);
                     bFound = true;
                 }
                 else if (WavePoint.Equals(SharedPoint, 0.1))

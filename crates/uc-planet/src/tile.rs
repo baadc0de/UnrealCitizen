@@ -14,6 +14,8 @@ const SKIRT_MARGIN_MM: f64 = 20.0;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SurfaceFields {
     pub surface: crate::Surface,
+    /// The rendered bed was lifted to the edge of sea ice at this post.
+    pub ice_lead: bool,
     /// Standing water covering the tile post, if any.
     pub water: Option<crate::WaterLevel>,
     /// Nearby lake level, also present on its dry shore.
@@ -274,16 +276,18 @@ impl Planet {
         fields.marsh_level_mm = fields
             .marsh_level_mm
             .map(|h| self.scale_height(i64::from(h)));
+        let bed = self.scale_height(h);
         let ((visible, surface), h) = self.ice.surface::<true, true>(
             place,
             self.body.radius_m,
             fields.heights_mm[2],
             self.body.sea_mm,
-            self.scale_height(h),
+            bed,
             REFERENCE_DETAIL.saturating_sub(detail),
         );
         fields.heights_mm[2] = visible;
         fields.surface = surface;
+        fields.ice_lead = surface != crate::Surface::Ice && bed < h && h <= self.body.sea_mm;
         fields.water = self.standing_water(visible, fields.lake_level_mm, fields.marsh_level_mm);
         (h, fields)
     }

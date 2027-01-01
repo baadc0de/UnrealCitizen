@@ -2317,6 +2317,7 @@ def planet_sea_master():
     uv = lambda index: (g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=index), "")
     uv0, uv1, uv2 = uv(0), uv(1), uv(2)
     depth = part(g, uv1, "g")
+    lead_mask = part(g, uv(3), "r")
     shore_slope = g.op(unreal.MaterialExpressionLength, uv2, names=("",))
     wave_cell = shore_primitive_vector(g, "WaveCell", SEA_CONSTANTS["ground_shore_cpd"] + 1)
 
@@ -2358,7 +2359,7 @@ def planet_sea_master():
     breaking = field("WaveBreaking")
     foam_map = field("WaveFoamMap")
     bubbles = field("WaveBubbles", sea_foam_texture())
-    body = dict(XY=uv0, PhaseZDepth=uv1, WaveCell=wave_cell, Depth=depth, Metres=metres, WaveReady=wave_ready,
+    body = dict(XY=uv0, PhaseZDepth=uv1, WaveCell=wave_cell, Depth=depth, LeadMask=lead_mask, Metres=metres, WaveReady=wave_ready,
                 WaveSeed=wave_seed, ShoreSlope=shore_slope, LeafPostM=leaf_post, ShoreGradient=uv2,
                 FadeStartM=fade_start, FadeEndM=fade_end, **shore_patch_inputs(g))
     wpo_inputs = dict(SeaWaveEnable=wave_enable,
@@ -2422,8 +2423,9 @@ def planet_sea_master():
     edge = (surface[0], "Edge")
     colour = g.custom("""
         float3 openWater = float3(0.008, 0.016, 0.020) + CrestThin * float3(0.002, 0.013, 0.013);
+        float lead = SCShoreLeadWeight(LeadMask, Depth);
         float3 water = openWater;
-        [branch] if (Depth < 26.0)
+        [branch] if (Depth < 26.0 && lead < 1.0)
         {
             float3 sediment = SCShoreSediment(float4(Bottom, BottomSand), Soil, Scree, Rock, Sand);
             float close = 1.0 - smoothstep(65.0, 250.0, Metres);
@@ -2433,12 +2435,12 @@ def planet_sea_master():
             float3 transmittance = exp(-OpticalPath * float3(1.28, 0.43, 0.36));
             float3 turquoise = float3(0.009, 0.075, 0.088);
             float3 shallows = sediment * transmittance + turquoise * (1.0 - transmittance);
-            water = lerp(shallows, openWater, smoothstep(1.0, 26.0, Depth));
+            water = lerp(shallows, openWater, max(lead, smoothstep(1.0, 26.0, Depth)));
         }
         water *= TroughLight;
         water = lerp(water, float3(0.016, 0.043, 0.045) * TroughLight, 0.72 * BubbleWater);
         return lerp(water, FoamAlbedo, Foam);
-        """, f3, Depth=depth, Foam=whitewater, CrestThin=crest_thin, Bottom=(vertex, "RGB"), BottomSand=(vertex, "A"),
+        """, f3, Depth=depth, LeadMask=lead_mask, Foam=whitewater, CrestThin=crest_thin, Bottom=(vertex, "RGB"), BottomSand=(vertex, "A"),
         WaterM=(surface[0], "WaterM"), SandLight=(surface[0], "SandLight"), Metres=metres,
         OpticalPath=(surface[0], "OpticalPath"),
         TroughLight=trough_light, FoamAlbedo=(surface[0], "FoamAlbedo"), BubbleWater=(surface[0], "BubbleWater"),

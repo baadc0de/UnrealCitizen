@@ -43,9 +43,10 @@ float shoreDrive = SCShoreDrive(exposure);
 """
 
 SEA_WPO = _BODY_COORDS + """
+float lead = SCShoreLeadWeight(LeadMask, Depth);
 float3 fade = (1.0 - smoothstep(FadeStartM, FadeEndM, Metres)) *
               step(float3(0.5, 1.5, 2.5), SeaWaveEnable);
-[branch] if (Depth < -SC_SHORE_RUNUP_LIMIT || fade.x <= 0.0)
+[branch] if (Depth < -SC_SHORE_RUNUP_LIMIT || fade.x <= 0.0 || lead >= 1.0)
     return 0.0;
 """ + _SHORE_EXPOSURE + """
 float height = 0.0;
@@ -104,7 +105,7 @@ float3 chop = 0.0;
         wave, breaker, postM);
 }
 float3 displacement = (up * height + chop - up * dot(chop, up)) * 100.0;
-return displacement * min(1.0, MaxWpoCm * rsqrt(max(1e-6, dot(displacement, displacement))));
+return (1.0 - lead) * displacement * min(1.0, MaxWpoCm * rsqrt(max(1e-6, dot(displacement, displacement))));
 """
 
 SEA_SURFACE = _BODY_COORDS + _SHORE_EXPOSURE + """
@@ -135,6 +136,25 @@ Edge = smoothstep(0.0007, 0.0065, WaterM);
 SandLight = 1.0;
 OpticalPath = WaterM;
 ShoreLight = 0.0;
+float lead = SCShoreLeadWeight(LeadMask, Depth);
+float2 leadSlope = 0.0;
+float3 leadSky = 0.0;
+[branch] if (lead > 0.0)
+{
+    float3 slope = SCShoreLeadSlope(SCShorePosition(origin, p), ShoreSeconds, pixelM);
+    leadSlope = float2(dot(slope, TangentX), dot(slope, TangentY));
+    float3 leadNormal = normalize(up + TangentX * leadSlope.x + TangentY * leadSlope.y);
+    float skyAngle = saturate(dot(reflect(-ViewDirWS, leadNormal), up));
+    float horizon = 1.0 - skyAngle;
+    float fresnel = 0.0204 + 0.9796 * pow(1.0 - saturate(dot(leadNormal, ViewDirWS)), 5.0);
+    leadSky = ShoreSky * (0.12 + 0.80 * horizon) * fresnel;
+    [branch] if (lead >= 1.0)
+    {
+        CrestThin = 0.0;
+        ShoreLight = leadSky;
+        return float4(leadSlope, 0.14, 0.0);
+    }
+}
 float shoreLook = 0.0;
 [branch] if (Depth < 4.0 && WindSpeed > 0.45 && Metres < 88.0)
     shoreLook = smoothstep(0.45, 2.3, WindSpeed) * (1.0 - smoothstep(48.0, 88.0, Metres));
@@ -496,5 +516,11 @@ replacement = max(replacement, 0.92 * shoreGlints);
     roughness = lerp(roughness, max(base, 0.72 * roughness), replacement);
 }
 roughness = lerp(roughness, 0.92, saturate(totalFoam * 1.25));
-return float4(tangentSlope + foamSlope, roughness, totalFoam);
+CrestThin *= 1.0 - lead;
+BubbleWater *= 1.0 - lead;
+SunGlitter *= 1.0 - lead;
+Reflection = lerp(Reflection, 1.0, lead);
+TroughLight = lerp(TroughLight, 1.0, lead);
+ShoreLight = lerp(ShoreLight, leadSky, lead);
+return float4(lerp(tangentSlope + foamSlope, leadSlope, lead), lerp(roughness, 0.14, lead), totalFoam * (1.0 - lead));
 """.replace("SURFACE_FADE_END_M", str(_constants("SurfaceFadeEndM")[0]))
