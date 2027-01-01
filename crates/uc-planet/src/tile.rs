@@ -29,6 +29,20 @@ pub struct SurfaceFields {
     pub slope_q16: u32,
     /// Detail-16 normal in the body frame, 32,767 = 1.
     pub normal_q15: [i16; 3],
+    /// Continuous rain in sixteenths of a millimetre per day.
+    pub rain: u8,
+    /// Retained sediment potential at the map scale, 0 to 255.
+    pub sediment: u8,
+    /// Distance from a coarse cell touching the sea, capped at 25 km.
+    pub coast_m: u16,
+    /// Rock of the nearest coarse cell.
+    pub rock_kind: crate::paint::RockKind,
+    /// Continuous bias of the underlying rock to exposed faces.
+    pub rock_bias: i8,
+    /// Drainage area in eighths of a power of two of the map texels drained.
+    pub flow: u8,
+    /// Kilometre-scale variation of the local climate.
+    pub meso: i8,
 }
 
 /// A 64-cell tile. All post arrays are row-major with a one-post border.

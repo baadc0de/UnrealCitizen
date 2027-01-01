@@ -36,7 +36,7 @@ From the project [P docs/04:96-98, 352-359]: servers without Unreal or archive; 
 | # | Layer | Content | Who, when | Canonical |
 |---|---|---|---|---|
 | 0 | Manifest | seed, generator version, bodies (R, spin, sea level, k, climate, relief range), kit and map digests, probe hash, error table, site reach (horizontal H, vertical), key root | operator | digested |
-| 1 | Body maps | per face 2^(k−10) + 1 texels a side, on lattice lines 1,024 cells apart (430 to 920 m [C]), edge rows shared, read with a ring of the neighbours: height, water, rain, temperature, soil, rock size, ids, lake level, height range; 12 B | everybody, at episode start | bit-equal, checked |
+| 1 | Body maps | per face 2^(k−10) + 1 texels a side, on lattice lines 1,024 cells apart (430 to 920 m [C]), edge rows shared, read with a ring of the neighbours: height, drainage, relief and piece choices. At 4?4 texels: rain, rock kind, sediment and coast distance | everybody, at episode start | bit-equal, checked |
 | 2 | Relief, below a texel | eroded pieces of our own making, 36 sheets, 100 MB [M]; the beds of the maps' rivers; four octaves of noise. Behind `post()` (WP-W7 sections 4 and 4a) | on demand | bit-equal |
 | 3 | Site stamps | level, hole, exclusion | key holders | bit-equal |
 | 4 | Edits | stamps, removed blockers | arbiter orders, all apply | state |
@@ -44,7 +44,7 @@ From the project [P docs/04:96-98, 352-359]: servers without Unreal or archive; 
 | 6 | Chunk | 16 x 16 cells: triangles and blockers in mm | on demand, cached | derived |
 | 7 | Picture | tile meshes, weights, instances, sky, water | client; disk cache 2 GB | may differ |
 
-The ground reader keeps the mean rain in a separate grid, one byte per four by four texels and 1/16 mm per day per step. The grid adds 1.6 MB at k = 21. Temperature follows latitude and the map height. Upwind samples use the body-frame wind bands in docs/07 §5 and read the ocean surface at sea level.
+The four coarse grids use one byte each per four by four texels, 6.3 MB at k = 21. Rain uses steps of 1/16 mm per day. Paint derives temperature, soil depth, waterlogging and permanent snow or ice at each post. Upwind samples use the body-frame wind bands in docs/07 §5 and read the ocean surface at sea level.
 
 **One post.** 16 texels of layer 1 through a curve that stays between its two nearest texels, the pieces over them, the rivers within reach, four octaves of 3D integer noise at the post's place on the reference sphere; then stamps, then edits. A coarse post leaves out what is finer than its spacing; the manifest gives the greatest difference per level.
 
@@ -216,7 +216,7 @@ Key receipt is logged with an effective tick, as an edit is. A player's base is 
 
 The 4090's rows sum to 20 to 20.45 ms before upscaling, 20.4 to 20.85 in rain, with a large ship in view and shared passes counted twice [C on A] (decision 8).
 
-**The first content: 1,000 km, with moons of 300, 200 and 100 km.** At k = 21, the ground keeps about 365 MB including 130 MB for the shared piece library [C from buffer sizes]. The generator peaks at 1.28 GB on eight threads [M, process working set]. Client disk: stored body maps 354.6 MB per 1,000 km body (338.1 MiB: 235.0 MB ground maps + 119.5 MB six 1,024² orbit maps; reloads in 0.26 s in release) [M, 1,000 km sample pieces], tile cache ≤ 2 GB, kits 1-3 GB [A]. Bake: 30 s for the big body on 8 threads [M]. Edits: 0.15 GB a day (10,000 players, 20 an hour); folds write up to 2.5 GB a day [C].
+**The first content: 1,000 km, with moons of 300, 200 and 100 km.** At k = 21, the ground keeps about 370 MB including 130 MB for the shared piece library [C from buffer sizes]. The generator peaks at 1.28 GB on eight threads [M, process working set]. Client disk: stored body maps 354.6 MB per 1,000 km body (338.1 MiB: 235.0 MB ground maps + 119.5 MB six 1,024² orbit maps; reloads in 0.26 s in release) [M, 1,000 km sample pieces], tile cache ≤ 2 GB, kits 1-3 GB [A]. Bake: 30 s for the big body on 8 threads [M]. Edits: 0.15 GB a day (10,000 players, 20 an hour); folds write up to 2.5 GB a day [C].
 
 ## 11. Sites, pads, claims, interiors; asteroid fields
 

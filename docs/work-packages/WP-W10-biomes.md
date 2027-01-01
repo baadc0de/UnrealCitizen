@@ -38,29 +38,26 @@ one climate point only and `scbridge-ffi` has no `sc_export_kit` for viewer runt
 
 ## 2. From climate to ground, without borders
 
-`uc-planet` already computes bit-equal integer **temperature** (`climate::temperature`: +28 °C equator to −25 °C pole, −6.5 °C/km; add up
-to +6 °C continental/dry subtropical warming or sun-side shift so hot deserts and warm swamps reach 34–38 °C), **rain** (`u8` in 1/16
-mm/day per 4×4 texels → `rain * 365 / 16` mm/yr), **height** (`Texel.h`, `heights_mm`), **slope/normal** (`SurfaceFields`), **river
-distance & height over river** (`bed_distance_mm`, `over_river_mm`), **flow** (`Texel.water`), and **landscape class** (`klass[8]` in bake).
+The painter reads the generator's temperature (latitude and lapse rate), rain, relief, slope, river distance, height over the river and flow.
+It adds up to 5.5 ?C on warm dry ground, with the largest adjustment inland. The new rules use integer arithmetic on the sampled fields.
 
-| Missing quantity | Integer source (bit-equal on every machine) | Storage at `k = 21` (25.24 M texels) | Bake / post cost |
-|---|---|---|---|
-| **Rock kind** (limestone, granite, volcanic + ore sub-kind) | Plate crust type, marine-shelf uplift vs continental collision vs volcanic hotspots in `gen/v1/maps.rs` | `u8` per 4×4 texels = **1.58 MB** | <0.2 s bake / ~5 ns post |
-| **Soil depth** (0..2,000 mm, drives soil kind 0–4) | 4×4 erosion sediment byte (`maps.rs`) combined at post time with slope, hollow/crest curvature, rain, frost, and `over_river_mm` | `u8` per 4×4 texels = **1.58 MB** | 0.2 s bake / ~15 ns post |
-| **Waterlogging** (0..255 → saturated soil 4) | Post-time rule from `over_river_mm`, lake water level, slope (<4°), flow (`Texel.water`), rain, and hollow depth | **0 B** (derived) | 0 s bake / ~10 ns post |
-| **Distance to coast** (0..25 km, nonlinear steps) | Integer multi-source BFS from sea texels inside `maps::coast()` | `u8` per 4×4 texels = **1.58 MB** | ~0.4 s bake / ~5 ns post |
-| **Permanent ice / snow** (0..255) | Post-time rule from latitude, adjusted temperature (snow <−2 °C, glacier/sea ice <−8 °C), snowfall, and slope (<35°; `docs/07` §7) | **0 B** (derived) | 0 s bake / ~10 ns post |
+| Quantity | Source | Storage at k = 21 |
+|---|---|---|
+| Rock kind | Continental crust and collision belts give granite, marine shelves give limestone, and arcs, hotspots and oceanic crust give volcanic rock. | One byte per 4?4 texels |
+| Sediment | Relief on the eroded map, rock, accumulated drainage and filled basins give a coarse sediment potential. | One byte per 4?4 texels |
+| Coast distance | A flood from sea cells crosses all six faces, with finer encoding near shore and a 25 km cap. | One byte per 4?4 texels |
+| Soil depth and kind | Sediment, rain, drainage, slope, hollows, crests and frost give 0?2,000 mm and five soil kinds. | Derived per post |
+| Waterlogging | Gentle slopes with shallow drainage, flow and rain retain water. Filled basins contribute through sediment. Closed lakes belong to PR 5. | Derived per post |
+| Lasting snow and ice | Snow starts below about ?2 ?C and depends on snowfall and slope. Sea ice starts below ?8 ?C. | Derived per post |
 
-Total body-map growth: **+4.7 MB** (+1.3% on 354.6 MB), <1 s on the 30 s bake, ~45 ns/post (well under the 1 µs gate); bumps
-`cache::FORMAT_VERSION` and `PAINT_VERSION`. Both `rock_kind` and `soil_kind` (0–4) stay queryable per post for later ore rules.
+The three grids add **4,718,592 bytes**. Cache format 2 stores them and paint version 3 selects the new surface rule.
+`Planet::paint_post_with_land` returns the rock and soil kind along with the other local fields.
 
-**Continuous transitions:** temperature and rain shift biomes over **20–80 km**, broken up by a **2 km** meso-noise plus `paint.rs`'s
-**128 m** (`PATCH_LARGE`) and **32 m** (`PATCH_SMALL`) integer patch fields so edges feather into groves rather than stripes. **Trees vs
-scrub vs grass** follow `SpeciesLimits::vitality` and canopy shade: deep moist soil (≥0.9 m, ≥700 mm rain) grows broadleaf forest; drier
-medium soil (0.4–1.2 m, 200–700 mm) shifts to prairie scrub and yucca/agave; shallower or cooler open ground (0.3–0.85 m) holds grass and
-flowers; steep/thin ground exposes scree and bedrock. Three local overrides cut across macro climate: **coast** (`altitude < 6 m` + low
-`coast_dist` → beach sand over 5–15 m), **riverbank** (`bed_distance_mm < 65 m` + low `over_river_mm` → damp silt, willows and reeds
-through arid land), and **swamp** (high `waterlogging` in flat basins/deltas → soil 4 and wetland flora over 100–400 m).
+Climate makes the broad transitions. Kilometre-scale variation and the 128 m and 32 m patch fields break up their edges.
+Moist, deep soils carry more cover, thin and steep ground exposes rock and scree, and dry warm ground takes sand.
+Low ground close to the sea gets beach sand. Close to a river the banks retain moisture and grow cover through dry country.
+The painter fades out the smallest share and normalizes the remaining three among the atlas's existing soil, scree, rock and sand slots.
+Lasting snow drives the atlas snow overlay. The nine biome names are derived from the fields for maps and queries.
 
 ## 3. The ground material for many layers
 
@@ -156,7 +153,7 @@ deduplicated in cache to **~550–650 MB** for the first 3 biomes and **~0.9–1
 | **1. `M_SC_Ground` array rework** | The trial of section 3 (how a triangle gets one set of layers); then replace `GROUND_TURN` with 3 packed `Texture2DArray`s + top-3 vertex layers, 2-tap stochastic hex tiling, macro normal fade, slope-gated biplanar rock | Compiles; fixes 13 m squares, 30 m grid repeat, and 50 reads/px (≤10 typical, ≤19 max) on `valley_meadow` and WP-W9 planet | Material stats check (samplers/reads) + editor tile-border seam test + 30 m / 300 m shots |
 | **2. Exporter fixes & `sc_export_kit` FFI** | Key `mesh_sources` by `(mesh, mat)`, keep 9–16 m boulders, add whole-body/multi-biome kit export (no `rock=0/slope=0` drop), read snow/biplanar/medium/shading layers, soil flags & `bSpawnOceanSurface`; add `sc_export_kit` to `scbridge-ffi`/`ISCArchive` | Exports all 29 `nyx1` species (settling the 2 unmatched GUIDs), 15 rocks, 21 ground + 8 medium layers cleanly | Rust unit tests in `scviewer-core` for `(mesh, mat)` conflict, large boulders, snow & water-surface flags; archive test on `nyx1` |
 | **3. Outdoors multi-biome places** | Biome + weather + hour in `FSCOutdoors` / `FSCSky` / Picker / `/outdoors` RPC; on-demand 2 km patch import & cache for Forest, Desert, Arctic; snow & dust weather presets | Plain ground works without install; Forest/Desert/Arctic import once (~20 s), cache, reload <1.5 s | Editor tests for preset parsing, no-archive fallback, cache hit, and `/outdoors` RPC round-trip |
-| **4. Continuous biome fields in `uc-planet`** | Add 4×4 `rock_kind`, `coast_dist`, `sediment` maps (+4.7 MB) + post-time `soil_depth`, `waterlogging`, `permanent_ice`, dry warming, and continuous top-3 layer paint (`PAINT_VERSION`/`FORMAT_VERSION` bump) | All 9 biomes appear continuously on a 1,000 km seed; `rock_kind` & `soil_kind` queryable per post; bake +<2 s | Rust determinism tests (10⁵ face-edge/corner points bit-equal, Windows/Linux digest match, 9-biome coverage, weights sum to 255) |
+| **4. Continuous biome fields in `uc-planet`** | Store rock, sediment and coast distance at 4?4 texels. Derive soil, waterlogging and ice and paint the existing atlas layers. | All nine biomes on the 1,000 km body with seed 1. Rock and soil kind queryable at any post. Cache 2 and paint 3. | `pin::biomes` checks area, 100,000 paired face posts, three weights summing to 255 and the Windows/Linux digest. `biome_maps` writes the atlas and two cut-outs. |
 | **5. Biome relief in `uc-planet`** | Limestone fine-terrace pieces, wind-aligned dunes, closed-basin lakes & marsh flats, small coastal islets, arctic sea-ice shelves + low-grip surface tag in `Post` | All 6 landforms present with post time ≤1 µs and intact face-edge continuity | Rust unit tests per landform (dune axis vs `winds()`, lake retention, terrace steps, ice tag, edge continuity) |
 | **6. Planet scatter & WP-W11 handoff** | Move scatter into `uc-planet::scatter(node, classes)`, compile whole-body kit pack (<1.5 MB), snap `bSpawnOceanSurface` to `Ground::water()`, freeze 32-byte instance contract for WP-W11 | Deterministic blocker cut (≥20 mm stem / rock), cell independence, kit-pack digest match, tile-density report for WP-W11 | Rust unit tests for blocker cut, water-surface height, cell independence, and whole-body pack round-trip |
 

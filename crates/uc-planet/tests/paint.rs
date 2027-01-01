@@ -7,6 +7,32 @@ fn index(i: usize, j: usize) -> usize {
 }
 
 #[test]
+fn warm_dry_ground_loses_sand_next_to_a_river() {
+    let fields = SurfaceFields {
+        heights_mm: [240_000; 3],
+        over_river_mm: 60_000,
+        ..SurfaceFields::default()
+    };
+    let dry = PaintInput {
+        rain: 8,
+        temperature_centi: 3_000,
+        sun_side: 128,
+        ..PaintInput::default()
+    };
+    let desert = record(&fields, dry);
+    let bank = record(
+        &SurfaceFields {
+            bed_distance_mm: Some(5_000),
+            over_river_mm: 1_000,
+            ..fields
+        },
+        dry,
+    );
+    assert!(desert.layers[3] > 127 && bank.layers[3] < desert.layers[3]);
+    assert!(bank.cover > desert.cover);
+}
+
+#[test]
 fn ground_colours_come_from_the_material_palette() {
     let palette: std::collections::BTreeMap<String, [f64; 3]> =
         serde_json::from_str(include_str!("../planet_palette.json")).unwrap();
