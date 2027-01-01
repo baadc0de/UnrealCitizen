@@ -287,6 +287,11 @@ impl Planet {
         (h, fields)
     }
 
+    /// Height of the finest drawn ground, including the shallow bed drawn in ice leads.
+    pub fn render_height_at(&self, direction: [f64; 3]) -> i32 {
+        self.render_post(lattice::place(direction, self.body.radius_m), self.k)
+    }
+
     fn render_post(&self, place: [i64; 3], detail: u8) -> i32 {
         let detail = detail + REFERENCE_DETAIL - self.k;
         let h = self.scale_height(self.ground.post(place, detail));

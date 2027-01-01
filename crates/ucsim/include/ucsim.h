@@ -84,7 +84,8 @@
  *  later bodies still bake; each call validates the node's shape first (UC_INVALID), then the body's readiness,
  *  then the bounds that need the body's k. planet_height takes a unit direction in the body frame (its squared
  *  length within 2e-6 of 1); heights and positions are millimetres, above the reference sphere or in the tile's
- *  radial frame (UcPlanetTile.center_mm and axes). Orbit maps: planet_map serves the level the bake painted (10,
+ *  radial frame (UcPlanetTile.center_mm and axes). The optional planet_render_height slot takes the same arguments
+ *  and returns the drawn bed for waves, including the shallow edge under sea ice. Orbit maps: planet_map serves the level the bake painted (10,
  *  or k - 6 on a small body), face by face as it goes in, and computes another level up to
  *  UC_PLANET_MAP_LEVEL_MAX on the calling thread; *required is the texel count, and a sizing call passes texels
  *  null with capacity 0 (UC_TOO_SMALL writes only *required). Lifetime: a UcPlanet* is a number, not an address,
@@ -1743,6 +1744,10 @@ typedef struct UcApi {
                          struct UcPlanetTexel *texels,
                          uint32_t capacity,
                          uint32_t *required);
+  uint32_t (*planet_render_height)(struct UcPlanet *planet,
+                                   uint32_t body,
+                                   const double *direction,
+                                   int32_t *out);
 } UcApi;
 
 #ifdef __cplusplus
@@ -2222,6 +2227,17 @@ uint32_t uc_planet_height(struct UcPlanet *planet,
                           int32_t *out);
 
 /*
+ UC_CAP_PLANET: the finest drawn ground height, in mm. Sea depths use this height at ice leads.
+
+ # Safety
+ Same arguments and storage requirements as `uc_planet_height`.
+ */
+uint32_t uc_planet_render_height(struct UcPlanet *planet,
+                                 uint32_t body,
+                                 const double *direction,
+                                 int32_t *out);
+
+/*
  UC_CAP_PLANET: one orbit map of a face and level (`UcPlanetTexel`, row-major). The bake paints every face at its
  own level (10, or k - 6 on a small body) and this serves that map, face by face as it goes in; another level up
  to `UC_PLANET_MAP_LEVEL_MAX` is computed on the calling thread and not stored. `*required` is the texel count;
@@ -2352,7 +2368,7 @@ UCSIM_ASSERT(sizeof(struct UcSendSample) == 32, "UcSendSample size");
 UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 112, "UcCorpusTick size");
 UCSIM_ASSERT(sizeof(struct UcCorpusCommand) == 184, "UcCorpusCommand size");
 UCSIM_ASSERT(sizeof(struct UcSchedule) == 72, "UcSchedule size");
-UCSIM_ASSERT(sizeof(struct UcApi) == 456, "UcApi size");
+UCSIM_ASSERT(sizeof(struct UcApi) == 464, "UcApi size");
 UCSIM_ASSERT(offsetof(struct UcApi, lane_receipt) == 296, "lane_receipt slot");
 UCSIM_ASSERT(offsetof(struct UcApi, create_strict_with_pack) == 304, "F9 PR 1 slots after lane_receipt");
 UCSIM_ASSERT(offsetof(struct UcApi, registrar_register) == 312, "registrar_register slot");
@@ -2373,6 +2389,7 @@ UCSIM_ASSERT(offsetof(struct UcApi, planet_tile) == 424, "planet_tile slot");
 UCSIM_ASSERT(offsetof(struct UcApi, planet_bound) == 432, "planet_bound slot");
 UCSIM_ASSERT(offsetof(struct UcApi, planet_height) == 440, "planet_height slot");
 UCSIM_ASSERT(offsetof(struct UcApi, planet_map) == 448, "planet_map slot");
+UCSIM_ASSERT(offsetof(struct UcApi, planet_render_height) == 456, "planet_render_height slot");
 UCSIM_ASSERT(sizeof(struct UcPlanetConfig) == 72, "UcPlanetConfig size");
 UCSIM_ASSERT(offsetof(struct UcPlanetConfig, bodies) == 16, "planet config bodies");
 UCSIM_ASSERT(offsetof(struct UcPlanetConfig, pieces) == 40, "planet config pieces");
