@@ -21,8 +21,8 @@ public:
 
 namespace UCPlanetGroundFormat
 {
-/** Bumped when SCPreparePlanetGround's material parameter layout changes (v2: packed Texture2DArray layers). */
-inline constexpr int32 CurrentVersion = 2;
+/** v3 adds the dune relief volume and packed bedrock detail. */
+inline constexpr int32 CurrentVersion = 3;
 } // namespace UCPlanetGroundFormat
 
 /** Preparation format version attached to MI_SC_PlanetGround and MI_SC_PlanetGroundBody by SCPreparePlanetGround. */
