@@ -11,6 +11,8 @@ class ADirectionalLight;
 class ASkyAtmosphere;
 class ASkyLight;
 class UExponentialHeightFogComponent;
+class UMaterialInstanceDynamic;
+class UPostProcessComponent;
 class USCCloudCoverageData;
 class UVolumetricCloudComponent;
 class UWorld;
@@ -106,6 +108,7 @@ public:
     float BelowClouds(const FVector& Position) const;
     /** The direction to the sun that is drawn after Shown when Wanted is asked for: Shown until the two are a step apart. */
     static FVector Step(const FVector& Shown, const FVector& Wanted);
+    static float RainShaftCloudWeight(float Cover, float Thickness);
     /** Physical scene-linear sky ambient radiance (cd/m2) from sun, sky light and cloud weather; strictly 0 at night. */
     static FLinearColor ComputeSkyAmbient(const FSCSkyState& State, float SunIntensityLux, float SkyLightIntensity,
                                           const FLinearColor& SkyLightColor);
@@ -115,9 +118,13 @@ private:
     void TurnSun(const FVector& WantedSun);
     void ApplyClouds(const FSCSkyState& State);
     void RemoveClouds();
+    void ApplyRainShafts(const FSCSkyState& State);
+    void UpdateRainShafts(const FSCSkyWeatherState& Weather);
     void ApplyRays(const FSCSkyState& State);
     void RemoveRays(bool bLeaving = false);
     TWeakObjectPtr<AActor> Cloud;
+    TWeakObjectPtr<UPostProcessComponent> RainShafts;
+    TWeakObjectPtr<UMaterialInstanceDynamic> RainShaftMaterial;
     FSCSkyCloudState ShownClouds;
     TWeakObjectPtr<USCCloudCoverageData> WeatherCoverage;
     FVector CloudUp = FVector::UpVector;

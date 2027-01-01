@@ -858,7 +858,9 @@ private:
         Bind(TEXT("/render"), [this, bAnchorMeasure](auto& B, auto& Done) {
             if (Str(B, TEXT("action")) == TEXT("status")) return Respond(Done, Renderer.Describe());
             FString Why;
-            if (!Renderer.Start(World(), B, [this, bAnchorMeasure](const auto& Body) { return ApplyCamera(Body, bAnchorMeasure); }, Why))
+            if (!Renderer.Start(World(), B, [this, bAnchorMeasure](const auto& Body) {
+                    return Body->HasField(TEXT("ship")) ? ApplyPose(Body) : ApplyCamera(Body, bAnchorMeasure);
+                }, Why))
                 return Respond(Done, Error(Why));
             Defer(TEXT("/render"), Num(B, TEXT("timeout_s"), 3600), true, Done, [this](bool bTimeout) -> TSharedPtr<FJsonObject> {
                 if (bTimeout) Renderer.Stop(TEXT("render timed out"));

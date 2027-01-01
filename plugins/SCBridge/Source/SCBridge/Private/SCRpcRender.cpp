@@ -153,6 +153,12 @@ bool ValidateAction(const TSharedPtr<FJsonObject>& A, FString& Error)
         { Error = TEXT("orbit requires positive radius and a center"); return false; }
         return true;
     }
+    if (M->HasField(TEXT("seat")))
+    {
+        const TSharedPtr<FJsonObject>* Seat;
+        if (!M->TryGetObjectField(TEXT("seat"), Seat) || !Triple(*Seat, TEXT("at"), V) || !Triple(*Seat, TEXT("rot"), V))
+        { Error = TEXT("seat requires ship-relative at and rot"); return false; }
+    }
     const TSharedPtr<FJsonObject>* From;
     const TSharedPtr<FJsonObject>* To;
     if (!M->TryGetObjectField(TEXT("from"), From) || !M->TryGetObjectField(TEXT("to"), To) ||
@@ -430,6 +436,20 @@ bool FSCRpcRender::Apply(const TSharedPtr<FJsonObject>& A, double Elapsed, bool 
     auto Camera = MakeShared<FJsonObject>();
     Camera->SetField(TEXT("at"), Vector(Pose.Position, 0.000001));
     Camera->SetField(TEXT("rot"), Rotation(Pose.Rotation));
+    const TSharedPtr<FJsonObject>* Seat;
+    if (!bOrbit && M->TryGetObjectField(TEXT("seat"), Seat))
+    {
+        FVector At, Rot;
+        Triple(*Seat, TEXT("at"), At);
+        Triple(*Seat, TEXT("rot"), Rot);
+        CapturePose = FTransform(FRotator(Rot.X, Rot.Y, Rot.Z), At * 100) * *CapturePose;
+        auto Relative = MakeShared<FJsonObject>(**Seat);
+        Relative->SetBoolField(TEXT("relative_to_ship"), true);
+        auto ShipPose = MakeShared<FJsonObject>();
+        ShipPose->SetObjectField(TEXT("ship"), Camera);
+        ShipPose->SetObjectField(TEXT("camera"), Relative);
+        Camera = ShipPose;
+    }
     const auto Answer = ApplyCamera(Camera);
     return !Answer->TryGetStringField(TEXT("error"), Error);
 }
@@ -694,6 +714,10 @@ bool FSCRpcRenderRequestTest::RunTest(const FString&)
     TestFalse(TEXT("mixed lookAt and rot"), ValidateAction(Mixed, Why));
     const auto Orbit = Parse(TEXT(R"({"orbit":{"center":"vehicle","radius":5,"seconds":1}})"));
     TestTrue(TEXT("vehicle orbit"), ValidateAction(Orbit, Why));
+    const auto Seat = Parse(TEXT(R"({"move":{"from":{"at":[1,2,3],"rot":[0,0,0]},"to":{"at":[3,2,1],"rot":[0,70,0]},"seat":{"at":[1,0,1.3],"rot":[0,0,0]},"seconds":2}})"));
+    TestTrue(TEXT("ship motion with seat camera"), ValidateAction(Seat, Why));
+    Seat->GetObjectField(TEXT("move"))->GetObjectField(TEXT("seat"))->RemoveField(TEXT("rot"));
+    TestFalse(TEXT("seat needs a relative rotation"), ValidateAction(Seat, Why));
     Orbit->SetStringField(TEXT("console"), TEXT("stat fps"));
     TestFalse(TEXT("ambiguous action"), ValidateAction(Orbit, Why));
     return true;

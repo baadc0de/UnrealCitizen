@@ -274,6 +274,7 @@ void FSCSky::Apply(const FSCSkyState& State)
     const float CurSkyInt = SkyLight.IsValid() ? SkyLight->GetLightComponent()->Intensity : 1.f;
     const FLinearColor CurSkyCol = SkyLight.IsValid() ? SkyLight->GetLightComponent()->GetLightColor() : FLinearColor::White;
     CachedSkyAmbient = ComputeSkyAmbient(State, CurSunLux, CurSkyInt, CurSkyCol);
+    ApplyRainShafts(State);
     // The sky drives the shelter height capture and precipitation field on behalf of active weather.
     if (UWorld* World = Installed.Get())
     {
@@ -292,6 +293,7 @@ void FSCSky::UpdateWeather(const FSCSkyWeatherState& Weather)
         WithAmbient.SkyAmbient = CachedSkyAmbient;
         Shelter.UpdateWeather(*World, WithAmbient);
         Precip.UpdateWeather(*World, WithAmbient);
+        UpdateRainShafts(WithAmbient);
     }
 }
 
