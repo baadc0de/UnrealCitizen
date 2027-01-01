@@ -63,17 +63,24 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
    as the pixel footprint grows past a metre. The deep water tint is dark, troughs lose some reflected
    light, and thin crests transmit light. The sky shelter texture masks rain ripples.
 3. **Shore.** Signed depth, slope and bottom layers come from the tiles. The opaque water reflects the sky at grazing angles.
-   Ripples refract sunlight onto the bottom in the first few metres. A short bathymetry chart attenuates waves in sheltered channels.
-   Breaker phase follows depth. Mesh spacing limits the slope and width of the profile, and the breaking surface moves only radially.
-   Foam follows the distance along the face. The canonical tick drives overlapping swash on the same mesh.
-   `M_SC_Ground` uses the peak run-up of the last minute for wet sand and the last fronts for residual rims.
+   A short bathymetry chart attenuates waves in sheltered channels. Alongshore phase offsets break up the depth-driven fronts.
+   Mesh spacing limits their slope and width, and the breaking surface moves radially. The canonical tick drives overlapping
+   swash on the same mesh. Billows shade the rolling front, with an opaque core and a ragged edge. Lace follows the distance
+   along the face behind it. A shared height field gives the lace relief, scattering and partial cover. At the swash tip,
+   a narrow rim thickens with the incoming water and dwindles as it draws back. The last bores leave lace in the backwash
+   for up to 17 seconds. `M_SC_Ground` uses the peak run-up of the last minute for wet sand, fades the wind dunes with
+   the same wetness and shades the remaining rims with the same bubble height as the water.
    Steep shores have reflected waves and backwash. Coastal foam decays in the drifting whitecap map.
 4. **Engine wash & wake.** Run one camera/ship-centred `256²` or `512²` ping-pong height+foam RT (`64–128 m`, texel-snapped), read as
    gradient in PS and height in VS, trailing rearward along velocity behind fast ships (`≥ 60 m/s`). **Multi-ship limit:** one window
    follows the camera's ship; other ships get foam and spray without simulation. **Shared pressure interface (`FSCGroundWash` in `SCBridge`):**
    publishes per-frame `FSCExhaustStamp` (`WorldPos`, `Direction`, `Strength`, `RadiusM`, `CutoffSpeedMps`, `Kind`) from `FSCThrusterBinding`,
    `UcActuation` and `uc-pack` thrust; sea sim reads them on water, and dust, sand, snow and grass read the same stamps on land.
-5. **Opaque water first.** `M_SC_PlanetSea` stays opaque deferred with tinted shallows (no seeing through). Near translucency is a later owner call.
+5. **Opaque water.** `M_SC_PlanetSea` remains opaque and works on Nanite. A refracted eye ray finds the sloping bed in the
+   shallows. Sand details, caustics and foam shadows share that bed point. Near a sunlit shore, compute sends rays through
+   fine wave slopes to four depths in an 8 m tile. The bed interpolates between depths and filters the ray density with mips.
+   Each layer preserves mean light. The ray shades the bed plane only, so submerged parts of ships and rocks are absent.
+   Actual scene refraction is a later decision.
 
 ## 4. Pull requests
 
@@ -96,6 +103,13 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
   | 10 m | +0.21 ms | +0.14 ms |
   | 50 m | +0.20 ms | +0.44 ms |
   | 300 m | +0.26 ms | +0.50 ms |
+- **Shore at 10 m/s.** Isolated RTX 4090, 1080p. Frame and base pass are median increases over the same view at calm wind.
+  Compute comes from `ProfileGPU` at 55 fps so the sampled frames step the sea. The caustic pass is part of sea compute.
+
+  | Height | Frame | Base pass | Sea compute | Caustics |
+  |---|---:|---:|---:|---:|
+  | 2 m | +0.63 ms | +0.44 ms | 0.158 ms | 0.047 ms |
+  | 25 m | +0.62 ms | +0.35 ms | 0.137 ms | 0.049 ms |
 - **Idle guards.** Sea compute runs only with a sea tile in the view. Sea sections cast no virtual shadow-map shadows.
 - **Quality drop order.** Reduce the foam map update rate first. Fine slopes fade into roughness and crest foam fades beyond the
   readable range. Mesh tiers and depth limit the displaced surface.

@@ -647,11 +647,24 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Famil
     }
 
     FSCSeaFrame Frame;
+    const float SeaLeafPostM = UCPlanetSea::LeafSpacingM(SelectionBody.RadiusM, SelectionBody.LeafLevel);
     const SCSeaSpectrum::FSeaState State(WindSpeedMps);
     TSharedPtr<const FSCSeaShorePatch> DrawnShore;
     if (EyeM && ClosestSeaM < 260.0 && FSCSeaGpu::IsSupported())
         DrawnShore = UpdateShorePatch(EyeM.GetValue(), SeaRadiusM);
     const float ShoreInfluence = SCSeaShore::ChartInfluence(ClosestSeaM, WindSpeedMps);
+    const bool bNearShallows = DrawnShore && DrawnShore->bHasNearShallows && ClosestSeaM < 88.0 && WindSpeedMps > 0.45f;
+    const float CloudCover = bNearShallows ? Sky.CoverAbove(GetActorLocation() + *EyeM * 100.0) : 0.f;
+    FLinearColor ShoreSky = FLinearColor::Black;
+    if (bNearShallows)
+    {
+        FSCSkyState SkyState;
+        SkyState.Up = EyeM->GetSafeNormal();
+        SkyState.ToSun = SunToDirection;
+        ShoreSky = FSCSky::ComputeSkyAmbient(SkyState, SunLux, 1.f, FLinearColor::White)
+            * FMath::Lerp(1.f, 0.48f, CloudCover);
+    }
+    SeaMaterial->SetVectorParameterValue(TEXT("ShoreSkyRadiance"), ShoreSky);
     if (EyeM && (SeaGpu || State.Energy > 0.f))
     {
         if (!SeaGpu) SeaGpu = MakeShared<FSCSeaGpu>();
@@ -661,6 +674,14 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Famil
         FSCSeaFoamView FoamView{EyeM.GetValue(), WindDirection, ClosestSeaM < 1800.0 ? SeaRadiusM : 0.0};
         FoamView.Shore = DrawnShore;
         FoamView.ShoreInfluence = ShoreInfluence;
+        FoamView.ShoreLeafPostM = SeaLeafPostM;
+        FoamView.ShorePostFades = FVector4f(SeaFadeStartM[2], SeaFadeEndM[2], SeaFadeStartM[1], SeaFadeEndM[1]);
+        if (bNearShallows)
+        {
+            FoamView.Sun = SunToDirection.GetSafeNormal();
+            FoamView.DirectSun = FMath::SmoothStep(50.f, 5000.f, SunLux) *
+                (1.f - FMath::SmoothStep(0.35f, 0.90f, CloudCover));
+        }
         Frame = SeaGpu->Update(*this, LoadParams.Seed, Tick, State, FoamView);
         if (!bCapture && GetWorld()->IsPaused()) Frame.PreviousDisplacement = Frame.Displacement;
     }
@@ -673,7 +694,7 @@ void AUCPlanetHost::UpdateSeaTextures(uint64 Tick, const FSceneViewFamily* Famil
     const FVector PrevWind = Frame.PreviousDisplacement != Frame.Displacement ? RenderedSeaWind : WindDirection;
     UCPlanetSea::ApplySpectrum(*SeaMaterial, Frame, State, LoadParams.Seed, WindDirection, PrevWind,
                               SeaFadeStartM, SeaFadeEndM);
-    SeaMaterial->SetScalarParameterValue(TEXT("SeaLeafPostM"), UCPlanetSea::LeafSpacingM(SelectionBody.RadiusM, SelectionBody.LeafLevel));
+    SeaMaterial->SetScalarParameterValue(TEXT("SeaLeafPostM"), SeaLeafPostM);
     const float ShoreTime = float(Tick % SCSeaSpectrum::PeriodTicks) / 60.f;
     const FLinearColor ShoreState(ShoreTime, WindSpeedMps, State.SignificantHeightM);
     if (Family && LastShoreRenderFrame != GFrameCounter)
@@ -791,12 +812,15 @@ void AUCPlanetHost::UpdateSunRotation(uint64 Tick)
     }
     if (const ACameraActor* Camera = CameraActor.Get())
         Sky.ApplyBody(Camera->GetActorLocation(), SunToDirection, SunLux);
-    if (SeaMaterial)
+    const FVector Sun = SunToDirection.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::UpVector);
+    const FLinearColor SunDirection(float(Sun.X), float(Sun.Y), float(Sun.Z), 0.f);
+    const auto SetSun = [&](UMaterialInstanceDynamic& Material)
     {
-        const FVector Sun = SunToDirection.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::UpVector);
-        SeaMaterial->SetVectorParameterValue(TEXT("SunDirection"), FLinearColor(float(Sun.X), float(Sun.Y), float(Sun.Z), 0.f));
-        SeaMaterial->SetScalarParameterValue(TEXT("SunLux"), FMath::Max(0.f, SunLux));
-    }
+        Material.SetVectorParameterValue(TEXT("SunDirection"), SunDirection);
+        Material.SetScalarParameterValue(TEXT("SunLux"), FMath::Max(0.f, SunLux));
+    };
+    if (SeaMaterial) SetSun(*SeaMaterial);
+    if (UMaterialInstanceDynamic* Ground = Cast<UMaterialInstanceDynamic>(GroundMaterial.Get())) SetSun(*Ground);
 }
 
 void AUCPlanetHost::RefreshAir()

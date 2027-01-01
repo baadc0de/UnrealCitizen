@@ -22,7 +22,7 @@ OutWeights = Weights;
 if (Distance < 1600.0 || Distance >= 210000.0) return 1.0;
 
 float nearFade = smoothstep(1600.0, 7000.0, Distance);
-bool windOn = Weights.w > .001;
+bool windOn = Weights.w > .001 && ShoreWet < 1.0;
 bool rockOn = Weights.z > .035 && Distance < 95000.0;
 [branch]
 if (!windOn && !rockOn) return 1.0;
@@ -72,7 +72,7 @@ if (windOn) {
         yWind = ripple.wave(float3(0, 1, 0), fineUV.x, surface, DX, DY, phaseWarp, gradientWarp, yGradient);
     }
     float windFade = nearFade * (1.0 - smoothstep(65000.0, 210000.0, Distance));
-    float windWeight = Weights.w * windFade;
+    float windWeight = Weights.w * windFade * (1.0 - ShoreWet);
     OutGradient = lerp(yGradient, xGradient, xMix) * windWeight;
     contrast = .036 * lerp(yWind, xWind, xMix) * windWeight;
 }

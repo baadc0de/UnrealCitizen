@@ -96,6 +96,7 @@ void UCPlanetSea::ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSea
     Material.SetVectorParameterValue(TEXT("WaveFadeEndM"), FLinearColor(FadeEndM[0], FadeEndM[1], FadeEndM[2]));
     Material.SetScalarParameterValue(TEXT("WaveUnresolvedSlope"), Frame.Displacement ? State.UnresolvedSlopeVariance : State.TotalSlopeVariance);
     Material.SetScalarParameterValue(TEXT("WaveFoamCover"), Frame.Foam.MeanCover);
+    Material.SetScalarParameterValue(TEXT("ShoreCausticSun"), Frame.Caustics.DirectSun);
     Material.SetVectorParameterValue(TEXT("WindDirection"), FLinearColor(float(Wind.X), float(Wind.Y), float(Wind.Z)));
     Material.SetVectorParameterValue(TEXT("WaveBandSlope"), FLinearColor(State.BandSlopeVariance.X, State.BandSlopeVariance.Y, State.BandSlopeVariance.Z));
     if (!Frame.Displacement) return;
@@ -107,6 +108,17 @@ void UCPlanetSea::ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSea
     Material.SetTextureParameterValue(TEXT("PrevWaveDisplacement"), Frame.PreviousDisplacement);
     Material.SetTextureParameterValue(TEXT("WaveSurface"), Frame.Surface);
     Material.SetTextureParameterValue(TEXT("WaveBreaking"), Frame.Breaking);
+    if (Frame.Caustics.Texture)
+    {
+        const auto& Caustics = Frame.Caustics;
+        Material.SetTextureParameterValue(TEXT("ShoreCaustics"), Caustics.Texture);
+        Material.SetVectorParameterValue(TEXT("ShoreCausticCell"), FLinearColor(FVector(Caustics.Cell)));
+        Material.SetVectorParameterValue(TEXT("ShoreCausticOffset"), FLinearColor(Caustics.Offset));
+        Material.SetVectorParameterValue(TEXT("ShoreCausticX"), FLinearColor(Caustics.AxisX));
+        Material.SetVectorParameterValue(TEXT("ShoreCausticY"), FLinearColor(Caustics.AxisY));
+        Material.SetVectorParameterValue(TEXT("ShoreCausticPhases"),
+            FLinearColor(Caustics.Phases.X, Caustics.Phases.Y, Caustics.Phases.Z, Caustics.Phases.W));
+    }
     if (Frame.Foam.Texture)
     {
         const auto& Foam = Frame.Foam;
@@ -170,7 +182,7 @@ FVector UCPlanetSea::EvaluateWave(const FVector& BodyPositionM, float DepthM, fl
         HeightM += (1.0 - FMath::SmoothStep(FadeStartM[0], FadeEndM[0], CameraDistanceM))
             * SCSeaShore::Elevation(BodyPositionM, DepthM, Slope, WindSpeedMps * ShoreDrive,
                                     State.SignificantHeightM * ShoreDrive,
-                                    float(Tick % PeriodTicks) / 60.f, PostM);
+                                    float(Tick % PeriodTicks) / 60.f, PostM, 1.f - FMath::SmoothStep(70.f, 170.f, CameraDistanceM));
     }
     const FVector Choppy = FVector::VectorPlaneProject(ChopM, Up) * (Damp * SCSeaShore::Horizontal(DepthM));
     return (Up * HeightM + Choppy).GetClampedToMaxSize(MaxWpoDisplacementCm * 0.01);

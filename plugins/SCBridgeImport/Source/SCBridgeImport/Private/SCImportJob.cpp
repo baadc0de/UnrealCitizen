@@ -59,6 +59,7 @@
 #include "Materials/Material.h"
 #include "Misc/Paths.h"
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #endif
@@ -496,6 +497,43 @@ bool SerializeEntityRecord(FArchive& Ar, FPreparedMesh& Slot, const FString& Key
     return !Ar.IsError();
 }
 } // namespace
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLadderMeshRungsTest, "SCBridge.Ladder.Import.MeshRungs", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCLadderMeshRungsTest::RunTest(const FString&)
+{
+    FMeshDescription Mesh;
+    FStaticMeshAttributes Attributes(Mesh);
+    Attributes.Register();
+    auto Positions = Attributes.GetVertexPositions();
+    const FPolygonGroupID Group = Mesh.CreatePolygonGroup();
+    auto Quad = [&](float X, float Bottom, float Top)
+    {
+        TArray<FVertexInstanceID> Corners;
+        for (const FVector3f Position : {FVector3f(X, -20, Bottom), FVector3f(X, 20, Bottom),
+            FVector3f(X, 20, Top), FVector3f(X, -20, Top)})
+        {
+            const FVertexID Vertex = Mesh.CreateVertex();
+            Positions[Vertex] = Position;
+            Corners.Add(Mesh.CreateVertexInstance(Vertex));
+        }
+        Mesh.CreateTriangle(Group, {Corners[0], Corners[1], Corners[2]});
+        Mesh.CreateTriangle(Group, {Corners[0], Corners[2], Corners[3]});
+    };
+    Quad(32.f, 0.f, 140.f); // a plate outside the centre section
+    for (const float Top : {19.f, 46.f, 73.f, 100.f, 127.f})
+    {
+        Quad(-2.f, Top - 3.f, Top);
+        Quad(2.f, Top - 3.f, Top);
+    }
+    Quad(6.f, 132.f, 140.f);
+    const FSCLadderRungs Found = LadderRungs(Mesh, 18.);
+    TestEqual(TEXT("the repeating bar pitch"), Found.Pitch, 27.f);
+    TestEqual(TEXT("the phase is measured at the top of a bar"), Found.TopOffset, 19.f);
+    TestEqual(TEXT("the outlying plate alone has no rung spacing"), LadderRungs(Mesh, 1.).Pitch, 0.f);
+    return !HasAnyErrors();
+}
+#endif
 
 struct FSCImportJob::FState
 {
