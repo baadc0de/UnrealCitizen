@@ -46,6 +46,8 @@ struct FSCSkyBody
 {
     FVector CentreCm = FVector::ZeroVector;
     float BottomRadiusKm = 0.f;
+    /** The sea, or the lowest ground, above the bottom sphere: the horizon that hides the sun. */
+    float GroundAboveBottomKm = 0.f;
     float HeightKm = 0.f;
     FColor GroundAlbedo = FColor::Black;
     FLinearColor Rayleigh = FLinearColor::White;

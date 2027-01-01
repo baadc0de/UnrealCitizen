@@ -149,6 +149,7 @@ bool FSCSkyBodyTest::RunTest(const FString&)
     FSCSkyBody Body;
     Body.CentreCm = FVector(100, 200, 300);
     Body.BottomRadiusKm = 999.8f;
+    Body.GroundAboveBottomKm = 0.2f;
     Body.HeightKm = 60;
     Body.bAirless = true;
     const FVector Camera = Body.CentreCm + FVector(100010000, 0, 0);
@@ -157,6 +158,7 @@ bool FSCSkyBodyTest::RunTest(const FString&)
     TestEqual(TEXT("sky capture starts at the camera"), Sky.GetSkyLight()->GetActorLocation(), Camera);
     TestEqual(TEXT("air is centred on the body"), Sky.GetAir()->GetActorLocation(), Body.CentreCm);
     TestEqual(TEXT("air has the body's bottom radius"), Sky.GetAir()->GetComponent()->BottomRadius, Body.BottomRadiusKm);
+    TestEqual(TEXT("the sun sets behind the body's ground, not behind the bottom sphere"), Sky.GetAir()->GetComponent()->GroundHorizonHeight, Body.GroundAboveBottomKm);
     TestFalse(TEXT("sky capture includes the lower hemisphere"), bool(Sky.GetSkyLight()->GetLightComponent()->bLowerHemisphereIsBlack));
 
     const FVector ToSun = FVector(1, 0, 1).GetSafeNormal();

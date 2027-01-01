@@ -276,6 +276,7 @@ void FSCSky::SetBody(const FSCSkyBody& Body)
         USkyAtmosphereComponent* C = A->GetComponent();
         A->SetActorLocation(Body.CentreCm);
         C->SetBottomRadius(Body.BottomRadiusKm);
+        C->SetGroundHorizonHeight(Body.GroundAboveBottomKm);
         C->SetAtmosphereHeight(Body.HeightKm);
         C->SetGroundAlbedo(Body.GroundAlbedo);
         C->SetRayleighScattering(Body.Rayleigh);
