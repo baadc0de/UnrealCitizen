@@ -153,7 +153,8 @@ private:
     void DestroyGlassProxies();
     uint64 ComputeVehicleFingerprint(UWorld& World, const FSCSkyShelterBasis& Window) const;
     void TriggerCapture(UWorld& World, const FVector& SnappedOrigin, const FVector& Up, double NowSec, bool bImmediateCapture);
-    void PushParameters(UWorld& World, bool bActive) const;
+    void PushParameters(UWorld& World, bool bActive);
+    void ClearParameters(UWorld& World);
     void ApplyDebugOverlay(UWorld& World, bool bShow);
 
     TWeakObjectPtr<UWorld> Installed;
@@ -177,5 +178,6 @@ private:
     bool bForceRecapture = false;
     bool bHasCapturedOnce = false;
     bool bDeferredPending = false;
+    bool bParametersPushed = false;
     FDelegateHandle DebugToggleHandle;
 };

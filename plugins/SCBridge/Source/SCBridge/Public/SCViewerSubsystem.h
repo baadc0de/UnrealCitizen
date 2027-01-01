@@ -221,7 +221,7 @@ public:
     /** The sun of the place Outdoors (USCViewerSettings::SunHeight and SunHeading): set now when the ship stands there, else when it comes
      *  there. bSave writes the settings; a slider that is being dragged does not. */
     void SetSun(float Height, float Heading, bool bSave);
-    void SetWeather(ESCSkyWeather Weather, bool bLow, bool bSave, TOptional<double> CloudTime = {});
+    void SetWeather(ESCSkyWeather Weather, bool bLow, bool bSave, TOptional<double> CloudTime = {}, bool bInstant = false);
     bool IsOutdoors() const { return Outdoors.IsValid(); }
     void SetOutdoorsBiome(const FString& Biome);
     FString GetOutdoorsBiome() const { return OutdoorsBiome; }
@@ -483,7 +483,7 @@ public:
         double StartedS;
         double ElapsedS;
     };
-    void SetOutdoorsCaptureDriven(bool bDriven) { bOutdoorsCaptureDriven = bDriven; CaptureClock.Reset(); }
+    void SetOutdoorsCaptureDriven(bool bDriven);
     void SetCaptureClock(double StartedS, double ElapsedS) { CaptureClock = FCaptureClock{StartedS, ElapsedS}; }
     const TOptional<FCaptureClock>& GetCaptureClock() const { return CaptureClock; }
     void SyncOutdoorsForCapture(const FVector& Eye);

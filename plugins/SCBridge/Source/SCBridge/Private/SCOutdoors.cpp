@@ -18,8 +18,19 @@ namespace
 // depth is too coarse at the ship's gear. The last one ends beyond the horizon of the air's round body for a camera up to 7 km high.
 struct FSquare { double SizeM, BelowCm; };
 constexpr FSquare Squares[] = {{400, 0}, {4000, 3}, {40000, 15}, {300000, 80}};
-constexpr const TCHAR* Weathers[] = {TEXT("clear"), TEXT("broken"), TEXT("deck"), TEXT("storm")};
-constexpr float WeatherExposureBias[] = {0, 0, -0.65f, -1.65f};
+constexpr const TCHAR* Weathers[] = {TEXT("clear"), TEXT("broken"), TEXT("deck"), TEXT("storm"), TEXT("snow"), TEXT("blizzard")};
+constexpr float WeatherExposureBias[] = {0, 0, -0.65f, -1.65f, 0.90f, 1.85f};
+constexpr float SnowCover[] = {0, 0, 0, 0, 0.32f, 1.f};
+constexpr float SnowFall[] = {0, 0, 0, 0, 0.77f, 1.f};
+constexpr float SnowBuildSec = 40.f;
+constexpr float SnowMeltSec = 120.f;
+
+float SnowExposure(float Value, float Thin)
+{
+    constexpr float ThinBias = WeatherExposureBias[uint8(ESCSkyWeather::Snow)];
+    constexpr float FullBias = WeatherExposureBias[uint8(ESCSkyWeather::Blizzard)];
+    return Value <= Thin ? ThinBias * Value / Thin : FMath::Lerp(ThinBias, FullBias, (Value - Thin) / (1.f - Thin));
+}
 }
 
 bool FSCOutdoors::IsListed()
@@ -91,6 +102,7 @@ void FSCOutdoors::Enter(UWorld& World, double FloorZ)
     AActor* Actor = World.SpawnActor<AActor>(Params);
     if (!Actor) return;
     Ground = Actor;
+    LastWeatherTimeSec = World.GetTimeSeconds();
     auto Add = [Actor](USceneComponent* C, const FVector& At) {
         if (!Actor->GetRootComponent()) Actor->SetRootComponent(C);
         else C->SetupAttachment(Actor->GetRootComponent());
@@ -139,62 +151,92 @@ void FSCOutdoors::SetSun(float Height, float Heading)
     Sky.Apply(SkyState);
 }
 
-void FSCOutdoors::SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double> CloudTime)
+void FSCOutdoors::SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double> CloudTime, bool bInstant)
 {
     SkyState.Clouds.Weather = Weather;
     SkyState.Clouds.bLow = bLow;
     SkyState.Clouds.bDrift = !CloudTime.IsSet();
     SkyState.Clouds.WindKm = CloudTime.Get(0) * FVector2D(0.014, 0.005);
-    // Preserve wetness and continuous drying/rain blends across weather changes so switching mid-wetness never pops.
-    const bool bRaining = (Weather == ESCSkyWeather::Storm);
-    const float KeptWetness = SkyState.Weather.Wetness;
-    const float KeptDrying = SkyState.Weather.Drying;
-    const float KeptRain = SkyState.Weather.RainIntensity;
-    const float KeptTime = SkyState.Weather.WeatherTime;
-    const bool bAlreadyWet = KeptWetness > 0.001f;
-    SkyState.Weather = {};
     SkyState.Weather.bLow = bLow;
-    SkyState.Weather.Wetness = KeptWetness;
-    SkyState.Weather.Drying = bAlreadyWet ? KeptDrying : (bRaining ? 0.f : 1.f);
-    SkyState.Weather.RainIntensity = bAlreadyWet ? KeptRain : (bRaining ? 1.f : 0.f);
-    SkyState.Weather.WeatherTime = KeptTime;
-    SkyState.Weather.WindCmS = StormWindCmS;
-    SkyState.Weather.bNeedsShelter = bRaining || bAlreadyWet || SkyState.Weather.RainIntensity > 0.001f;
-    if (AActor* Actor = Ground.Get(); Actor && Actor->GetWorld() && LastWeatherTimeSec < 0.0)
-        LastWeatherTimeSec = Actor->GetWorld()->GetTimeSeconds();
-    Sky.Apply(SkyState);
-    if (AActor* Actor = Ground.Get())
-        if (auto* Exposure = Actor->FindComponentByClass<UPostProcessComponent>())
-            Exposure->bEnabled = WeatherExposureBias[uint8(Weather)] != 0;
+    if (SkyState.Weather.Wetness <= 0.001f)
+    {
+        const bool bStorm = Weather == ESCSkyWeather::Storm;
+        SkyState.Weather.Drying = bStorm ? 0.f : 1.f;
+        SkyState.Weather.RainIntensity = bStorm ? 1.f : 0.f;
+    }
+    AdvanceWeather(0.0, bInstant);
+    Sky.Apply(SkyState); // the next view takes the exposure along
 }
 
-void FSCOutdoors::UpdateView(const FVector& Position, bool bImmediateShelter)
+void FSCOutdoors::AdvanceWeather(double DeltaSec, bool bInstant)
+{
+    FSCSkyWeatherState& Surface = SkyState.Weather;
+    const ESCSkyWeather Weather = SkyState.Clouds.Weather;
+    const bool bRaining = Weather == ESCSkyWeather::Storm;
+    const bool bSnow = SnowFall[uint8(Weather)] > 0.f;
+    const float Target = SnowCover[uint8(Weather)];
+    Surface.SnowIntensity = Surface.bLow ? 0.f : SnowFall[uint8(Weather)];
+    Surface.WindCmS = StormWindCmS * (Weather == ESCSkyWeather::Blizzard ? 2.4 : (bSnow ? 0.15 : 1.0));
+    Surface.Wetness = bInstant ? float(bRaining) : AdvanceWetness(Surface.Wetness, bRaining, DeltaSec);
+    Surface.Drying = bInstant ? float(!bRaining) : AdvanceDrying(Surface.Drying, bRaining, DeltaSec);
+    Surface.RainIntensity = bSnow ? 0.f :
+        bInstant ? float(bRaining) : AdvanceRainIntensity(Surface.RainIntensity, bRaining, DeltaSec);
+    const float SnowSeconds = Surface.SnowAmount < Target ? SnowBuildSec : SnowMeltSec;
+    Surface.SnowAmount = Surface.bLow ? 0.f : bInstant ? Target :
+        FMath::FInterpConstantTo(Surface.SnowAmount, Target, float(DeltaSec), 1.f / SnowSeconds);
+
+    const float CoverEV = SnowExposure(Surface.SnowAmount, SnowCover[uint8(ESCSkyWeather::Snow)]);
+    const float FallEV = SnowExposure(Surface.SnowIntensity, SnowFall[uint8(ESCSkyWeather::Snow)]);
+    const float SnowEV = FMath::Lerp(CoverEV, FallEV, 0.30f);
+    const float Day = FMath::SmoothStep(-0.09f, 0.26f, float(SkyState.ToSun.Z));
+    const float DesiredCloud = bSnow ? 0.f : WeatherExposureBias[uint8(Weather)];
+    const float DesiredSnow = FMath::Lerp(FMath::Min(0.05f, SnowEV), SnowEV, Day);
+    const bool bHasSnow = bSnow || Surface.SnowAmount > 0.f;
+    // Low has no snow, and so none of its bias; the clouds keep theirs.
+    const bool bEase = !bInstant && !Surface.bLow && (bHasSnow || bSnowExposureTransition);
+    const auto Ease = [&](float Bias, float Desired) {
+        return bEase ? FMath::FInterpConstantTo(Bias, Desired, float(DeltaSec), 2.f) : Desired;
+    };
+    CloudBias = Ease(CloudBias, DesiredCloud);
+    SnowBias = Ease(SnowBias, DesiredSnow);
+    bSnowExposureTransition = !Surface.bLow &&
+        (bHasSnow || !FMath::IsNearlyEqual(CloudBias, DesiredCloud) || !FMath::IsNearlyEqual(SnowBias, DesiredSnow));
+    Surface.bNeedsShelter = bRaining || Surface.Wetness > 0.001f || Surface.RainIntensity > 0.001f ||
+                            Surface.SnowIntensity > 0.001f || Surface.SnowAmount > 0.001f;
+    if (Surface.bNeedsShelter || FSCSkyShelter::GetWetnessOverride().Get(0.f) > 0.001f ||
+        FSCSkyPrecip::GetRainOverride().Get(0.f) > 0.001f)
+        Surface.WeatherTime += float(DeltaSec);
+}
+
+void FSCOutdoors::SetCaptureDriven(bool bDriven)
+{
+    const AActor* Actor = Ground.Get();
+    LastWeatherTimeSec = bDriven ? 0.0 : Actor && Actor->GetWorld() ? Actor->GetWorld()->GetTimeSeconds() : -1.0;
+}
+
+void FSCOutdoors::UpdateView(const FVector& Position, bool bImmediateShelter, TOptional<double> CaptureElapsedS)
 {
     if (AActor* Actor = Ground.Get(); Actor && Actor->GetWorld())
     {
-        // Use World->GetTimeSeconds() so world time dilation (slomo) scales wetting, drying and ripple/runoff speed.
-        const double Now = Actor->GetWorld()->GetTimeSeconds();
+        // Live weather respects world time dilation. Capture warm-up and streaming holds reuse the same elapsed time.
+        const double Now = CaptureElapsedS.Get(Actor->GetWorld()->GetTimeSeconds());
         const double Dt = LastWeatherTimeSec >= 0.0 ? FMath::Max(0.0, Now - LastWeatherTimeSec) : 0.0;
         LastWeatherTimeSec = Now;
-        const bool bRaining = (SkyState.Clouds.Weather == ESCSkyWeather::Storm);
-        SkyState.Weather.Wetness = AdvanceWetness(SkyState.Weather.Wetness, bRaining, Dt);
-        SkyState.Weather.Drying = AdvanceDrying(SkyState.Weather.Drying, bRaining, Dt);
-        SkyState.Weather.RainIntensity = AdvanceRainIntensity(SkyState.Weather.RainIntensity, bRaining, Dt);
-        SkyState.Weather.WindCmS = StormWindCmS;
-        if (SkyState.Weather.Wetness > 0.001f || bRaining || FSCSkyShelter::GetWetnessOverride().Get(0.f) > 0.001f ||
-            FSCSkyPrecip::GetRainOverride().Get(0.f) > 0.001f)
-            SkyState.Weather.WeatherTime += float(Dt);
-        SkyState.Weather.bNeedsShelter = bRaining || SkyState.Weather.Wetness > 0.001f || SkyState.Weather.RainIntensity > 0.001f;
+        AdvanceWeather(Dt);
         Sky.UpdateWeather(SkyState.Weather);
     }
     Sky.UpdateView(Position, bImmediateShelter);
-    const float Bias = WeatherExposureBias[uint8(SkyState.Clouds.Weather)];
-    if (Bias == 0) return;
+    ApplyExposure(Position);
+}
+
+void FSCOutdoors::ApplyExposure(const FVector& Eye)
+{
     if (AActor* Actor = Ground.Get())
         if (auto* Exposure = Actor->FindComponentByClass<UPostProcessComponent>())
         {
+            const float Bias = CloudBias * Sky.CoverAbove(Eye) + SnowBias * Sky.BelowClouds(Eye);
+            Exposure->bEnabled = !FMath::IsNearlyZero(Bias);
             Exposure->Settings.AutoExposureBias = USCViewerSettings::Get()->ExposureBias + Bias;
-            Exposure->BlendWeight = Sky.CoverAbove(Position);
         }
 }
 
@@ -206,4 +248,6 @@ void FSCOutdoors::Leave()
     Sky.Remove();
     SkyState = {};
     LastWeatherTimeSec = -1.0;
+    CloudBias = SnowBias = 0.f;
+    bSnowExposureTransition = false;
 }

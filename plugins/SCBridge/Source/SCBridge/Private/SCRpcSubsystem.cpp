@@ -801,10 +801,13 @@ private:
             bool bLow = S->bLowCloudQuality;
             TOptional<double> CloudTime;
             const bool bSave = Flag(B, TEXT("save"), true);
+            bool bInstant = false;
+            if (B->HasField(TEXT("instant")) && !B->TryGetBoolField(TEXT("instant"), bInstant))
+                return Respond(Done, Error(TEXT("instant requires a boolean")));
             if (B->HasField(TEXT("weather")))
             {
                 const auto Choice = FSCOutdoors::ParseWeather(Str(B, TEXT("weather")));
-                if (!Choice) return Respond(Done, Error(TEXT("weather: clear, broken, deck or storm")));
+                if (!Choice) return Respond(Done, Error(TEXT("weather: clear, broken, deck, storm, snow or blizzard")));
                 Weather = *Choice;
             }
             if (B->HasField(TEXT("low_cloud_quality")) && !B->TryGetBoolField(TEXT("low_cloud_quality"), bLow))
@@ -818,8 +821,8 @@ private:
             }
             if (B->HasField(TEXT("sun_height")) || B->HasField(TEXT("sun_heading")))
                 V->SetSun(float(Num(B, TEXT("sun_height"), S->SunHeight)), float(Num(B, TEXT("sun_heading"), S->SunHeading)), bSave);
-            if (B->HasField(TEXT("weather")) || B->HasField(TEXT("low_cloud_quality")) || CloudTime.IsSet())
-                V->SetWeather(Weather, bLow, bSave, CloudTime);
+            if (B->HasField(TEXT("weather")) || B->HasField(TEXT("low_cloud_quality")) || CloudTime.IsSet() || bInstant)
+                V->SetWeather(Weather, bLow, bSave, CloudTime, bInstant);
             FObj O = Ok();
             O->SetBoolField(TEXT("outdoors"), V->IsOutdoors());
             O->SetNumberField(TEXT("sun_height"), S->SunHeight);

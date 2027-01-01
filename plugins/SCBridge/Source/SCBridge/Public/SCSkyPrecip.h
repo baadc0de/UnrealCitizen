@@ -1,4 +1,4 @@
-// FSCSkyPrecip: camera-wrapped near precipitation field (rain, flight-speed streaks, future snow) and
+// FSCSkyPrecip: camera-wrapped near precipitation field (rain, snow, flight-speed streaks) and
 // shelter-snapped surface splashes driven by FSCSky (WP-Y6 PR 3a).
 // Pure Runtime: one static procedural quad mesh per layer (no Niagara, no per-drop CPU tick, no WITH_EDITOR).
 #pragma once
@@ -13,7 +13,7 @@ class UStaticMeshComponent;
 class UWorld;
 struct FSCSkyState;
 
-/** Shared precipitation field parameters so PR 4 snow reuses the same mesh, wrapping and shader. */
+/** Shared precipitation field parameters for the same mesh, wrapping and shader. */
 struct SCBRIDGE_API FSCSkyPrecipStyle
 {
     float FallSpeedCmS = 900.f;
@@ -22,7 +22,7 @@ struct SCBRIDGE_API FSCSkyPrecipStyle
     float FlutterFreqRadS = 0.f;
     float WidthCm = 0.65f;
     float LengthCm = 24.f;
-    /** 0 = tapered rain streak, 1 = soft round snow flake. */
+    /** 0 = tapered rain streak, 1 = soft irregular flake. */
     float SpriteShape = 0.f;
     float Opacity = 0.55f;
 
@@ -30,12 +30,12 @@ struct SCBRIDGE_API FSCSkyPrecipStyle
     static FSCSkyPrecipStyle Snow()
     {
         FSCSkyPrecipStyle S;
-        S.FallSpeedCmS = 180.f;
+        S.FallSpeedCmS = 200.f;
         S.WindDriftScale = 1.6f;
-        S.FlutterAmpCm = 35.f;
+        S.FlutterAmpCm = 26.f;
         S.FlutterFreqRadS = 2.2f;
-        S.WidthCm = 2.0f;
-        S.LengthCm = 2.0f;
+        S.WidthCm = 3.2f;
+        S.LengthCm = 3.4f;
         S.SpriteShape = 1.f;
         S.Opacity = 0.72f;
         return S;
@@ -96,19 +96,23 @@ public:
                                          double WeatherTime, const FVector& CameraPosCm, const FVector& Right,
                                          const FVector& Forward, const FVector& Up);
     /** Exact C++ mirror of the vertex shader's flight-speed blend and clamped streak length (for unit tests). */
-    static void ComputeFlightStreak(float SpeedMS, float BaseLengthCm, float& OutFlightBlend, float& OutStreakLengthCm);
+    static void ComputeFlightStreak(float SpeedMS, float BaseLengthCm, float& OutFlightBlend, float& OutStreakLengthCm, bool bSnow = false);
 
 private:
+    float GetEffectiveSnowIntensity() const;
     void SyncState(UWorld& World);
     void EnsureActors(UWorld& World, int32 DropCount, int32 SplashCount);
     void DestroyActors();
-    void ApplyStyleToMaterials(float RainAmount);
+    void SyncSnowVeil(bool bBlizzard);
+    void PlaceField(const FVector& Position);
+    void ApplyStyleToMaterials(float Amount);
     void PushCameraVelocity(UWorld& World);
 
     TWeakObjectPtr<UWorld> Installed;
     TWeakObjectPtr<AActor> PrecipActor;
     TWeakObjectPtr<UStaticMeshComponent> RainComp;
     TWeakObjectPtr<UStaticMeshComponent> SplashComp;
+    TWeakObjectPtr<UStaticMeshComponent> SnowVeilComp;
     TWeakObjectPtr<UStaticMesh> RainMesh;
     TWeakObjectPtr<UStaticMesh> SplashMesh;
     TWeakObjectPtr<UMaterialInstanceDynamic> RainMid;
@@ -119,6 +123,7 @@ private:
     FVector LastCameraPos = FVector::ZeroVector;
     FVector SmoothedCamVelCmS = FVector::ZeroVector;
     double LastViewTimeSec = -1.0;
+    double SnowGroundZ = 0.0;
     int32 ActiveDropCount = 0;
     int32 ActiveSplashCount = 0;
     bool bSkyOn = false;

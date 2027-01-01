@@ -204,8 +204,13 @@ float FSCSkyPrecip::GetReportedRainAmount()
 
 float FSCSkyPrecip::GetEffectiveRainAmount() const
 {
-    if (!bSkyOn || WeatherState.bLow) return 0.f;
+    if (!bSkyOn || WeatherState.bLow || GetEffectiveSnowIntensity() > 0.001f) return 0.f;
     return FMath::Clamp(GRainOverride.IsSet() ? *GRainOverride : WeatherState.RainIntensity, 0.f, 1.f);
+}
+
+float FSCSkyPrecip::GetEffectiveSnowIntensity() const
+{
+    return bSkyOn && !WeatherState.bLow ? FMath::Clamp(WeatherState.SnowIntensity, 0.f, 1.f) : 0.f;
 }
 
 int32 FSCSkyPrecip::ResolveDropCount(int32 EffectsQuality, bool bLow)
@@ -248,11 +253,12 @@ FVector FSCSkyPrecip::WrapDropWorldPosition(const FVector& Seed01, const FVector
     return CameraPosCm + Right * LocalB.X + Forward * LocalB.Y + Up * LocalB.Z;
 }
 
-void FSCSkyPrecip::ComputeFlightStreak(float SpeedMS, float BaseLengthCm, float& OutFlightBlend, float& OutStreakLengthCm)
+void FSCSkyPrecip::ComputeFlightStreak(float SpeedMS, float BaseLengthCm, float& OutFlightBlend, float& OutStreakLengthCm, bool bSnow)
 {
     const float S = FMath::Max(0.f, SpeedMS);
     OutFlightBlend = FMath::SmoothStep(FlightFadeStartMS, FlightFadeEndMS, S);
-    const float LenFlight = FMath::Clamp(S * 2.2f, FMath::Max(BaseLengthCm, 55.f), MaxFlightStreakCm);
+    const float LenFlight = bSnow ? FMath::Clamp(S * 0.52f, BaseLengthCm, 115.f)
+                                  : FMath::Clamp(S * 2.2f, FMath::Max(BaseLengthCm, 55.f), MaxFlightStreakCm);
     OutStreakLengthCm = FMath::Lerp(BaseLengthCm, LenFlight, OutFlightBlend);
 }
 
@@ -262,6 +268,7 @@ void FSCSkyPrecip::Apply(UWorld& World, const FSCSkyState& State)
     Installed = &World;
     GActivePrecips.AddUnique(this);
     bSkyOn = State.bOn;
+    SnowGroundZ = -100.0 * State.AltitudeM;
     WeatherState = State.Weather;
     SyncState(World);
 }
@@ -276,17 +283,21 @@ void FSCSkyPrecip::UpdateWeather(UWorld& World, const FSCSkyWeatherState& Weathe
 void FSCSkyPrecip::SyncState(UWorld& World)
 {
     const float Rain = GetEffectiveRainAmount();
-    const int32 WantedDrops = Rain > 0.001f ? ResolveDropCount(EffectiveEffectsQuality(), WeatherState.bLow) : 0;
-    const int32 WantedSplashes = ResolveSplashCount(WantedDrops);
+    const float Snow = GetEffectiveSnowIntensity();
+    const bool bSnow = Snow > 0.001f;
+    const float Amount = bSnow ? Snow : Rain;
+    const int32 WantedDrops = Amount > 0.001f ? ResolveDropCount(EffectiveEffectsQuality(), WeatherState.bLow) : 0;
+    const int32 WantedSplashes = bSnow ? 0 : ResolveSplashCount(WantedDrops);
     if (WantedDrops <= 0)
     {
         DestroyActors();
         return;
     }
-    Style = FSCSkyPrecipStyle::Rain();
+    Style = bSnow ? FSCSkyPrecipStyle::Snow() : FSCSkyPrecipStyle::Rain();
     EnsureActors(World, WantedDrops, WantedSplashes);
-    ApplyStyleToMaterials(Rain);
-    if (bHasView && PrecipActor.IsValid()) PrecipActor->SetActorLocation(LastCameraPos);
+    ApplyStyleToMaterials(Amount);
+    SyncSnowVeil(Snow > 0.95f);
+    if (bHasView) PlaceField(LastCameraPos);
     PushCameraVelocity(World);
 }
 
@@ -296,7 +307,8 @@ void FSCSkyPrecip::EnsureActors(UWorld& World, int32 DropCount, int32 SplashCoun
     DestroyActors();
 
     UMaterialInterface* PrecipMat = LoadObject<UMaterialInterface>(nullptr, PrecipMaterialPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
-    UMaterialInterface* SplashMat = LoadObject<UMaterialInterface>(nullptr, SplashMaterialPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+    UMaterialInterface* SplashMat = SplashCount > 0
+        ? LoadObject<UMaterialInterface>(nullptr, SplashMaterialPath, nullptr, LOAD_NoWarn | LOAD_Quiet) : nullptr;
 
     FActorSpawnParameters Params;
     Params.ObjectFlags |= RF_Transient;
@@ -345,6 +357,39 @@ void FSCSkyPrecip::EnsureActors(UWorld& World, int32 DropCount, int32 SplashCoun
     UE_LOGF(LogSCSkyPrecip, Display, "PRECIP_CREATED drops=%d splashes=%d", RainComp.IsValid() ? DropCount : 0, SplashComp.IsValid() ? SplashCount : 0);
 }
 
+void FSCSkyPrecip::SyncSnowVeil(bool bBlizzard)
+{
+    if (bBlizzard == SnowVeilComp.IsValid()) return;
+    if (!bBlizzard)
+    {
+        if (UStaticMeshComponent* Veil = SnowVeilComp.Get()) Veil->DestroyComponent();
+        SnowVeilComp.Reset();
+        return;
+    }
+    AActor* Actor = PrecipActor.Get();
+    if (!Actor) return;
+    auto* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+    auto* Fog = LoadObject<UMaterialInterface>(nullptr, TEXT("/SCBridge/Materials/M_SC_FogVolume.M_SC_FogVolume"));
+    if (!Cube || !Fog) return;
+
+    auto* Veil = NewObject<UStaticMeshComponent>(Actor, NAME_None, RF_Transient);
+    auto* Mid = UMaterialInstanceDynamic::Create(Fog, Veil);
+    Mid->SetScalarParameterValue(TEXT("SnowVeil"), 1.f);
+    ConfigurePrecipComponent(Veil, Cube, Mid);
+    Veil->SetupAttachment(Actor->GetRootComponent());
+    Veil->SetRelativeScale3D(FVector(340.0, 340.0, 56.0));
+    Actor->AddInstanceComponent(Veil);
+    Veil->RegisterComponent();
+    SnowVeilComp = Veil;
+}
+
+void FSCSkyPrecip::PlaceField(const FVector& Position)
+{
+    if (AActor* Actor = PrecipActor.Get()) Actor->SetActorLocation(Position);
+    if (auto* Veil = SnowVeilComp.Get())
+        Veil->SetRelativeLocation(FVector(0, 0, SnowGroundZ + 2800.0 - Position.Z));
+}
+
 void FSCSkyPrecip::DestroyActors()
 {
     const bool bHasObjects = PrecipActor.IsValid() || RainComp.IsValid() || SplashComp.IsValid() || RainMesh.IsValid() ||
@@ -359,6 +404,7 @@ void FSCSkyPrecip::DestroyActors()
     PrecipActor.Reset();
     RainComp.Reset();
     SplashComp.Reset();
+    SnowVeilComp.Reset();
     RainMesh.Reset();
     SplashMesh.Reset();
     RainMid.Reset();
@@ -381,11 +427,11 @@ void FSCSkyPrecip::DestroyActors()
     }
 }
 
-void FSCSkyPrecip::ApplyStyleToMaterials(float RainAmount)
+void FSCSkyPrecip::ApplyStyleToMaterials(float Amount)
 {
     if (UMaterialInstanceDynamic* Mid = RainMid.Get())
     {
-        Mid->SetScalarParameterValue(TEXT("PrecipAmount"), RainAmount);
+        Mid->SetScalarParameterValue(TEXT("PrecipAmount"), Amount);
         Mid->SetScalarParameterValue(TEXT("FallSpeed"), Style.FallSpeedCmS);
         Mid->SetScalarParameterValue(TEXT("WindDriftScale"), Style.WindDriftScale);
         Mid->SetScalarParameterValue(TEXT("FlutterAmp"), Style.FlutterAmpCm);
@@ -397,7 +443,7 @@ void FSCSkyPrecip::ApplyStyleToMaterials(float RainAmount)
     }
     if (UMaterialInstanceDynamic* Mid = SplashMid.Get())
     {
-        Mid->SetScalarParameterValue(TEXT("PrecipAmount"), RainAmount);
+        Mid->SetScalarParameterValue(TEXT("PrecipAmount"), Amount);
     }
 }
 
@@ -447,9 +493,9 @@ void FSCSkyPrecip::UpdateView(const FVector& CameraPosition, double NowSec)
     if (!World || World->bIsTearingDown) return;
     if (PrecipActor.IsValid())
     {
-        PrecipActor->SetActorLocation(CameraPosition);
+        PlaceField(CameraPosition);
         // Re-check quality / CVar count changes without per-frame allocations.
-        const int32 WantedDrops = GetEffectiveRainAmount() > 0.001f ? ResolveDropCount(EffectiveEffectsQuality(), WeatherState.bLow) : 0;
+        const int32 WantedDrops = ResolveDropCount(EffectiveEffectsQuality(), WeatherState.bLow);
         if (WantedDrops != ActiveDropCount) SyncState(*World);
         else PushCameraVelocity(*World);
     }
