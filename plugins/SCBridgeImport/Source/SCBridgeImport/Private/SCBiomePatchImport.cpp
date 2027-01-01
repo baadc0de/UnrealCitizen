@@ -15,12 +15,14 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/MemoryReader.h"
+#include "StaticMeshAttributes.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCBiomePatch, Log, All);
 
 namespace
 {
 constexpr int32 InstanceBytes = 32;
+constexpr uint16 ContactFlag = 1, CoverFlag = 2, RockFlag = 4;
 constexpr int32 GroundCentreStepMm = 1280;
 constexpr double TickBudget = 0.008;
 
@@ -120,12 +122,62 @@ struct FScatter
 {
     TArray<FTransform> Transforms;
     TArray<float> CustomData;
+    TArray<FTransform> Blockers;
 };
 
 struct FKitMesh
 {
     FPartsKey Parts;
     float BaseCm = 0, InvHeightCm = 0;
+    double HeightMm = 0;
+    TSharedPtr<FJsonObject> Record;
+
+    UStaticMesh* BuildContact(UObject* Outer, FString& Error) const
+    {
+        Error = TEXT("invalid biome contact mesh");
+        const TArray<TSharedPtr<FJsonValue>> *Points = nullptr, *Triangles = nullptr;
+        if (!Record->TryGetArrayField(TEXT("points_mm"), Points) || !Record->TryGetArrayField(TEXT("triangles"), Triangles)
+            || Points->IsEmpty() || Triangles->IsEmpty()) return nullptr;
+        FSCDerivedMesh Data;
+        Data.bEnableNanite = false;
+        Data.bHasGeometry = true;
+        FStaticMeshAttributes Attr(Data.Description);
+        Attr.Register();
+        Attr.GetVertexInstanceUVs().SetNumChannels(1);
+        const FPolygonGroupID Slot = Data.Description.CreatePolygonGroup();
+        Attr.GetPolygonGroupMaterialSlotNames()[Slot] = TEXT("Slot_0");
+        Data.MaterialNames.Add(TEXT("Collision"));
+        TArray<FVertexInstanceID> Corners;
+        Corners.Reserve(Points->Num());
+        for (const auto& Point : *Points)
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Row = nullptr;
+            FVector P;
+            if (!Point->TryGetArray(Row) || Row->Num() != 3 || !(*Row)[0]->TryGetNumber(P.X)
+                || !(*Row)[1]->TryGetNumber(P.Y) || !(*Row)[2]->TryGetNumber(P.Z) || P.ContainsNaN()) return nullptr;
+            const auto Vertex = Data.Description.CreateVertex();
+            Attr.GetVertexPositions()[Vertex] = FVector3f(P / 10.);
+            const auto Corner = Data.Description.CreateVertexInstance(Vertex);
+            Attr.GetVertexInstanceNormals()[Corner] = FVector3f::UpVector;
+            Attr.GetVertexInstanceTangents()[Corner] = FVector3f::ForwardVector;
+            Attr.GetVertexInstanceBinormalSigns()[Corner] = 1.f;
+            Corners.Add(Corner);
+        }
+        for (const auto& Triangle : *Triangles)
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Row = nullptr;
+            int32 A, B, C;
+            if (!Triangle->TryGetArray(Row) || Row->Num() != 3 || !(*Row)[0]->TryGetNumber(A)
+                || !(*Row)[1]->TryGetNumber(B) || !(*Row)[2]->TryGetNumber(C) || A == B || A == C || B == C
+                || !Corners.IsValidIndex(A) || !Corners.IsValidIndex(B) || !Corners.IsValidIndex(C)) return nullptr;
+            // The kit uses the rules pack face winding.
+            Data.Description.CreateTriangle(Slot, {Corners[A], Corners[C], Corners[B]});
+        }
+        FSCMeshBuildStats Stats;
+        Error.Reset();
+        if (!FSCMeshes::DeriveCollision(Data, Error)) return nullptr;
+        return FSCMeshes::Instantiate(Data, Outer, NAME_None, true, nullptr, Stats, Error, /*bCoarseProxy*/ true);
+    }
 };
 
 struct FPreparedTile
@@ -217,8 +269,10 @@ struct FBuild
     bool ReadScatter(const FJsonObject& Kit)
     {
         const TArray<TSharedPtr<FJsonValue>> *Rows = nullptr, *Species = nullptr;
+        int32 StandingHeightMm = 0;
         Error = TEXT("invalid biome meshes or scatter records");
-        if (!Kit.TryGetArrayField(TEXT("meshes"), Rows) || !Kit.TryGetArrayField(TEXT("species"), Species)) return false;
+        if (!Kit.TryGetArrayField(TEXT("meshes"), Rows) || !Kit.TryGetArrayField(TEXT("species"), Species)
+            || !Kit.TryGetNumberField(TEXT("standing_height_mm"), StandingHeightMm) || StandingHeightMm <= 0) return false;
         for (const auto& Row : *Rows)
         {
             const auto Object = Row->AsObject();
@@ -229,7 +283,8 @@ struct FBuild
             double BaseMm = 0, TopMm = 0;
             if (!Object->TryGetArrayField(TEXT("min_mm"), Min) || !Object->TryGetArrayField(TEXT("max_mm"), Max) ||
                 Min->Num() != 3 || Max->Num() != 3 || !(*Min)[2]->TryGetNumber(BaseMm) || !(*Max)[2]->TryGetNumber(TopMm)) return false;
-            Meshes.Add({{FName(*Mesh), FName(*Material)}, float(BaseMm / 10.), float(10. / FMath::Max(TopMm - BaseMm, 10.))});
+            const double Height = TopMm - BaseMm;
+            Meshes.Add({{FName(*Mesh), FName(*Material)}, float(BaseMm / 10.), float(10. / FMath::Max(Height, 10.)), Height, Object});
         }
         Living.Init(false, Meshes.Num());
         for (const auto& Row : *Species)
@@ -260,8 +315,11 @@ struct FBuild
             int16 Qx = 0, Qy = 0, Qz = 0, Qw = 0;
             Reader << Mesh << Flags << X << Y << Z << Qx << Qy << Qz << Qw << Scale << Health << Season << PhaseX << PhaseY;
             if (!Meshes.IsValidIndex(Mesh) || Scale == 0) return false;
-            FScatter& Group = Scatter.FindOrAdd({Mesh, Flags & 2});
-            Group.Transforms.Emplace(FQuat(Qx, Qy, Qz, Qw).GetNormalized(), FVector(X, Y, Z) / 10.0, FVector(Scale / 10000.0));
+            FScatter& Group = Scatter.FindOrAdd({Mesh, Flags & CoverFlag});
+            const double Size = Scale / 10000.0;
+            const FTransform& Transform = Group.Transforms.Emplace_GetRef(FQuat(Qx, Qy, Qz, Qw).GetNormalized(), FVector(X, Y, Z) / 10., FVector(Size));
+            if ((Flags & ContactFlag) && !(Flags & CoverFlag) && ((Flags & RockFlag) || Size * Meshes[Mesh].HeightMm >= StandingHeightMm))
+                Group.Blockers.Add(Transform);
             const float Custom[] = {Health / 255.f, Season / 255.f, PhaseX / 65535.f, PhaseY / 65535.f};
             Group.CustomData.Append(Custom, UE_ARRAY_COUNT(Custom));
         }
@@ -278,7 +336,7 @@ public:
         : World(&InWorld), FloorZ(InFloorZ), Cache(MoveTemp(InCache)), BuildId(ArchiveBuild)
     {
         StartTime = FPlatformTime::Seconds();
-        const FString Key = FSCProcessedCache::Key(TEXT("biome-kit-v2-patch-v1-lod2-mip1-shapes|") + BuildId, KeyJson);
+        const FString Key = FSCProcessedCache::Key(TEXT("biome-kit-v2-patch-v1-lod2-cover-mask-contact|") + BuildId, KeyJson);
         Prepare = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Archive, KeyJson, Key, Cache = Cache, Progress = Progress]() -> TSharedPtr<FBuild> {
             auto Data = MakeShared<FBuild>();
             TArray<uint8> Bytes;
@@ -475,6 +533,19 @@ private:
         const auto* Sources = Parts.Find(From.Parts);
         if (!Sources) { Error = TEXT("a biome mesh has no imported draw parts"); return false; }
         const FScatter& Group = Data->Scatter.FindChecked(Key);
+        if (!Group.Blockers.IsEmpty())
+        {
+            UStaticMesh* Mesh = From.BuildContact(Place.Get(), Error);
+            if (!Mesh) return false;
+            auto* Contact = Add<UInstancedStaticMeshComponent>();
+            Contact->ComponentTags.Add(TEXT("SCBiomeContact"));
+            Contact->SetStaticMesh(Mesh);
+            Contact->SetVisibility(false);
+            Contact->SetCollisionProfileName(TEXT("BlockAll"));
+            Contact->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+            Contact->AddInstances(Group.Blockers, false);
+            Contact->RegisterComponent();
+        }
         for (auto* Original : *Sources)
         {
             auto* Component = Add<UInstancedStaticMeshComponent>();

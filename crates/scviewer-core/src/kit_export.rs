@@ -242,8 +242,12 @@ impl Session {
             .iter()
             .map(|f| (f.relative_path.to_ascii_lowercase(), f.bytes.as_slice()))
             .collect();
-        complete_meshes(&mut kit, &files, &actor.stances[uc_pack::actor::STAND])?;
+        let standing = &actor.stances[uc_pack::actor::STAND];
+        complete_meshes(&mut kit, &files, standing)?;
         if patch {
+            kit.standing_height_mm = Some(
+                (standing.height_collider_um + standing.radius_um() + standing.half_segment_um()).div_ceil(1000),
+            );
             kit.omit_billboard_plants();
         }
 
@@ -290,6 +294,11 @@ impl Session {
                 .into_iter()
                 .filter(|f| known.insert(f.relative_path.to_ascii_lowercase())),
         );
+        if patch {
+            let mut detailed = options.clone();
+            detailed.texture_mip = 0;
+            restore_cover_masks(&mut package, &kit, LooseTextures::new(p4k, &detailed))?;
+        }
         kit.missing
             .sort_by(|a, b| (&a.source, &a.field).cmp(&(&b.source, &b.field)));
         kit.missing
@@ -300,6 +309,41 @@ impl Session {
         };
         Ok((package, written))
     }
+}
+
+fn restore_cover_masks(package: &mut DecomposedExport, kit: &Kit, mut textures: LooseTextures<'_>) -> Result<()> {
+    let materials: BTreeSet<_> = kit.cover_meshes()
+        .filter_map(|mesh| kit.meshes[mesh].material_sidecar.as_deref())
+        .collect();
+    let mut replacements = BTreeMap::new();
+    for file in &package.files {
+        if !materials.contains(file.relative_path.as_str()) {
+            continue;
+        }
+        let json: Value = serde_json::from_slice(&file.bytes)?;
+        for material in json["submaterials"].as_array().into_iter().flatten() {
+            if material["shader_family"] != "Vegetation" || !material["alpha_config"]["alpha_test"].as_f64().is_some_and(|v| v > 0.) {
+                continue;
+            }
+            for slot in material["texture_slots"].as_array().into_iter().flatten() {
+                if slot["slot"] == "TexSlot3"
+                    && let (Some(source), Some(path)) = (slot["source_path"].as_str(), slot["export_path"].as_str())
+                    && let Some(full) = textures.picture(source)
+                {
+                    replacements.insert(path.to_owned(), full);
+                }
+            }
+        }
+    }
+    let full: BTreeMap<_, _> = textures.into_files().into_iter().map(|file| (file.relative_path, file.bytes)).collect();
+    for file in &mut package.files {
+        if let Some(bytes) = replacements.get(&file.relative_path).and_then(|path| full.get(path))
+            && bytes.len() > file.bytes.len()
+        {
+            file.bytes.clone_from(bytes);
+        }
+    }
+    Ok(())
 }
 
 fn write_package(

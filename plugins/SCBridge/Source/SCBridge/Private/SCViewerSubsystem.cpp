@@ -703,7 +703,9 @@ void USCViewerSubsystem::RequestEnvironment(const FString& Folder)
         Environment->Destroy(); // a cooked environment leaves with its level
     }
     Environment.Reset();
+    const bool bHadBiome = Outdoors && (Outdoors->IsBiomeReady() || Outdoors->IsBiomeLoading());
     Outdoors.Reset();
+    if (bHadBiome) CollectLater();
     UnloadEnvironmentLevel();
     EnvironmentFolder = Folder.TrimQuotes();
     bEnvironmentPending = !EnvironmentFolder.IsEmpty() && EnvironmentFolder != TEXT("none");
@@ -989,7 +991,12 @@ void USCViewerSubsystem::SetOutdoorsBiome(const FString& Biome)
     {
         OutdoorsBiome = *Choice;
         OutdoorsArchiveGeneration.Reset();
-        if (Outdoors) Outdoors->ClearBiome();
+        if (Outdoors)
+        {
+            const bool bHadBiome = Outdoors->IsBiomeReady() || Outdoors->IsBiomeLoading();
+            Outdoors->ClearBiome();
+            if (bHadBiome) CollectLater();
+        }
         if (ASCViewerPawn* Pawn = GetViewerPawn()) Pawn->SetOrbitObstacle(OrbitObstacle());
     }
     if (!Outdoors) SetEnvironment(FSCOutdoors::Id);

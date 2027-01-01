@@ -166,7 +166,7 @@ The cache budget is **~550–650 MB** for the first 3 biomes and **~0.9–1.1 GB
 
 | Step | Works at runtime | What it needs | Cost measured |
 |---|---|---|---|
-| Static Nanite build | Yes | The viewer's `SCMeshBuilder` builds and installs static meshes in Win64 game targets. Forest plants use triangle Nanite at authored LOD 2, with a height-based bend and leaf hinges from cut alpha cards. Single-quad non-cover variants are omitted from scatter. | 3.27 s on the game thread to build 85 cold mesh assets |
+| Static Nanite build | Yes | The viewer's `SCMeshBuilder` builds and installs static meshes in Win64 game targets. Forest plants use triangle Nanite at authored LOD 2. Each connected cut leaf has one hinge and moves with the bend at that hinge. | 3.27 s on the game thread to build 85 cold mesh assets in the first witness |
 | Skinned Nanite build | Encoder only | `NaniteBuilder` takes bone indices and weights. The valley path needs `USkeletalMesh::Build`, the imported LOD model and the skeletal builder to produce the instancing bone map, fallback and render buffers. A packaged viewer has no equivalent of that pipeline. | No runtime asset build |
 | Assembly parts | Encoder only | `BuildAssemblyPart` accepts prepared geometry and `Build` accepts assembly nodes. The skeletal assembly path needs per-part geometry, material remaps and a common bone map and reference pose. The runtime static wrapper uses individual meshes. | No assembly build |
 | Wind tracks | Playback and blend | The transform provider can allocate and blend tracks at runtime from cooked clips. The valley writes animation data with the editor's animation controller and compresses the clips during prep. | No runtime clip bake |
@@ -174,7 +174,10 @@ The cache budget is **~550–650 MB** for the first 3 biomes and **~0.9–1.1 GB
 | Ground texture arrays | Yes | The importer reads the selected DDS mips, packs smoothness and height, and uploads three transient mipmapped arrays. `M_SC_Ground` reads them with the tile layer atlas. The viewer uses BGRA8 arrays up to 1024². | 0.37 s to prepare three 1024² arrays of four layers |
 | Scatter | Yes | `uc-valley` emits transforms and per-instance data for the core and ring. The importer groups them by kit mesh, material and cover. | 1.84 s to scatter and 6.03 s to forecast cover, for 105,963 instances |
 
-The native forest export took 16.37 s on the shared machine. The 96.6 MiB tar uses the authored LOD 2 and drops one texture mip.
+The first native forest export took 16.37 s on the shared machine. The kit uses authored LOD 2, filters non-cover quad impostors,
+and drops one texture mip. Full-resolution grass coverage masks add 1 MiB to the 96.6 MiB first export.
+The viewer instances the kit's contact shapes for rocks and trunks. Cover and plants shorter than the archive's standing capsule
+are passable. Leaving a biome destroys its terrain and scatter and schedules collection of their transient assets.
 Full-detail plant variants took over 12 s each to build in the editor host. The changed sources compiled individually for the
 Win64 viewer game target. The rendering witness ran in the editor host with `-game`.
 

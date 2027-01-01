@@ -45,6 +45,8 @@ pub(crate) struct Kit {
     pub litter_tint_srgb: Option<[u8; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bedrock_slope_mdeg: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standing_height_mm: Option<u32>,
     #[serde(skip)]
     pub cover_luts: BTreeSet<String>,
     #[serde(skip)]
@@ -80,6 +82,12 @@ pub(crate) struct Ground {
 }
 
 impl Kit {
+    pub(crate) fn cover_meshes(&self) -> impl Iterator<Item = usize> {
+        self.species.iter().flat_map(|species| &species.variants)
+            .filter(|variant| variant.cover && !variant.litter)
+            .map(|variant| variant.mesh)
+    }
+
     fn new(archive: &str, body: &Value) -> Result<Self> {
         let gravity = body
             .pointer("/tSphere/physProperties/fGravity")
@@ -103,6 +111,7 @@ impl Kit {
                 .and_then(Value::as_f64)
                 .filter(|&v| (0.0..=1.0).contains(&v))
                 .map(|v| scaled((1.0 - v).acos().to_degrees(), MM)),
+            standing_height_mm: None,
             cover_luts: BTreeSet::new(),
             litter_luts: BTreeSet::new(),
             missing: Vec::new(),

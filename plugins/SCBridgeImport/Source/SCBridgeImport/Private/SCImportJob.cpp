@@ -1021,7 +1021,7 @@ void FSCImportJob::FState::Begin()
     )
     {
         MeshCacheNamespace = FSCProcessedCache::Key(Options.CacheArchiveBuild, SCProcessedMeshCache::RenderFormat());
-        if (Options.bBiomeKit) MeshCacheNamespace += TEXT("|biome-2");
+        if (Options.bBiomeKit) MeshCacheNamespace += TEXT("|biome-3");
     }
 #if WITH_DEV_AUTOMATION_TESTS
     // Compare the same valid warm packages with and without rebuilding CPU descriptions.

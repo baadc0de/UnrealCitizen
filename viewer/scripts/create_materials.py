@@ -201,24 +201,26 @@ class Graph:
                        transform_source_type=getattr(unreal.MaterialVectorCoordTransformSource, "TRANSFORMSOURCE_" + source),
                        transform_type=getattr(unreal.MaterialVectorCoordTransform, "TRANSFORM_" + target))
 
-    def wind(self, patch=False):
+    def wind(self, patch=False, hinge=None):
         """The one wind function of plants (WIND), as world position offset. It works in the instance's own axes, whose Z is
         the plant's up, so it needs no up of the world and no place in it. A component switches it off with distance
         (WorldPositionOffsetDisableDistance)."""
         self.m.set_editor_property("max_world_position_offset_displacement", WIND_REACH)
-        position = self.node(unreal.MaterialExpressionLocalPosition, local_origin=unreal.LocalPositionOrigin.INSTANCE,
-                             included_offsets=unreal.PositionIncludedOffsets.EXCLUDE_OFFSETS)
+        position = (self.node(unreal.MaterialExpressionLocalPosition, local_origin=unreal.LocalPositionOrigin.INSTANCE,
+                              included_offsets=unreal.PositionIncludedOffsets.EXCLUDE_OFFSETS), "")
         air = self.collection("Wind", of=Graph.wind_collection)
         flexibility, phase = self.channels(2)
         flutter, _ = self.channels(3)
         if patch:
+            if hinge:
+                position = self.sub(position, hinge)
             flexibility = self.custom("return saturate((Position.z - Base) * InvHeight);",
-                                      unreal.CustomMaterialOutputType.CMOT_FLOAT1, Position=(position, ""),
+                                      unreal.CustomMaterialOutputType.CMOT_FLOAT1, Position=position,
                                       Base=self.scalar("PatchBaseCm", 0., "Wind"),
                                       InvHeight=self.scalar("PatchInvHeightCm", 0., "Wind"))
             phase = flutter = self.const(0.)
         offset = self.custom(
-            WIND, unreal.CustomMaterialOutputType.CMOT_FLOAT3, Position=(position, ""),
+            WIND, unreal.CustomMaterialOutputType.CMOT_FLOAT3, Position=position,
             Direction=self.transform(self.op(unreal.MaterialExpressionComponentMask, air, names=("",), r=True, g=True, b=True, a=False),
                                      "WORLD", "INSTANCE"),
             Speed=self.op(unreal.MaterialExpressionComponentMask, air, names=("",), r=False, g=False, b=False, a=True),
@@ -1755,7 +1757,13 @@ def vegetation_master(rigid_leaves=False, patch=False):
         rotated = g.custom(LEAF_TURN, unreal.CustomMaterialOutputType.CMOT_FLOAT3, Vector=arm, Fade=g.const(1), **turn)
         offset = g.transform(g.sub(rotated, arm), "TANGENT", "WORLD")
         if patch:
-            offset = g.add(offset, g.wind(patch=True))
+            # The leaf arm is in mesh centimetres and scatter instances are uniformly scaled.
+            instance_axis = g.transform(g.const3((1., 0., 0.)), "INSTANCE", "WORLD")
+            scale = g.op(unreal.MaterialExpressionLength, instance_axis, names=("",))
+            world_arm = g.mul(g.transform(arm, "TANGENT", "WORLD"), scale)
+            hinge = g.custom("return Encoded >= .5 ? Arm : 0;", unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+                             Encoded=encoded, Arm=g.transform(world_arm, "WORLD", "INSTANCE"))
+            offset = g.add(g.mul(offset, scale), g.wind(patch=True, hinge=hinge))
         g.out(*offset, MP.MP_WORLD_POSITION_OFFSET)
     normal = g.custom(LEAF_NORMAL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, N=normal,
                       Side=(g.node(unreal.MaterialExpressionTwoSidedSign), ""), Flip=g.scalar("FlipBackfaceNormals", 0.0))
