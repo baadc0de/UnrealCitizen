@@ -192,20 +192,29 @@ void BreakingCS(uint3 texel : SV_DispatchThreadID)
     float2 dx = derivative * (ChopAt(p + int2(1, 0), band) - ChopAt(p - int2(1, 0), band));
     float2 dy = derivative * (ChopAt(p + int2(0, 1), band) - ChopAt(p - int2(0, 1), band));
     float front = 0.0;
+    float2 swellLight = 0.0;
     if (band == 0)
     {
         int4 left = int4((p - int2(0, 2)) & int(Mask), band, 0);
         int4 right = int4((p + int2(0, 2)) & int(Mask), band, 0);
-        float height = 0.5 * DisplacementField.Load(int4(texel, 0)).z +
+        float current = DisplacementField.Load(int4(texel, 0)).z;
+        float height = 0.5 * current +
             0.25 * (DisplacementField.Load(left).z + DisplacementField.Load(right).z);
         float crestSlope = 0.5 * slope.x + 0.25 * (SlopeField.Load(left).x + SlopeField.Load(right).x);
         float phase = atan2(-crestSlope / max(PeakWaveNumber, 0.0001), height) - 0.25;
         // Keep the signed phase so the current front can be placed between texels.
         front = phase;
+        if (WriteSurface)
+        {
+            int ahead = int(round(32.0 * GridSize / PatchLength[0]));
+            float next = DisplacementField.Load(int4((p + int2(ahead, 0)) & int(Mask), band, 0)).z;
+            float blocked = smoothstep(0.02, 0.12, (next - current) / 32.0);
+            swellLight = float2(current, blocked * lerp(0.55, 1.0, smoothstep(0.10, 0.95, -current)));
+        }
     }
     float3 value = float3(dx.x, 0.5 * (dx.y + dy.x), dy.y);
     Breaking[texel] = float4(value, front);
-    if (WriteSurface) Surface[texel] = float4(slope, 0, 0);
+    if (WriteSurface) Surface[texel] = float4(slope, swellLight);
 }
 
 Texture2DArray<float4> FineSurface;

@@ -2187,9 +2187,11 @@ def planet_sea_master():
     shelter_rel = g.sub(g.sub(world_no_wpo, origin_hi), origin_lo)
     shelter_tex = (g.node(unreal.MaterialExpressionTextureObject, texture=Graph.shelter_rt, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR), "")
     surface = g.custom(SEA_SURFACE, unreal.CustomMaterialOutputType.CMOT_FLOAT4,
-                       outputs=(("CrestThin", f1), ("TroughLight", f1), ("FoamAlbedo", f1)),
+                       outputs=(("CrestThin", f1), ("TroughLight", f1), ("FoamAlbedo", f1),
+                                ("BubbleWater", f1), ("SunGlitter", f3), ("Reflection", f1)),
                        **body, WindDirection=wind_dir, BandSlope=band_slope, UnresolvedSlope=unresolved,
-                       SurfaceTex=sea_surface, DispTex=displacement, BreakTex=breaking, BubbleTex=bubbles,
+                       SurfaceTex=sea_surface, BreakTex=breaking, BubbleTex=bubbles,
+                       SunDir=sun_dir, SunLux=sun_lux, ViewDirWS=(g.node(unreal.MaterialExpressionCameraVectorWS), ""),
                        FoamMap=foam_map, FoamAnchor=foam_anchor, FoamOffset=foam_offset, FoamAlong=foam_along,
                        FoamAcross=foam_across, FoamOrigins=foam_origins, FoamDrift=foam_drift, FoamMeanCover=foam_cover,
                        TangentX=g.transform(g.const3((1, 0, 0)), "TANGENT", "WORLD"),
@@ -2217,9 +2219,10 @@ def planet_sea_master():
         shore = lerp(shore / 12.92, pow((shore + 0.055) / 1.055, 2.4), step(0.04045, shore));
         float3 openWater = float3(0.008, 0.016, 0.020) + CrestThin * float3(0.002, 0.013, 0.013);
         float3 water = lerp(shore, openWater, smoothstep(0.7, 26.0, Depth)) * TroughLight;
+        water = lerp(water, float3(0.016, 0.043, 0.045) * TroughLight, 0.72 * BubbleWater);
         return lerp(water, FoamAlbedo, Foam);
         """, f3, Depth=depth, Distance=distance, Foam=whitewater, CrestThin=crest_thin,
-        TroughLight=trough_light, FoamAlbedo=(surface[0], "FoamAlbedo"),
+        TroughLight=trough_light, FoamAlbedo=(surface[0], "FoamAlbedo"), BubbleWater=(surface[0], "BubbleWater"),
         Shallow=g.const3(PALETTE["sea_shallow"]), Sand=g.const3(PALETTE["sand"]))
 
     # Backlit thin-crest transmission against the sun (jade-emerald forward scatter, zero at night or away from sun).
@@ -2237,10 +2240,11 @@ def planet_sea_master():
         return float3(0.022, 0.195, 0.140) * scatter * 1000.0;
         """, f3, CrestThin=crest_thin, SunDir=sun_dir, SunLux=sun_lux, UpWS=up_ws, ViewDirWS=view_dir_ws)
 
-    normal = g.custom("return normalize(float3(Slope.xy, 1));", f3, Slope=surface)
-    f0 = g.custom("return float3(0.0204, 0.0204, 0.0204) * lerp(TroughLight, 1.0, Foam);",
-                  f3, TroughLight=trough_light, Foam=whitewater)
-    g.slab(g.conserve(colour, f0), f0, None, part(g, surface, "b"), normal, emissive=crest_scatter)
+    normal = g.custom("return normalize(float3(Slope.xy * (1.0 - 0.48 * Slope.w), 1));", f3, Slope=surface)
+    reflection = (surface[0], "Reflection")
+    f0 = g.mul(g.mul(reflection, trough_light), g.const3((0.0204, 0.0204, 0.0204)))
+    g.slab(g.conserve(colour, f0), f0, reflection, part(g, surface, "b"), normal,
+           emissive=g.add(crest_scatter, (surface[0], "SunGlitter")))
     return g.save()
 
 

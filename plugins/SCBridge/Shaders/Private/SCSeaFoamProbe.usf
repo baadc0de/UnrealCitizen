@@ -19,13 +19,13 @@ void FoamProbeCS(uint3 id : SV_DispatchThreadID)
     float2 farM = driftingM + 2048.0;
     float3 fold = Breaking.SampleLevel(FieldSampler, SCSeaTexel(farM / SCSeaPatchLength[0], 0), 0).xyz;
     float compression = (1.0 - SCSeaJacobian(fold)) / SwellSigma;
-    float2 mapped = SCSeaFoamAmount(Map, FieldSampler, driftingM, Origins, compression, MeanCover, 1.6);
-    float2 far = SCSeaFoamAmount(Map, FieldSampler, farM, Origins, compression, MeanCover, 1.6);
+    float2 mapped = SCSeaFoamAmount(Map, FieldSampler, driftingM, Origins, compression, MeanCover, 1.6).xy;
+    float2 far = SCSeaFoamAmount(Map, FieldSampler, farM, Origins, compression, MeanCover, 1.6).xy;
     float cover = SCSeaShadeFoam(Film, FieldSampler, driftingM, 1.6, mapped).x;
     float farCover = SCSeaShadeFoam(Film, FieldSampler, driftingM + 2048.0, 1.6, far).x;
     float2 coarse = Map.SampleLevel(FieldSampler, float3(frac(SCSeaFoamGrid(driftingM, 1) / SCSeaFoamSide), 1), 0).rg;
     // At this footprint only the extended film octave can resolve a constant amount.
-    float2 wide = SCSeaFoamAmount(Map, FieldSampler, farM, Origins, 1.2, MeanCover, 8.0);
+    float2 wide = SCSeaFoamAmount(Map, FieldSampler, farM, Origins, 1.2, MeanCover, 8.0).xy;
     float wideCover = SCSeaShadeFoam(Film, FieldSampler, farM, 8.0, wide).x;
     Result[id.xy] = float4(cover, farCover, coarse.x + coarse.y, wideCover);
 }

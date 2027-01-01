@@ -98,14 +98,14 @@ void CheckFoam(FAutomationTestBase& Test, const TArray<FFloat16Color>& Pixels, c
     Test.AddInfo(FString::Printf(TEXT("Wind %g m/s: map foam %.2f%%, beyond the map %.2f%%"), State.WindMps, 100.0 * Map, 100.0 * Far));
     if (State.WindMps >= 18.f)
     {
-        Test.TestTrue(TEXT("storm foam covers 8 to 11 percent inside and outside the map"),
-            Map >= 0.08 && Map <= 0.11 && Far >= 0.08 && Far <= 0.11);
+        Test.TestTrue(TEXT("storm foam covers 8 to 10 percent inside and outside the map"),
+            Map >= 0.08 && Map <= 0.10 && Far >= 0.08 && Far <= 0.10);
         const double WideVariance = WideSquared / Pixels.Num() - FMath::Square(Wide / Pixels.Num());
         Test.TestTrue(TEXT("the far film breaks up a resolved constant swell patch"), WideVariance > 0.0025);
     }
     else if (State.WindMps >= 12.f)
-        Test.TestTrue(TEXT("strong breeze foam covers 2 to 4 percent inside and outside the map"),
-            Map >= 0.02 && Map <= 0.04 && Far >= 0.02 && Far <= 0.04);
+        Test.TestTrue(TEXT("strong breeze foam covers 2 to 3 percent inside and outside the map"),
+            Map >= 0.02 && Map <= 0.03 && Far >= 0.02 && Far <= 0.03);
     Test.TestTrue(TEXT("distant cover agrees with the clipmap within two percentage points"), FMath::Abs(Map - Far) < 0.02);
 }
 

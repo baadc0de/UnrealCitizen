@@ -56,9 +56,11 @@ Brief for waves, lasting crest foam, shorelines, engine wash and ship wakes on o
    estimates where the crest passed between them. The map and its body-space frame are available to later foam writers.
    The surface blends coverage over a third of each level before dissolving it. Beyond the map, resolved swells shape the cover.
    A ranked bubble texture in the drifting frame uses three near scales and a 32 m octave for distant crests. Subpixel bubbles
-   contribute fractional cover. Dense foam has lower reflectance so it retains interior detail. Calm or unseen seas skip the map.
-   The optical model keeps resolved swell slopes in the normal and unresolved slope energy in roughness. The deep water tint
-   is dark, troughs lose some reflected light, and thin crests transmit light. The sky shelter texture masks rain ripples.
+   contribute fractional cover. Lace has partial opacity, and the slow channel also tints water under a thin film with submerged bubbles.
+   Dense foam remains matte. Calm or unseen seas skip the map.
+   Resolved slopes tilt the surface normal. For elevated views a Gaussian slope distribution and body-fixed glints replace most
+   of the broad sun lobe, with unresolved slopes setting its width. The deep water tint is dark, troughs lose some reflected
+   light, and thin crests transmit light. The sky shelter texture masks rain ripples.
 3. **Shore.** Damp waves and add quartic shore foam from vertex depth (`UCPlanetSea.cpp` RG, `1/32 m` steps). On gentle beaches (depth
    and its gradient), add a thin run-up sheet with a foam edge moving up and back with the tick; a wet band in `MF_SC_WeatherSurface`
    (`M_SC_Ground`) stays dark behind it and dries. Steep shores skip run-up for a rising/falling foam line. Rock spray waits for the film.
