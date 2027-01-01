@@ -11,7 +11,7 @@ namespace SCTreeSkeleton { struct FTree; }
 class SCBRIDGEIMPORT_API FSCMeshImporter
 {
 public:
-    enum class ELeafTurn { None, Crown, Stalk, Legacy, LegacyStalk };
+    enum class ELeafTurn { None, Crown, Stalk, Legacy, LegacyStalk, Patch };
     static constexpr uint32 DerivedFormatVersion = 4;
     static int32 LeafOutlineVersion();
     static bool Derive(const FSCPackageSource& Source, const FString& Path, FSCDerivedMesh& Out, FString& Error,

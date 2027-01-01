@@ -47,6 +47,14 @@ struct Manifest {
     files: BTreeMap<&'static str, String>,
 }
 
+impl Manifest {
+    fn write(mut self, files: &mut BTreeMap<&'static str, Vec<u8>>) -> Result<()> {
+        self.files.extend(files.iter().map(|(&name, bytes)| (name, blake3::hash(bytes).to_hex().to_string())));
+        files.insert("valley.json", serde_json::to_vec_pretty(&self)?);
+        Ok(())
+    }
+}
+
 #[derive(Serialize)]
 struct TileRow {
     grid: Grid,
@@ -138,6 +146,16 @@ impl Valley {
         self.bake_layout(scenario_id, FULL)
     }
 
+    /// Render inputs for the viewer. It needs no rules pack or contact proxies.
+    pub fn bake_patch(
+        &self,
+        progress: impl FnMut(f32, &str) -> Result<()>,
+    ) -> Result<BTreeMap<&'static str, Vec<u8>>> {
+        let (manifest, mut files, _) = self.bake_files(FULL, false, progress)?;
+        manifest.write(&mut files)?;
+        Ok(files)
+    }
+
     /// A tile can be baked independently, including shade and blocker checks on its neighbours.
     pub fn bake_tile(&self, grid: Grid, ix: i32, iy: i32) -> Result<Tile> {
         let terrain = Terrain::new(&self.key, &self.kit, FULL);
@@ -146,12 +164,13 @@ impl Valley {
             "no {} tile ({ix}, {iy})",
             grid.name()
         );
-        self.tile(&mut Placement::new(terrain, &self.kit), grid, ix, iy)
+        let mut placement = Placement::new(terrain, &self.kit);
+        let instances = placement.tile(grid, ix, iy)?;
+        self.contact_tile(&placement.terrain, grid, ix, iy, instances)
     }
 
-    fn tile(&self, placement: &mut Placement, grid: Grid, ix: i32, iy: i32) -> Result<Tile> {
-        let instances = placement.tile(grid, ix, iy)?;
-        let deck = deck(&placement.terrain, grid, ix, iy);
+    fn contact_tile(&self, terrain: &Terrain<'_>, grid: Grid, ix: i32, iy: i32, instances: Vec<Instance>) -> Result<Tile> {
+        let deck = deck(terrain, grid, ix, iy);
         let mut solids = Vec::new();
         for (i, &instance) in instances.iter().enumerate() {
             let triangles = instance.contact(&self.kit.meshes[usize::from(instance.mesh)])?;
@@ -171,6 +190,22 @@ impl Valley {
             !scenario_id.trim().is_empty(),
             "the valley needs a scenario id"
         );
+        let (mut manifest, mut files, objects) = self.bake_files(specs, true, |_, _| Ok(()))?;
+        let bundle = bundle(format!("{scenario_id}.valley"), self.kit.gravity_um_s2, objects);
+        let pack = bundle.encode()?;
+        let pack_digest = blake3::Hash::from_bytes(pack[pack.len() - 32..].try_into()?);
+        manifest.files.insert("env.ucpack", blake3::hash(&pack).to_hex().to_string());
+        manifest.write(&mut files)?;
+        Ok(Output { pack, pack_digest, files })
+    }
+
+    fn bake_files(
+        &self,
+        specs: [Spec; 2],
+        with_contact: bool,
+        mut progress: impl FnMut(f32, &str) -> Result<()>,
+    ) -> Result<(Manifest, BTreeMap<&'static str, Vec<u8>>, Vec<Object>)> {
+        progress(0.0, "Baking terrain")?;
         let mut terrain = Terrain::new(&self.key, &self.kit, specs);
         terrain.cache_heights();
         let mut files = BTreeMap::new();
@@ -198,55 +233,44 @@ impl Valley {
         let mut instances = Vec::new();
         let mut tiles = Vec::new();
         let mut triangles = 0;
+        let rows: i32 = specs.iter().map(|spec| spec.tile_count()).sum();
+        let mut row_number = 0;
         for grid in Grid::ALL {
             let n = placement.terrain.spec(grid).tile_count();
             for iy in 0..n {
+                progress(0.2 + 0.6 * row_number as f32 / rows as f32, "Scattering plants and rocks")?;
+                row_number += 1;
                 for ix in 0..n {
                     if !placement.terrain.has_tile(grid, ix, iy) {
                         continue;
                     }
-                    let tile = self.tile(&mut placement, grid, ix, iy)?;
-                    let row = TileRow {
-                        grid,
-                        ix,
-                        iy,
-                        first: instances.len() / 32,
-                        count: tile.instances.len(),
-                    };
-                    triangles += tile.deck.len()
-                        + tile
-                            .solids
-                            .iter()
-                            .map(|(_, _, faces)| faces.len())
-                            .sum::<usize>();
-                    ensure!(
-                        triangles <= 1 << 24,
-                        "valley exceeds the environment contact triangle limit"
-                    );
-                    tile.append_instances(&mut instances);
-                    tile.append_contact(&mut contact);
-                    tile.into_objects(&row, &mut objects);
+                    let placed = placement.tile(grid, ix, iy)?;
+                    let row = TileRow { grid, ix, iy, first: instances.len() / 32, count: placed.len() };
+                    for &item in &placed {
+                        item.append(&mut instances);
+                    }
+                    if with_contact {
+                        let tile = self.contact_tile(&placement.terrain, grid, ix, iy, placed)?;
+                        triangles += tile.deck.len()
+                            + tile.solids.iter().map(|(_, _, faces)| faces.len()).sum::<usize>();
+                        ensure!(triangles <= 1 << 24, "valley exceeds the environment contact triangle limit");
+                        tile.append_contact(&mut contact);
+                        tile.into_objects(&row, &mut objects);
+                    }
                     tiles.push(row);
                 }
             }
         }
         for (name, bytes) in ["cover_core.bin", "cover_ring.bin", "cover_far.bin"]
             .into_iter()
-            .zip(placement.bake_cover()?)
+            .zip(placement.bake_cover(with_contact, |fraction| progress(0.8 + 0.2 * fraction, "Baking ground cover"))?)
         {
             files.insert(name, bytes);
         }
-        files.insert("contact.bin", contact);
+        if with_contact {
+            files.insert("contact.bin", contact);
+        }
         files.insert("instances.bin", instances);
-        let id = format!("{scenario_id}.valley");
-        let bundle = bundle(id, self.kit.gravity_um_s2, objects);
-        let pack = bundle.encode()?;
-        let pack_digest = blake3::Hash::from_bytes(pack[pack.len() - 32..].try_into()?);
-        let mut digests: BTreeMap<_, _> = files
-            .iter()
-            .map(|(&name, bytes)| (name, blake3::hash(bytes).to_hex().to_string()))
-            .collect();
-        digests.insert("env.ucpack", blake3::hash(&pack).to_hex().to_string());
         let manifest = Manifest {
             version: 1,
             kit: self.kit_digest.to_hex().to_string(),
@@ -255,14 +279,10 @@ impl Valley {
             far: placement.terrain.spec(Grid::Far),
             ground,
             tiles,
-            files: digests,
+            files: BTreeMap::new(),
         };
-        files.insert("valley.json", serde_json::to_vec_pretty(&manifest)?);
-        Ok(Output {
-            pack,
-            pack_digest,
-            files,
-        })
+        progress(1.0, "Baking ground cover")?;
+        Ok((manifest, files, objects))
     }
 }
 

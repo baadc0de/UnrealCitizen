@@ -203,25 +203,36 @@ class Graph:
                        transform_source_type=getattr(unreal.MaterialVectorCoordTransformSource, "TRANSFORMSOURCE_" + source),
                        transform_type=getattr(unreal.MaterialVectorCoordTransform, "TRANSFORM_" + target))
 
-    def wind(self):
+    def wind(self, patch=False, hinge=None):
         """The one wind function of plants (WIND), as world position offset. It works in the instance's own axes, whose Z is
         the plant's up, so it needs no up of the world and no place in it. A component switches it off with distance
         (WorldPositionOffsetDisableDistance)."""
         self.m.set_editor_property("max_world_position_offset_displacement", WIND_REACH)
-        position = self.node(unreal.MaterialExpressionLocalPosition, local_origin=unreal.LocalPositionOrigin.INSTANCE,
-                             included_offsets=unreal.PositionIncludedOffsets.EXCLUDE_OFFSETS)
+        position = (self.node(unreal.MaterialExpressionLocalPosition, local_origin=unreal.LocalPositionOrigin.INSTANCE,
+                              included_offsets=unreal.PositionIncludedOffsets.EXCLUDE_OFFSETS), "")
         air = self.collection("Wind", of=Graph.wind_collection)
         flexibility, phase = self.channels(2)
         flutter, _ = self.channels(3)
+        if patch:
+            if hinge:
+                position = self.sub(position, hinge)
+            flexibility = self.custom("return saturate((Position.z - Base) * InvHeight);",
+                                      unreal.CustomMaterialOutputType.CMOT_FLOAT1, Position=position,
+                                      Base=self.scalar("PatchBaseCm", 0., "Wind"),
+                                      InvHeight=self.scalar("PatchInvHeightCm", 0., "Wind"))
+            phase = flutter = self.const(0.)
         offset = self.custom(
-            WIND, unreal.CustomMaterialOutputType.CMOT_FLOAT3, Position=(position, ""),
+            WIND, unreal.CustomMaterialOutputType.CMOT_FLOAT3, Position=position,
             Direction=self.transform(self.op(unreal.MaterialExpressionComponentMask, air, names=("",), r=True, g=True, b=True, a=False),
                                      "WORLD", "INSTANCE"),
             Speed=self.op(unreal.MaterialExpressionComponentMask, air, names=("",), r=False, g=False, b=False, a=True),
             Flexibility=flexibility, Phase=phase, Flutter=flutter, PhaseX=self.instance(2, 0.0), PhaseY=self.instance(3, 0.0),
             Time=(self.node(unreal.MaterialExpressionTime), ""),
             **{name: self.scalar("Wind_" + name, value, "Wind") for name, value in WIND_PARAMETERS.items()})
-        self.out(*self.transform(offset, "INSTANCE", "WORLD"), MP.MP_WORLD_POSITION_OFFSET)
+        world = self.transform(offset, "INSTANCE", "WORLD")
+        if patch:
+            return world
+        self.out(*world, MP.MP_WORLD_POSITION_OFFSET)
 
     def detail(self, name, uv, bump, diffuse, gloss, group):
         """The game's detail map: R colour, G and A normal, B gloss, each about its middle. Returns the detail normal and
@@ -1687,14 +1698,15 @@ v = float3(c.y * v.x + s.y * v.z, v.y, -s.y * v.x + c.y * v.z);
 return float3(c.z * v.x - s.z * v.y, s.z * v.x + c.z * v.y, v.z);"""
 
 
-def vegetation_master(rigid_leaves=False):
+def vegetation_master(rigid_leaves=False, patch=False):
     """M_SC_Vegetation: leaves and grass, and parts of other families that bend in the wind (no table, no transmission).
 
     Colour = the table (DiffuseMap with UseColorLookup) at the instance's season and the row of ColorIndexMap, dying to healthy
     by the instance's health, x the index map's brightness; without a table DiffuseMap is a plain picture. Lit through the
     leaf from behind: Substrate's two-sided wrap, whose light is SubsurfaceMap R x TransmittanceColorMultiplier x albedo.
     """
-    g = Graph("M_SC_Vegetation_LeafTurn" if rigid_leaves else "M_SC_Vegetation",
+    name = "M_SC_Vegetation_Patch" if patch else "M_SC_Vegetation_LeafTurn" if rigid_leaves else "M_SC_Vegetation"
+    g = Graph(name,
               unreal.BlendMode.BLEND_OPAQUE, nanite=True)
     if rigid_leaves:
         g.m.set_editor_property("two_sided", True)
@@ -1745,7 +1757,16 @@ def vegetation_master(rigid_leaves=False):
         arm = g.op(unreal.MaterialExpressionAppendVector,
                    g.op(unreal.MaterialExpressionAppendVector, along, across), depth_in_blade)
         rotated = g.custom(LEAF_TURN, unreal.CustomMaterialOutputType.CMOT_FLOAT3, Vector=arm, Fade=g.const(1), **turn)
-        g.out(*g.transform(g.sub(rotated, arm), "TANGENT", "WORLD"), MP.MP_WORLD_POSITION_OFFSET)
+        offset = g.transform(g.sub(rotated, arm), "TANGENT", "WORLD")
+        if patch:
+            # The leaf arm is in mesh centimetres and scatter instances are uniformly scaled.
+            instance_axis = g.transform(g.const3((1., 0., 0.)), "INSTANCE", "WORLD")
+            scale = g.op(unreal.MaterialExpressionLength, instance_axis, names=("",))
+            world_arm = g.mul(g.transform(arm, "TANGENT", "WORLD"), scale)
+            hinge = g.custom("return Encoded >= .5 ? Arm : 0;", unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+                             Encoded=encoded, Arm=g.transform(world_arm, "WORLD", "INSTANCE"))
+            offset = g.add(g.mul(offset, scale), g.wind(patch=True, hinge=hinge))
+        g.out(*offset, MP.MP_WORLD_POSITION_OFFSET)
     normal = g.custom(LEAF_NORMAL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, N=normal,
                       Side=(g.node(unreal.MaterialExpressionTwoSidedSign), ""), Flip=g.scalar("FlipBackfaceNormals", 0.0))
     lit = g.saturate(g.mul(albedo, detail_c))
@@ -2370,7 +2391,7 @@ KEEP = {"M_SC_LightFunction.uasset", "M_SC_Cloud.uasset", "T_SC_CloudBroken.uass
 SUFFIXES = ("", "_Masked", "_TwoSided", "_Masked_TwoSided")
 AGAIN = {f"{stem}{suffix}.uasset" for name in ONLY for stem in (name, "MI" + name[1:]) for suffix in SUFFIXES}
 WEATHER_MASTERS = frozenset((
-    "M_SC_Outdoors", "M_SC_Ground", "M_SC_Vegetation", "M_SC_Vegetation_LeafTurn", "M_SC_Organic", "M_SC_Organic_Wind",
+    "M_SC_Outdoors", "M_SC_Ground", "M_SC_Vegetation", "M_SC_Vegetation_LeafTurn", "M_SC_Vegetation_Patch", "M_SC_Organic", "M_SC_Organic_Wind",
     "M_SC_Layered", "M_SC_HardSurface", "M_SC_Illum", "M_SC_Illum_Blend", "M_SC_Fallback",
     "M_SC_MeshDecal", "M_SC_MeshDecal_Relief",
 ))
@@ -3390,6 +3411,7 @@ MASTERS = {
     "M_SC_Particle_Distortion": lambda n: distortion_master(),
     "M_SC_Vegetation": lambda n: variants(vegetation_master()),
     "M_SC_Vegetation_LeafTurn": lambda n: vegetation_master(rigid_leaves=True),
+    "M_SC_Vegetation_Patch": lambda n: vegetation_master(rigid_leaves=True, patch=True),
     "M_SC_Organic": lambda n: variants(organic_master(n, False), SIDED),
     "M_SC_Organic_Wind": lambda n: variants(organic_master(n, True), SIDED),
     "M_SC_Ground": lambda n: variants(ground_master(), SIDED),

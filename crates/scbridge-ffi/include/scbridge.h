@@ -368,6 +368,17 @@ enum sc_status sc_export_kit(struct sc_handle *h,
                              struct sc_blob *out_tar);
 
 /*
+ Export one climate's kit and its deterministic viewer patch as a decomposed tar.
+ `key_json` is a climate kit key or a viewer preset `{ "biome": "forest", "seed": 1 }`.
+ Same callback, cancellation and ownership rules as sc_export_kit.
+ */
+enum sc_status sc_export_biome_patch(struct sc_handle *h,
+                                     const char *key_json,
+                                     sc_progress_cb progress,
+                                     void *user,
+                                     struct sc_blob *out_tar);
+
+/*
  Borrowed error, valid until the next status-returning call on this handle or close.
  NULL handle reads thread-local open/argument errors, valid until the next call
  on this thread other than sc_last_error. Never free this pointer.

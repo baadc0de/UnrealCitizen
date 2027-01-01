@@ -2,7 +2,11 @@
 // under the sky (FSCSky). A viewer choice, not game data.
 #pragma once
 #include "CoreMinimal.h"
+#include "UObject/WeakObjectPtr.h"
 #include "SCSky.h"
+class ISCArchive;
+class ISCBiomePatch;
+class ISCProcessedCache;
 
 class SCBRIDGE_API FSCOutdoors
 {
@@ -38,21 +42,35 @@ public:
     static FVector ToSun(float Height, float Heading);
     static const TCHAR* WeatherId(ESCSkyWeather Weather);
     static TOptional<ESCSkyWeather> ParseWeather(const FString& Name);
+    static TOptional<FString> ParseBiome(const FString& Name);
+    static FRotator SunAtHour(double Hour);
 
     ~FSCOutdoors() { Leave(); }
     void Enter(UWorld& World, double FloorZ);
     void SetSun(float Height, float Heading);
     void SetWeather(ESCSkyWeather Weather, bool bLow, TOptional<double> CloudTime = {});
     void UpdateView(const FVector& Position, bool bImmediateShelter = false);
+    void StartBiome(const FString& Biome, const FString& ArchiveBuild, TSharedRef<ISCArchive, ESPMode::ThreadSafe> Archive,
+        TSharedPtr<ISCProcessedCache, ESPMode::ThreadSafe> Cache);
+    void TickBiome();
+    void ClearBiome();
+    bool IsBiomeLoading() const { return BiomePatch.IsValid() && !bBiomeFinished; }
+    bool IsBiomeReady() const;
+    float GetBiomeProgress() const;
+    FString GetBiomePhase() const;
     void Leave();
-    AActor* GetGround() const { return Ground.Get(); }
+    AActor* GetGround() const;
     const FSCSky& GetSky() const { return Sky; }
     float GetWetness() const { return SkyState.Weather.Wetness; }
     float GetDrying() const { return SkyState.Weather.Drying; }
 
 private:
+    friend class FSCBiomePatchTeardownTest;
     FSCSky Sky;
     FSCSkyState SkyState;
     TWeakObjectPtr<AActor> Ground;
+    TSharedPtr<ISCBiomePatch> BiomePatch;
+    bool bBiomeFinished = false;
+    double FloorHeight = 0;
     double LastWeatherTimeSec = -1.0;
 };

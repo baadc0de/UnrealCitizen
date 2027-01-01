@@ -545,29 +545,62 @@ pub unsafe extern "C" fn sc_export_kit(
             if socpak.is_empty() {
                 return Err(boundary::Failure::invalid("empty body archive path"));
             }
-            let h = handle(h)?;
-            let user_address = user as usize;
-            let cancel = CancelToken::default();
-            let callback_cancel = cancel.clone();
-            h.session.set_progress_callback(progress.map(|cb| {
-                Arc::new(move |fraction: f32, phase: &str| {
-                    let phase = cstring(phase);
-                    if cb(phase.as_ptr(), (fraction.clamp(0.0, 1.0) * 1000.0) as u64, 1000, user_address as *mut c_void) != 0 {
-                        callback_cancel.cancel();
-                    }
-                }) as scviewer_core::ProgressCallback
-            }));
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                h.session.export_body_kit_mem(socpak, Some(&cancel))
-            }));
-            h.session.set_progress_callback(None);
-            match result {
-                Ok(bytes) => into_blob(out, bytes?),
-                Err(payload) => std::panic::resume_unwind(payload),
-            }
-            Ok(())
+            export_kit_package(&mut handle(h)?.session, progress, user, out, |session, cancel| {
+                session.export_body_kit_mem(socpak, Some(cancel))
+            })
         })
     }
+}
+
+/// Export one climate's kit and its deterministic viewer patch as a decomposed tar.
+/// `key_json` is a climate kit key or a viewer preset `{ "biome": "forest", "seed": 1 }`.
+/// Same callback, cancellation and ownership rules as sc_export_kit.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sc_export_biome_patch(
+    h: *mut sc_handle,
+    key_json: *const c_char,
+    progress: sc_progress_cb,
+    user: *mut c_void,
+    out_tar: *mut sc_blob,
+) -> sc_status {
+    unsafe {
+        run(h, || {
+            let out = output(out_tar, sc_blob::default())?;
+            let key = serde_json::from_str(string(key_json)?)
+                .map_err(|error| boundary::Failure::invalid(&format!("biome key: {error}")))?;
+            export_kit_package(&mut handle(h)?.session, progress, user, out, |session, cancel| {
+                session.export_biome_patch_mem(key, Some(cancel))
+            })
+        })
+    }
+}
+
+fn export_kit_package(
+    session: &mut Session,
+    progress: sc_progress_cb,
+    user: *mut c_void,
+    out: &mut sc_blob,
+    export: impl FnOnce(&Session, &CancelToken) -> anyhow::Result<Vec<u8>>,
+) -> boundary::Result<()> {
+    let user_address = user as usize;
+    let cancel = CancelToken::default();
+    let callback_cancel = cancel.clone();
+    session.set_progress_callback(progress.map(|cb| {
+        Arc::new(move |fraction: f32, phase: &str| {
+            let phase = cstring(phase);
+            let current = (fraction.clamp(0.0, 1.0) * 1000.0) as u64;
+            if unsafe { cb(phase.as_ptr(), current, 1000, user_address as *mut c_void) } != 0 {
+                callback_cancel.cancel();
+            }
+        }) as scviewer_core::ProgressCallback
+    }));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| export(session, &cancel)));
+    session.set_progress_callback(None);
+    match result {
+        Ok(bytes) => into_blob(out, bytes?),
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+    Ok(())
 }
 
 /// Borrowed error, valid until the next status-returning call on this handle or close.

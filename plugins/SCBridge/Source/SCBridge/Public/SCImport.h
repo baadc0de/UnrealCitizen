@@ -11,6 +11,8 @@ class UTexture2D;
 class UWorld;
 class ISCProcessedCache;
 class ISCGeometryStreaming;
+class ISCArchive;
+class ISCBiomePatch;
 
 /** What a finished import built (meshes, rigs and their collision data, clips, textures, material instances, the
  *  assembly inputs), kept to assemble more actors of the same package (FSCImportOptions::bRetainAssets). Opaque; it
@@ -60,6 +62,8 @@ struct SCBRIDGE_API FSCImportOptions
     bool bRigSkinnedMeshes = false;
     /** false: clip sidecars are not read or bound (player kits sample body clips themselves). */
     bool bImportClips = true;
+    /** A generated place instances its kit parts by mesh and material, with triangle Nanite for material wind. */
+    bool bBiomeKit = false;
     /** Environments: placements drawn only with VFX shaders (e.g. a hangar's landing hologram) are runtime state
      *  effects in the game (shown while a ship is delivered); they are not placed. */
     bool bHideEffectOnlyPlacements = false;
@@ -174,6 +178,9 @@ public:
                                             TSharedPtr<const FSCPackageSource> SourceOwner = nullptr) = 0;
     /** Another actor assembled from a finished import's retained assets (no deriving or building again). */
     virtual TSharedPtr<ISCImportJob> NewJob(TSharedRef<FSCImportedAssets> Assets, FSCImportOptions Options) = 0;
+    virtual TSharedPtr<ISCBiomePatch> NewBiomePatch(UWorld& World, double FloorZ, const FString& KeyJson,
+        const FString& ArchiveBuild, TSharedRef<ISCArchive, ESPMode::ThreadSafe> Archive,
+        TSharedPtr<ISCProcessedCache, ESPMode::ThreadSafe> Cache) = 0;
     /** UObjects a retained asset set holds (for release logs). */
     virtual int32 CountRetainedObjects(const FSCImportedAssets& Assets) const = 0;
     /** The processed-asset cache at Root, capped at CapBytes. */

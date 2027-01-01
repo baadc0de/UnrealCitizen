@@ -1181,9 +1181,10 @@ bool FSCMaterialBuilder::DescribeGround(const FString& KitJson, const FString& V
     Out.Name = TEXT("ValleyGround");
     Out.Master = ESCMaster::Ground;
     const FObj Kit = Parse(KitJson);
-    if (!Kit || !Kit->HasTypedField<EJson::Number>(TEXT("version")) || Kit->GetNumberField(TEXT("version")) != 1.0)
+    const double KitVersion = Num(Kit, TEXT("version"), 0.0);
+    if (KitVersion != 1.0 && KitVersion != 2.0)
     {
-        OutError = TEXT("kit.json: only ground kit version 1 is supported");
+        OutError = TEXT("kit.json: unsupported ground kit version");
         return false;
     }
     const FObj Valley = Parse(ValleyJson);

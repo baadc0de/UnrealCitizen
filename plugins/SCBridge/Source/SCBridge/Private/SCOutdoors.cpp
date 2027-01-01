@@ -24,7 +24,9 @@ constexpr float WeatherExposureBias[] = {0, 0, -0.65f, -1.65f};
 
 bool FSCOutdoors::IsListed()
 {
-    return bReleased || FParse::Param(FCommandLine::Get(), TEXT("SCOutdoors"));
+    FString Biome;
+    return bReleased || FParse::Param(FCommandLine::Get(), TEXT("SCOutdoors")) ||
+        (FParse::Value(FCommandLine::Get(), TEXT("SCOutdoors="), Biome) && ParseBiome(Biome).IsSet());
 }
 bool FSCOutdoors::Is(const FString& Environment)
 {
@@ -75,6 +77,7 @@ TOptional<ESCSkyWeather> FSCOutdoors::ParseWeather(const FString& Name)
 void FSCOutdoors::Enter(UWorld& World, double FloorZ)
 {
     Leave();
+    FloorHeight = FloorZ;
     // The air's bottom sphere lies 1 m under the lowest drawn square (docs/07-sky-and-weather.md section 8).
     double MaxBelowCm = 0;
     for (const FSquare& S : Squares) MaxBelowCm = FMath::Max(MaxBelowCm, S.BelowCm);
@@ -197,6 +200,7 @@ void FSCOutdoors::UpdateView(const FVector& Position, bool bImmediateShelter)
 
 void FSCOutdoors::Leave()
 {
+    ClearBiome();
     if (AActor* Actor = Ground.Get(); Actor && Actor->GetWorld() && !Actor->GetWorld()->bIsTearingDown) Actor->Destroy();
     Ground.Reset();
     Sky.Remove();

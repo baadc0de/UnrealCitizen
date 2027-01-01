@@ -181,6 +181,8 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     // the saved choice.
     FString EnvironmentArg;
     if (FParse::Value(FCommandLine::Get(), TEXT("SCEnvironment="), EnvironmentArg)) SetEnvironment(EnvironmentArg);
+    else if (FParse::Value(FCommandLine::Get(), TEXT("SCOutdoors="), EnvironmentArg) && FSCOutdoors::ParseBiome(EnvironmentArg))
+        SetOutdoorsBiome(EnvironmentArg);
     else if (!FParse::Param(FCommandLine::Get(), TEXT("SCDefaults"))) SetEnvironment(FSCOutdoors::Restorable(USCViewerSettings::Get()->Environment, FSCOutdoors::IsListed()), true);
     // A rooted object nested under a world asserts in UWorld::MarkObjectsPendingKill when that world is torn down (travel,
     // end of play: MarkAsGarbage checks !IsRooted), and the assertion does not name it. Name each one first: when the
@@ -276,6 +278,7 @@ void USCViewerSubsystem::Deinitialize()
     FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
     SCLook::EndRunQuality();
     Automation.Reset();
+    Outdoors.Reset();
     if (ExportProgress) ExportProgress->RequestCancel();
     if (ExportTask.IsValid()) ExportTask.Wait();
     if (ParseTask.IsValid()) ParseTask.Wait();
@@ -701,7 +704,9 @@ void USCViewerSubsystem::RequestEnvironment(const FString& Folder)
         Environment->Destroy(); // a cooked environment leaves with its level
     }
     Environment.Reset();
+    const bool bHadBiome = Outdoors && (Outdoors->IsBiomeReady() || Outdoors->IsBiomeLoading());
     Outdoors.Reset();
+    if (bHadBiome && GEngine) GEngine->ForceGarbageCollection(/*bFullPurge=*/true);
     UnloadEnvironmentLevel();
     EnvironmentFolder = Folder.TrimQuotes();
     bEnvironmentPending = !EnvironmentFolder.IsEmpty() && EnvironmentFolder != TEXT("none");
@@ -970,12 +975,57 @@ void USCViewerSubsystem::StepOutdoors()
     if (bSpace) SetSpace(false);
     ShowMapHangar(false);
     Outdoors = MakeShared<FSCOutdoors>();
+    OutdoorsArchiveGeneration.Reset();
     Outdoors->Enter(*World, ViewerFloorZ);
     const USCViewerSettings* Settings = USCViewerSettings::Get();
     SetSun(Settings->SunHeight, Settings->SunHeading, false);
     SetWeather(FSCOutdoors::ParseWeather(Settings->OutdoorsWeather).Get(ESCSkyWeather::Clear), Settings->bLowCloudQuality, false);
     SCLook::UpdateShortRangeAO(World);
     if (ASCViewerPawn* Pawn = GetViewerPawn()) Pawn->SetOrbitObstacle(OrbitObstacle());
+}
+
+void USCViewerSubsystem::SetOutdoorsBiome(const FString& Biome)
+{
+    const auto Choice = FSCOutdoors::ParseBiome(Biome);
+    if (!Choice || !FSCOutdoors::IsOpen()) return;
+    if (OutdoorsBiome != *Choice)
+    {
+        OutdoorsBiome = *Choice;
+        OutdoorsArchiveGeneration.Reset();
+        if (Outdoors)
+        {
+            const bool bHadBiome = Outdoors->IsBiomeReady() || Outdoors->IsBiomeLoading();
+            Outdoors->ClearBiome();
+            if (bHadBiome && GEngine) GEngine->ForceGarbageCollection(/*bFullPurge=*/true);
+        }
+        if (ASCViewerPawn* Pawn = GetViewerPawn()) Pawn->SetOrbitObstacle(OrbitObstacle());
+    }
+    if (!Outdoors) SetEnvironment(FSCOutdoors::Id);
+}
+
+FString USCViewerSubsystem::GetActiveOutdoorsBiome() const
+{
+    if (!Outdoors) return {};
+    return Outdoors->IsBiomeReady() ? OutdoorsBiome : FString(TEXT("plain"));
+}
+
+void USCViewerSubsystem::StepOutdoorsBiome()
+{
+    if (!Outdoors || OutdoorsBiome == TEXT("plain")) return;
+    AActor* Before = Outdoors->GetGround();
+    if (OutdoorsArchiveGeneration && *OutdoorsArchiveGeneration != ArchiveGeneration)
+    {
+        Outdoors->ClearBiome();
+        OutdoorsArchiveGeneration.Reset();
+    }
+    if (!OutdoorsArchiveGeneration && ArchiveState == ESCArchiveState::Ready && Client)
+    {
+        OutdoorsArchiveGeneration = ArchiveGeneration;
+        Outdoors->StartBiome(OutdoorsBiome, ArchiveBuildId, Client.ToSharedRef(), ProcessedCache);
+    }
+    Outdoors->TickBiome();
+    if (Before != Outdoors->GetGround())
+        if (ASCViewerPawn* Pawn = GetViewerPawn()) Pawn->SetOrbitObstacle(OrbitObstacle());
 }
 
 void USCViewerSubsystem::StepEnvironment()
@@ -1496,8 +1546,17 @@ float USCViewerSubsystem::GetLoadProgress() const
     default: return 0.f;
     }
 }
+bool USCViewerSubsystem::IsEnvironmentLoading() const
+{
+    const bool bBiomePending = Outdoors && OutdoorsBiome != TEXT("plain") && !OutdoorsArchiveGeneration &&
+        (ArchiveState == ESCArchiveState::Opening || ArchiveState == ESCArchiveState::Ready);
+    return bEnvironmentPending || EnvJob.IsValid() || EnvExport.IsValid() || EnvParse.IsValid() || EnvPlaceInTicks > 0 ||
+        (EnvLevel && !Environment.IsValid()) || bBiomePending || (Outdoors && Outdoors->IsBiomeLoading());
+}
+
 float USCViewerSubsystem::GetEnvironmentProgress() const
 {
+    if (Outdoors) return Outdoors->GetBiomeProgress();
     if (EnvLevel && !Environment.IsValid()) return 0.5f;
     if (EnvExport.IsValid()) return ExportShare * (EnvProgress ? EnvProgress->GetFraction() : 0.f);
     if (EnvParse.IsValid()) return ExportShare;
@@ -1506,6 +1565,12 @@ float USCViewerSubsystem::GetEnvironmentProgress() const
 }
 FString USCViewerSubsystem::GetEnvironmentPhaseText() const
 {
+    if (Outdoors)
+    {
+        if (OutdoorsBiome != TEXT("plain") && !OutdoorsArchiveGeneration && ArchiveState == ESCArchiveState::Opening)
+            return TEXT("Opening archive for biome");
+        return Outdoors->GetBiomePhase();
+    }
     if (bEnvironmentPending) return TEXT("waiting for the model");
     if (EnvLevel && !Environment.IsValid()) return TEXT("Loading cooked level");
     if (EnvExport.IsValid())
@@ -2006,6 +2071,7 @@ bool USCViewerSubsystem::Tick(float)
     StepLoad(false);
     StepPlayerKit(false);
     StepEnvironment();
+    StepOutdoorsBiome();
     if (VehicleInstances) VehicleInstances->Tick();
     PollClientPanic();
     LogPhaseChange();
