@@ -524,6 +524,7 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
         TestTrue(TEXT("MF_SC_WeatherSurface is non-empty"), FnExprs.Num() >= 10);
         TMap<FName, FGuid> LiveInIds, LiveOutIds;
         bool bHasCustomCode = false;
+        bool bFiltersGroundCover = false;
         int32 WiredOutputs = 0;
         for (const UMaterialExpression* E : FnExprs)
         {
@@ -536,9 +537,14 @@ bool FSCWeatherWetnessTest::RunTest(const FString&)
             }
             if (const auto* Custom = Cast<UMaterialExpressionCustom>(E);
                 Custom && Custom->Code.Contains(TEXT("Drying")) && Custom->Code.Contains(TEXT("noise2p")))
+            {
                 bHasCustomCode = true;
+                bFiltersGroundCover = Custom->Code.Contains(TEXT("groundSnowCoverage")) &&
+                    Custom->Code.Contains(TEXT("unresolvedVariance"));
+            }
         }
         TestTrue(TEXT("MF_SC_WeatherSurface custom HLSL is populated"), bHasCustomCode);
+        TestTrue(TEXT("The saved weather function filters ground cover after thresholding"), bFiltersGroundCover);
         for (const TCHAR* InName : {TEXT("Albedo"), TEXT("Roughness"), TEXT("Normal"), TEXT("Exterior"), TEXT("Ship")})
             TestTrue(FString::Printf(TEXT("MF_SC_WeatherSurface has input %ls"), InName), LiveInIds.Contains(InName));
         for (const TCHAR* OutName : {TEXT("Albedo"), TEXT("Roughness"), TEXT("Normal"), TEXT("Snow")})
