@@ -15,6 +15,7 @@
 #include "RenderUtils.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Rendering/NaniteResources.h"
+#include "NaniteDefinitions.h"
 #include "UObject/StrongObjectPtrTemplates.h"
 #include "Chaos/TriangleMeshImplicitObject.h"
 #include "Chaos/ChaosArchive.h"
@@ -33,6 +34,20 @@
 
 FSCPlainMeshData::FSCPlainMeshData() = default;
 FSCPlainMeshData::~FSCPlainMeshData() = default;
+
+DEFINE_LOG_CATEGORY_STATIC(LogSCMeshBuild, Log, All);
+
+namespace
+{
+bool CheckNaniteUvSets(const FSCDerivedMesh& Data, const FString& Label, FString& Error)
+{
+    const int32 Count = FStaticMeshConstAttributes(Data.Description).GetVertexInstanceUVs().GetNumChannels();
+    if (Count <= NANITE_MAX_UVS) return true;
+    Error = FString::Printf(TEXT("Nanite refused %ls with %d UV sets (limit %d)"), *Label, Count, NANITE_MAX_UVS);
+    UE_LOGF(LogSCMeshBuild, Warning, "%ls", *Error);
+    return false;
+}
+}
 
 FSCDerivedMesh FSCMeshes::Select(const FSCDerivedMesh& Data, const TArray<FTriangleID>& Triangles)
 {
@@ -510,6 +525,7 @@ bool FSCMeshes::InstallCollision(UBodySetup* Body, const TArray<uint8>& Bytes, c
 UStaticMesh* FSCMeshes::Instantiate(const FSCDerivedMesh& Data, UObject* Outer, FName Name, bool bBuildCollision,
                                           UMaterialInterface* Material, FSCMeshBuildStats& Stats, FString& Error, bool bCoarseProxy)
 {
+    if (!bCoarseProxy && Data.bEnableNanite && !CheckNaniteUvSets(Data, Name.ToString(), Error)) return nullptr;
     UStaticMesh* Mesh = ConfigureMesh(Data, Outer, Name, bBuildCollision, Material, Stats, bCoarseProxy);
     if (Data.Description.Triangles().Num() == 0) return Mesh;
     const double Start = FPlatformTime::Seconds();
@@ -534,6 +550,8 @@ UStaticMesh* FSCMeshes::Instantiate(const FSCDerivedMesh& Data, UObject* Outer, 
 UStaticMesh* FSCMeshes::PrepareFineBuild(FSCDerivedMesh& Data, const UStaticMesh& Proxy, FName Name,
     bool bBuildCollision, FSCMeshBuildStats& Stats, UE::Tasks::FTask& SourceCommit)
 {
+    FString Error;
+    if (Data.bEnableNanite && !CheckNaniteUvSets(Data, Name.ToString(), Error)) return nullptr;
     UStaticMesh* Mesh = ConfigureMesh(Data, Proxy.GetOuter(), Name, bBuildCollision, nullptr, Stats, false, &Data.Description);
 #if WITH_EDITOR
     // The source model and its bulk-data UObject already exist. Commit only on this worker
@@ -837,6 +855,7 @@ bool FSCMeshes::BuildNaniteForGate(const FSCDerivedMesh& Data, const FString& La
         return false;
     }
 
+    if (!CheckNaniteUvSets(Data, Label, Error)) return false;
     FMeshNaniteSettings Settings = SettingsOverride ? *SettingsOverride : NaniteSettings(Data);
     Settings.bEnabled = true;
     Settings.TargetMinimumResidencyInKB = MAX_uint32;
@@ -851,6 +870,7 @@ bool FSCMeshes::BuildNaniteForGate(const FSCDerivedMesh& Data, const FString& La
     Out.InputPositions = Vertices.Position;
     Out.InputIndices = Indices;
     Out.InputColors = Vertices.Color;
+    Out.SourceUvSets = Vertices.UVs.Num();
     Out.SectionCastShadows.Reserve(Sections.Num());
     for (const FExtractedSection& Section : Sections)
         Out.SectionCastShadows.Add(!Data.NoShadowSlots.Contains(Section.MaterialIndex));
@@ -884,6 +904,7 @@ bool FSCMeshes::BuildNaniteForGate(const FSCDerivedMesh& Data, const FString& La
     Out.NumClusters = Resources.NumClusters;
     Out.NumRootPages = Resources.NumRootPages;
     Out.NumKeptTriangles = Resources.NumInputTriangles;
+    Out.BuiltUvSets = Built->Render->LODResources[0].VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords();
 #if RHI_RAYTRACING
     ReadRayTracingSlots(*Built->Render, Out);
 #endif
@@ -948,6 +969,7 @@ bool FSCMeshes::BuildNaniteForGate(const FSCDerivedMesh& Data, const FString& La
     Out.NumClusters = Resources.NumClusters;
     Out.NumRootPages = Resources.NumRootPages;
     Out.NumKeptTriangles = Resources.NumInputTriangles;
+    Out.BuiltUvSets = Fallback.Vertices.UVs.Num();
 #if RHI_RAYTRACING
     if (!Fallback.TriangleIndices.IsEmpty())
     {

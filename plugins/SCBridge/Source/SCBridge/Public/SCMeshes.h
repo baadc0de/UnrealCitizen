@@ -140,6 +140,8 @@ struct SCBRIDGE_API FSCNaniteBuildCheck
     uint32 NumRootPages = 0;
     uint32 NumSourceTriangles = 0;
     uint32 NumKeptTriangles = 0;
+    int32 SourceUvSets = 0;
+    int32 BuiltUvSets = 0;
 
     /** Worst-case 3D Euclidean vertex shift (mm) from rounding each axis onto 2^(-PositionPrecision) cm. */
     double MaxQuantizationShiftMm() const

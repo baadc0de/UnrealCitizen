@@ -5,11 +5,28 @@
 class UTextureRenderTarget2DArray;
 namespace SCSeaSpectrum { struct FSeaState; }
 
+struct FSCSeaShorePatch
+{
+    static constexpr int32 Side = 97;
+    static constexpr float StepM = 4.f;
+    FVector CentreM = FVector::ZeroVector;
+    FVector AxisX = FVector::ForwardVector;
+    FVector AxisY = FVector::RightVector;
+    // Signed depth in metres and the exposure to open water.
+    TArray<FVector2f> DepthExposure;
+    SCBRIDGESHADERS_API bool SampleDepth(TFunctionRef<bool(float, float, float&)> Depth);
+    SCBRIDGESHADERS_API void BuildExposure();
+    float RefreshDistanceM() const { return DepthExposure.IsEmpty() ? StepM : 48.f; }
+    SCBRIDGESHADERS_API float ExposureAt(const FVector& BodyPositionM) const;
+};
+
 struct FSCSeaFoamView
 {
     FVector CameraM = FVector::ZeroVector;
     FVector Wind = FVector::ForwardVector;
     double SeaRadiusM = 0.0;
+    TSharedPtr<const FSCSeaShorePatch> Shore;
+    float ShoreInfluence = 1.f;
 };
 
 struct FSCSeaFoamFrame
