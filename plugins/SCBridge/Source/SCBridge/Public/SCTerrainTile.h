@@ -20,7 +20,7 @@ struct SCBRIDGE_API FSCTerrainTile
     TArray<FColor> Weights;  // per post, the shares of the ground layers 1 to 4 in R, G, B, A
     TArray<FVector3f> Positions; // optional, per post: its place from the centre in cm, for ground that is no flat grid
     TArray<FVector2f> Cover;  // optional, living cover and litter in UV1
-    TArray<FVector2f> Climate; // optional, moisture and warmth in UV2; without Cover, UV1 is left zero (WP-W9 §5.3)
+    TArray<FVector2f> Climate; // UV2 holds planet moisture and warmth or biome canopy in X. Without Cover, UV1 is zero.
     int32 SkirtMm = 0;        // optional, the skirt's depth in mm; 0 keeps a quarter of a step
     /** The body's centre from this tile's centre, in cm. With it set, every skirt vertex drops the full depth toward
      *  it — on a round body down is radial, and a coarse tile's edges bend by tens of degrees — while the skirt's

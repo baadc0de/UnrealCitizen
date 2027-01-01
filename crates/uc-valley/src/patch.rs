@@ -1,4 +1,4 @@
-//! An eroded landscape fitted around the existing clearing.
+//! An eroded landscape. Fluvial relief is fitted around the existing clearing.
 
 use uc_planet::erode::{Landscape, local_square};
 
@@ -65,7 +65,7 @@ impl PatchTerrain {
         landscape: Landscape,
         seed: u64,
         first: usize,
-        check: impl FnMut() -> Result<(), E>,
+        mut check: impl FnMut() -> Result<(), E>,
     ) -> Result<Self, E> {
         let surface = |height: &[f64], side, step| Surface {
             side,
@@ -87,8 +87,9 @@ impl PatchTerrain {
                 }
                 centre.map(|v| v / STEP_MM)
             },
-            check,
+            &mut check,
         )?;
+        check()?;
         let mut relief = Relief {
             seed,
             datum_mm,
@@ -106,7 +107,7 @@ impl PatchTerrain {
             (relief.grade_axis, relief.grade_ppm) = relief.fit_grade();
         }
         let half = VIEW_HALF_MM.min((first as i32 - 2) * 128_000);
-        let shape = LandShape::new(half, |point| relief.height_mm(point));
+        let shape = LandShape::new(half, |point| relief.height_mm(point), check)?;
         Ok(Self { relief, shape })
     }
 

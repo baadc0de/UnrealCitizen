@@ -128,6 +128,7 @@ struct Candidate {
     crown: i64,
     shade: i64,
     canopy: bool,
+    extra_rock: bool,
 }
 
 impl Candidate {
@@ -314,18 +315,20 @@ impl<'a> Placement<'a> {
             let change = ramp(115_000, 245_000, radius);
             density = lerp(ONE, mul(forest.habitat, forest.instances(radius, cell.level)), change);
             uphill = mul(change, ramp(70_000, 270_000, forest.rise).max(ramp(16_000, 38_000, fields.slope_mdeg)));
-            if fine_ring && draw(cell.bits(seed, 26), ONE) >= density {
-                return Ok([None; 2]);
-            }
         }
-        fields.light_ppm = self.canopy(cell.level + 1, point)?.light;
-        fields.regrowth_ppm = clearing_regrowth(seed, point).max(mul(600_000, uphill));
+        let extra_rock = fine_ring && draw(cell.bits(seed, 26), ONE) >= density;
+        let picks = if extra_rock {
+            let Some(rock) = self.scatter[scatter_slot][cell.level as usize].standing_rock(cell, fields) else {
+                return Ok([None; 2]);
+            };
+            [Some(rock), None]
+        } else {
+            fields.light_ppm = self.canopy(cell.level + 1, point)?.light;
+            fields.regrowth_ppm = clearing_regrowth(seed, point).max(mul(600_000, uphill));
+            self.scatter[scatter_slot][cell.level as usize].living(cell, point, fields)
+        };
         let mut picked = [None; 2];
-        for (i, pick) in self.scatter[scatter_slot][cell.level as usize]
-            .living(cell, point, fields)
-            .into_iter()
-            .enumerate()
-        {
+        for (i, pick) in picks.into_iter().enumerate() {
             let Some(pick) = pick else {
                 continue;
             };
@@ -369,6 +372,7 @@ impl<'a> Placement<'a> {
                 },
                 shade: pick.shade,
                 canopy: pick.canopy,
+                extra_rock,
             });
         }
         self.raw.insert(cell, picked);
@@ -498,7 +502,7 @@ impl<'a> Placement<'a> {
                 reach + self.radii[level as usize][0] + STEM_GAP_MM,
             ) {
                 for stem in self.kept(other)?.into_iter().flatten() {
-                    if stem.instance.blocks() && touches(stem.horizontal(), stem.stem + STEM_GAP_MM)
+                    if !stem.extra_rock && stem.instance.blocks() && touches(stem.horizontal(), stem.stem + STEM_GAP_MM)
                     {
                         return Ok(false);
                     }
@@ -648,12 +652,15 @@ impl<'a> Placement<'a> {
 
     fn displaced(&mut self, c: Candidate) -> Result<bool> {
         let p = c.horizontal();
-        for level in c.cell.level..EDGES.len() as u32 {
+        let first = if c.extra_rock { 0 } else { c.cell.level };
+        for level in first..EDGES.len() as u32 {
             let reach = c.stem + self.radii[level as usize][0] + STEM_GAP_MM;
             for cell in self.neighbours(level, p, reach) {
                 if self.raw(cell)?.into_iter().flatten().any(|other| {
                     other.instance.blocks()
-                        && other.rank > c.rank
+                        // Fill gaps with new stones without displacing an existing plant or stone.
+                        && (!other.extra_rock && c.extra_rock
+                            || other.extra_rock == c.extra_rock && other.rank > c.rank)
                         && within(
                             delta(p, other.horizontal()),
                             c.stem + other.stem + STEM_GAP_MM,
@@ -874,6 +881,22 @@ mod tests {
         let mut placement = Placement::new(Terrain::new(&key, &kit, crate::terrain::FULL), &kit);
         assert_eq!(placement.cover_at(at).unwrap(), [0; 2]);
     }
+    #[test]
+    fn ring_stones_can_spawn_beyond_the_tree_density_limit() {
+        let (key, mut kit) = crate::kit::read(
+            include_bytes!("../tests/fixtures/key.json"),
+            include_bytes!("../tests/fixtures/kit_min/kit.json"),
+        ).unwrap();
+        kit.rocks[0].chance_ppm = ONE as i32;
+        let patch = crate::PatchTerrain::small(crate::Landscape::Fluvial, key.seed);
+        let mut placement = Placement::new(Terrain::viewer_patch(&key, &kit, &patch), &kit);
+        let found = (175..191).any(|iy| {
+            let cell = Cell { level: WOOD_LEVEL, ix: 212, iy };
+            placement.kept(cell).unwrap().into_iter().flatten().any(|c| c.instance.flags & 4 != 0)
+        });
+        assert!(found, "standing stones use the rock rules beyond the tree line");
+    }
+
     #[test]
     fn shade_tapers_from_the_authored_density_to_the_crown_edge() {
         let density = 800_000;

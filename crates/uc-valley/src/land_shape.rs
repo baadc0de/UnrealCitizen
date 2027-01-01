@@ -28,18 +28,19 @@ pub(crate) struct LandShape {
 }
 
 impl LandShape {
-    pub fn new(half: i32, height: impl Fn([i32; 2]) -> i32) -> Self {
+    pub fn new<E>(half: i32, height: impl Fn([i32; 2]) -> i32, mut check: impl FnMut() -> Result<(), E>) -> Result<Self, E> {
         let side = (2 * half / STEP + 1) as usize;
-        let z: Vec<_> = (0..side * side)
-            .map(|i| {
-                let [x, y] = [i % side, i / side].map(|v| v as i32 * STEP - half);
-                height([x, y])
-            })
-            .collect();
+        let mut z = Vec::with_capacity(side * side);
+        for i in 0..side * side {
+            if i % side == 0 { check()?; }
+            let [x, y] = [i % side, i / side].map(|v| v as i32 * STEP - half);
+            z.push(height([x, y]));
+        }
         let route = downhill(&z, side);
         let area = catchment(&z, &route);
         let mut fields = Vec::with_capacity(z.len());
         for i in 0..z.len() {
+            if i % side == 0 { check()?; }
             let [x, y] = [(i % side) as i32, (i / side) as i32];
             let at = |dx, dy| {
                 let [a, b] = [x + dx, y + dy].map(|p: i32| p.clamp(0, side as i32 - 1) as usize);
@@ -63,7 +64,7 @@ impl LandShape {
             let talus = mul(ramp(3_200, 10_000, upslope), ONE - wet);
             fields.push([wet, crest, talus].map(|v| round(v * 255, ONE) as u8));
         }
-        Self { half, side, fields }
+        Ok(Self { half, side, fields })
     }
 
     pub fn sample(&self, point: [i32; 2]) -> Shape {

@@ -133,7 +133,7 @@ struct FGrid
         Out.Heights.Reserve(Side * Side);
         Out.Weights.Reserve(Side * Side);
         Out.Cover.Reserve(Side * Side);
-        if (!Canopy.IsEmpty()) Out.Climate.Reserve(Side * Side);
+        Out.Climate.Reserve(Side * Side);
         for (int32 Py = Low.Y - 1; Py <= Low.Y + Quads + 1; ++Py)
             for (int32 Px = Low.X - 1; Px <= Low.X + Quads + 1; ++Px)
             {
@@ -143,7 +143,7 @@ struct FGrid
                     (Outside ? *Outside : *this).HeightOnSurface(Coordinate(Px), Coordinate(Py))));
                 Out.Weights.Emplace(Weights[4 * At], Weights[4 * At + 1], Weights[4 * At + 2], Weights[4 * At + 3]);
                 Out.Cover.Emplace(Cover[2 * At] / 255.f, Cover[2 * At + 1] / 255.f);
-                if (!Canopy.IsEmpty()) Out.Climate.Emplace(Canopy[At] / 255.f, 0.f);
+                Out.Climate.Emplace(Canopy.IsEmpty() ? 0.f : Canopy[At] / 255.f, 0.f);
             }
         return Out;
     }
@@ -993,6 +993,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCBiomeCanopyTest, "SCBridge.Import.BiomePatch
 bool FSCBiomeCanopyTest::RunTest(const FString&)
 {
     FBuild Build;
+    FGrid& Core = Build.Grids[0];
+    Core.Posts = 3;
+    Core.StepMm = 1000;
+    Core.Quads = 2;
+    Core.Heights.Init(0, 9);
+    Core.Weights.Init(0, 36);
+    Core.Cover.Init(255, 18);
+    const FSCTerrainTile CoreTile = Core.Tile(0, 0, nullptr);
+    TestEqual(TEXT("tiles with cover alone still supply UV2"), CoreTile.Climate.Num(), CoreTile.Stride() * CoreTile.Stride());
+    TestFalse(TEXT("grass cover does not become canopy"), CoreTile.Climate.ContainsByPredicate(
+        [](const FVector2f& Value) { return Value != FVector2f::ZeroVector; }));
     auto& Far = Build.Grids[2];
     auto& Ring = Build.Grids[1];
     Far.Posts = Ring.Posts = 17;
