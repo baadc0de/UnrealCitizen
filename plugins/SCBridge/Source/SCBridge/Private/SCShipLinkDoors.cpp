@@ -341,7 +341,11 @@ void ASCVehicle::BuildShipDoors()
         Labels.Add(MoveTemp(Label));
     }
     for (int32 Id = 0; Id < ShipDoors.Num(); ++Id) // one lock for a loading platform and its gates
-        if (ShipDoors[Id].bLocked) ShipDoors[OrderedDoor(Id)].bLocked = true;
+        if (const int32 Ordered = OrderedDoor(Id); Ordered != Id && ShipDoors[Id].bLocked)
+        {
+            ShipDoors[Ordered].bLocked = true;
+            ShipDoors[Id].bLocked = false;
+        }
     SCHangarWaypoints::NumberDuplicates(Labels);
     for (int32 Id = 0; Id < ShipDoors.Num(); ++Id) ShipDoors[Id].Label = MoveTemp(Labels[Id]);
     RefreshPanelScreens();
@@ -984,10 +988,14 @@ bool ASCVehicle::ApplyGrantedDoorState(int32 Index, bool bOpen, bool bLocked, bo
 TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
 {
     TArray<FSCShipDoorResult> Results;
+    TSet<int32> Secured;
     const uint64 Serial = GrantsForNew(); // the whole secure is this session's
-    for (int32 Id = 0; Id < ShipDoors.Num(); ++Id)
+    for (int32 Part = 0; Part < ShipDoors.Num(); ++Part)
     {
-        if (ShipDoors[Id].Group != ESCShipDoorGroup::Exterior || IsLiftDriven(Doors[Id].Rig.Get())) continue;
+        if (ShipDoors[Part].Group != ESCShipDoorGroup::Exterior || IsLiftControlled(Part)) continue;
+        const int32 Id = OrderedDoor(Part);
+        if (Secured.Contains(Id)) continue;
+        Secured.Add(Id);
         FSCShipDoorResult& Result = Results.AddDefaulted_GetRef();
         Result.Door = Id;
         Result.Refusal = Grants(Serial) ? DoorOrderRefusal(Id, ESCShipDoorAction::Lock, Actor) : FString(TEXT("Grant session ended"));
@@ -1029,7 +1037,7 @@ TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
             Result.bPending = Result.Refusal.IsEmpty(); // review r9 #18: queued work only
             continue;
         }
-        if ((!IsDoorStateKnown(Id) || IsDoorOpen(Id)) && IsAnyDoorwayOccupied(Id))
+        if (!IsDoorOrderMet(Id, false) && IsAnyDoorwayOccupied(Id))
         {
             Result.Refusal = TEXT("Doorway occupied");
             continue;
@@ -1051,7 +1059,7 @@ TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
             X->Secure.Add(Ordered, SecureId); // its session's (S2), settled when that ends
             Result.bPending = true;
         }
-        else if (IsDoorStateKnown(Id) && !IsDoorOpen(Id)) RequestDoorGrant(Id, ESCShipDoorAction::Lock, Actor, {}, {}, false);
+        else if (IsDoorOrderMet(Id, false)) RequestDoorGrant(Id, ESCShipDoorAction::Lock, Actor, {}, {}, false);
     }
     return Results;
 }
@@ -1069,7 +1077,7 @@ void ASCVehicle::FinishSecureOrders()
         FArbiterSession* X = Grants(Serial); // found after the calls above, and again for each door (I3)
         if (!X || !X->Secure.Remove(Index)) continue;
         // The lock after the close is the same door's fenced write (WP-N5b).
-        if (IsDoorStateKnown(Index) && !IsDoorOpen(Index)) RequestDoorGrant(Index, ESCShipDoorAction::Lock, ShipLinkPlayer(), {}, {}, false);
+        if (IsDoorOrderMet(Index, false)) RequestDoorGrant(Index, ESCShipDoorAction::Lock, ShipLinkPlayer(), {}, {}, false);
     }
 }
 

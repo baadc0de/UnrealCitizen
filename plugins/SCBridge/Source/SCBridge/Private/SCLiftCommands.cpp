@@ -112,8 +112,9 @@ void FSCViewerAutomation::RegisterLiftCommands()
             if (!L || !Args.IsValidIndex(1)) return;
             FString By;
             int32 Door = INDEX_NONE;
+            const int32 From = L->State == ESCLiftState::Moving ? L->FromStop : L->CurrentStop;
             const FSCLiftHost::ELeg Way = V->SweepLiftLeg(L->Id, L->CurrentStop, FCString::Atoi(*Args[1]), By, &Door);
-            UE_LOGF(LogSCLiftCmd, Display, "LIFT_WAY lift=%d from=%d to=%ls way=%ls door=%d label=\"%ls\"", L->Id, L->CurrentStop, *Args[1],
+            UE_LOGF(LogSCLiftCmd, Display, "LIFT_WAY lift=%d from=%d to=%ls way=%ls door=%d label=\"%ls\"", L->Id, From, *Args[1],
                    Way == FSCLiftHost::ELeg::Clear ? TEXT("clear") : Way == FSCLiftHost::ELeg::Wait ? TEXT("wait") : TEXT("blocked"), Door,
                    Door == INDEX_NONE ? TEXT("") : *V->ShipDoorLabel(Door));
         });

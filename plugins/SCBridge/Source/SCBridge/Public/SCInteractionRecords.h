@@ -99,7 +99,7 @@ struct SCBRIDGE_API FSCInteractionPoint
 struct FSCTraversalLink
 {
     FName LocalInteraction;      // the entity's own interaction (GatewayOpen)
-    FString ItemPortName;        // what the tree reaches: a vehicle item port, not resolved by the exporter
+    FString ItemPortName;        // the vehicle item port the traversal reaches
     FName LinkedInteraction;     // delivered there (OpenSelf, Close)
 };
 /** `interiors[].entities[]`: a geometry-less interactive entity (path node, transit gateway, helper-only button, a lift

@@ -15,6 +15,8 @@
 #include "UObject/Package.h"
 #include "Misc/ScopeExit.h"
 #include "SCVehicle.h"
+#include "SCFirstPersonCharacter.h"
+#include "Engine/World.h"
 #include "Components/StaticMeshComponent.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
@@ -524,7 +526,7 @@ bool FSCLiftDispatchTest::RunTest(const FString&)
     if (!ReadC2(*this, M)) return false;
     FSCLift Lift;
     Lift.Init(M.Interiors[0].Lifts[0], [](const FVector& V) { return StopCm(V); });
-    TestTrue(TEXT("handled"), Lift.ReceiveNode(0, TEXT("DoorOpen"), TEXT("floor-003"), TEXT("DoorOpen")));
+    TestFalse(TEXT("a door order at a different stop is refused"), Lift.ReceiveNode(0, TEXT("DoorOpen"), TEXT("floor-003"), TEXT("DoorOpen")));
     TestEqual(TEXT("no doors at another stop"), Lift.State, ESCLiftState::Idle);
     TestFalse(TEXT("GatewayOpen is not a lift input"), Lift.ReceiveNode(0, TEXT("GatewayOpen"), TEXT("x"), NAME_None));
     return true;
@@ -637,6 +639,9 @@ bool FSCFloorPanelOptionsTest::RunTest(const FString&)
     V->Interactions.At(0, TEXT("outer")).Links = {FSCInteractionLink{TEXT("Descend"), TEXT("floor-001"), TEXT("DescentRequest")},
                                                   FSCInteractionLink{TEXT("RequestFloor0"), TEXT("platform"), TEXT("From Elevator call 1")}};
     TestEqual(TEXT("a call button with a floor"), Offers(Outer), TArray<FString>{TEXT("Descend Call Elevator"), TEXT("RequestFloor0 Lower Deck")});
+    V->Interactions.At(0, TEXT("outer")).Links[0] = {TEXT("Descend"), TEXT("platform"), TEXT("Request descent from 1")};
+    TestEqual(TEXT("a call through the carriage is offered alongside the floors"), Offers(Outer),
+              TArray<FString>{TEXT("Descend Call Elevator"), TEXT("RequestFloor0 Lower Deck")});
     FSCFloorPanel& Face = V->FloorPanels.AddDefaulted_GetRef();
     Face.Interior = 0;
     Face.EntityId = TEXT("panel");
@@ -736,6 +741,29 @@ bool FSCFloorPanelAimTest::RunTest(const FString&)
     V->SetFloorPanelHighlight(Panel, Opt);
     TestEqual(TEXT("nothing highlighted off the face"), V->FloorPanels[0].Highlight, INDEX_NONE);
     TestFalse(TEXT("out of reach"), V->AimFloorPanel(Eye, G.PointAt(L.Options[0].Rect.GetCenter()) - Eye, 30, nullptr, Panel, Opt));
+
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Live = World->SpawnActor<ASCVehicle>();
+    auto* Player = World->SpawnActor<ASCFirstPersonCharacter>();
+    Player->Vehicle = Live;
+    Live->Lifts = V->Lifts;
+    Live->Interactions = V->Interactions;
+    Live->FloorPanels.Add(P);
+    auto* LiveFace = NewObject<UStaticMeshComponent>(Live);
+    LiveFace->RegisterComponent();
+    Live->FloorPanels[0].Component = LiveFace;
+    LiveFace->SetWorldLocation(Player->GetInteractionOrigin() - FVector(100, 0, 0));
+    auto TurnTo = [&](int32 Row) {
+        const FVector Target = LiveFace->GetComponentLocation() + G.PointAt(L.Options[Row].Rect.GetCenter());
+        Player->SetActorRotation((Target - Player->GetInteractionOrigin()).Rotation());
+    };
+    TurnTo(0);
+    Player->UpdatePrompt();
+    TurnTo(1);
+    TestTrue(TEXT("the newly aimed row takes the press"), Player->Interact());
+    const FSCPromptOption* Shown = Player->GetPrompt().SelectedOption();
+    TestTrue(TEXT("the press logs the newly aimed row"), Shown && Shown->Label == TEXT("Lower Deck"));
     return true;
 }
 
