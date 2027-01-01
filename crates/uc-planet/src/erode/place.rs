@@ -32,6 +32,7 @@ pub(super) struct Place {
     strike: (f64, f64),
     /// Low, right, high and left side: water leaves here, at height 0.
     open: [bool; 4],
+    outlet: Option<(usize, f64)>,
     rivers_in: Vec<RiverIn>,
     pub cones: Vec<Cone>,
     pub cinder_cones: Vec<Cone>,
@@ -106,10 +107,20 @@ impl Place {
             side_m,
             strike: (libm::sin(strike), libm::cos(strike)),
             open,
+            outlet: None,
             rivers_in,
             cones,
             cinder_cones,
         }
+    }
+
+    /// The inland watershed drains through a single valley mouth.
+    pub(super) fn open_inland_outlet(&mut self) {
+        let side = self.open.iter().position(|&open| open).unwrap();
+        let fraction = 0.09 + 0.09 * chance(self.seed, 47, 0);
+        let along = if chance(self.seed, 48, 0) < 0.5 { fraction } else { 1.0 - fraction };
+        self.outlet = Some((side, along));
+        self.rivers_in.clear();
     }
 
     /// Low bumps, from which the first rivers find their ways.
@@ -126,12 +137,15 @@ impl Place {
 
     /// The square on a grid: `height` as given, everything else from the seed.
     pub(super) fn grid(&self, cells: usize, height: Vec<f64>) -> Grid {
-        let cell_m = self.side_m / cells as f64;
+        self.grid_at(cells, self.side_m / cells as f64, [0.0; 2], height)
+    }
+
+    pub(super) fn grid_at(&self, cells: usize, cell_m: f64, origin: [f64; 2], height: Vec<f64>) -> Grid {
         let field = |value: &dyn Fn(f64, f64) -> f64| -> Vec<f64> {
             (0..cells * cells)
                 .map(|c| {
                     let (x, y) = (c % cells, c / cells);
-                    value((x as f64 + 0.5) * cell_m, (y as f64 + 0.5) * cell_m)
+                    value(origin[0] + (x as f64 + 0.5) * cell_m, origin[1] + (y as f64 + 0.5) * cell_m)
                 })
                 .collect()
         };
@@ -159,6 +173,15 @@ impl Place {
             };
             (cell, river.area_m2)
         };
+        let open = |c: usize| {
+            let Some(edge) = side(c) else { return false };
+            if let Some((outlet, along)) = self.outlet {
+                let at = if edge % 2 == 0 { c % cells } else { c / cells };
+                let mouth = (along * cells as f64) as usize;
+                return edge == outlet && at.abs_diff(mouth) <= (cells / 18).max(1);
+            }
+            self.open[edge]
+        };
         Grid {
             cells,
             cell_m,
@@ -168,9 +191,7 @@ impl Place {
             wear: field(&|x, y| self.wear(x, y)),
             layers: field(&|x, y| self.layers(x, y)),
             rest: field(&|x, y| self.rest(x, y)),
-            open: (0..cells * cells)
-                .map(|c| side(c).is_some_and(|side| self.open[side]))
-                .collect(),
+            open: (0..cells * cells).map(open).collect(),
             rivers_in: self.rivers_in.iter().map(river).collect(),
         }
     }

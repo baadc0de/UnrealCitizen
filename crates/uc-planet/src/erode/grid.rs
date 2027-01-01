@@ -66,8 +66,12 @@ impl Grid {
 
     /// The same square on cells half as wide.
     pub(super) fn finer(&self, place: &Place) -> Grid {
-        let (cells, fine) = (self.cells, 2 * self.cells);
         let cell_m = self.cell_m / 2.0;
+        place.grid(2 * self.cells, self.finer_heights(place, [0; 2], self.cells, cell_m))
+    }
+
+    pub(super) fn finer_heights(&self, place: &Place, start: [usize; 2], width: usize, cell_m: f64) -> Vec<f64> {
+        let (cells, fine) = (self.cells, 2 * width);
         // The two cells beside a fine cell's middle, and the share of the second.
         let between = |k: usize| {
             let at = (k as f64 + 0.5) / 2.0 - 0.5;
@@ -77,9 +81,9 @@ impl Grid {
         };
         let mut height = Vec::with_capacity(fine * fine);
         for y in 0..fine {
-            let (y0, y1, v) = between(y);
+            let (y0, y1, v) = between(y + 2 * start[1]);
             for x in 0..fine {
-                let (x0, x1, u) = between(x);
+                let (x0, x1, u) = between(x + 2 * start[0]);
                 let row = |y: usize| {
                     self.height[y * cells + x0] * (1.0 - u) + self.height[y * cells + x1] * u
                 };
@@ -88,7 +92,7 @@ impl Grid {
                 height.push(row(y0) * (1.0 - v) + row(y1) * v + 0.02 * cell_m * bump);
             }
         }
-        place.grid(fine, height)
+        height
     }
 
     /// Lets the ground creep alike in all rock: each round every inner cell moves by `amount` of its `bend`.

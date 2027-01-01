@@ -16,6 +16,28 @@ use starbreaker_dds::DdsFile;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Component, Path};
+use std::thread::ScopedJoinHandle;
+use std::time::Duration;
+
+fn finish_biome<T, R>(
+    worker: ScopedJoinHandle<'_, Result<R>>,
+    cancel_worker: &CancelToken,
+    mut kit: Result<T>,
+    mut waiting: impl FnMut() -> Result<()>,
+) -> Result<(T, R)> {
+    while kit.is_ok() && !worker.is_finished() {
+        if let Err(error) = waiting() {
+            kit = Err(error);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    if kit.is_err() {
+        cancel_worker.cancel();
+    }
+    let relief = worker.join().map_err(|_| anyhow::anyhow!("biome erosion worker panicked"));
+    Ok((kit?, relief??))
+}
 
 pub use crate::climate_library::Key;
 
@@ -120,11 +142,23 @@ impl Session {
         };
         let (body, ground_tint) = read_body(p4k, &key.body, Some(&key))?;
         let key_bytes = serde_json::to_vec(&key)?;
+        let seed = key.seed;
         let mut kit = library.select_point(key, self.build_id(), &body, true)?;
         kit.ground_tint_srgb = ground_tint;
-        let (mut package, written) = self.build_kit(kit, cancel)?;
+        let ((mut package, written), relief) = std::thread::scope(|scope| {
+            let cancel_worker = CancelToken::default();
+            let worker_token = cancel_worker.clone();
+            let terrain = std::thread::Builder::new().spawn_scoped(scope, move || {
+                uc_valley::PatchTerrain::new(uc_valley::Landscape::Fluvial, seed, || {
+                    worker_token.checkpoint()?;
+                    cancel.map_or(Ok(()), CancelToken::checkpoint)
+                })
+            })?;
+            let kit = self.build_kit(kit, cancel);
+            finish_biome(terrain, &cancel_worker, kit, || self.checkpoint(cancel, 0.92, "Waiting for terrain"))
+        })?;
         let valley = uc_valley::Valley::parse(&key_bytes, &written.manifest)?;
-        let patch = valley.bake_patch(|fraction, phase| self.checkpoint(cancel, 0.92 + 0.06 * fraction, phase))?;
+        let patch = valley.bake_patch(&relief, |fraction, phase| self.checkpoint(cancel, 0.92 + 0.06 * fraction, phase))?;
         package.files.extend(
             patch.into_iter().chain([("kit.json", written.manifest)]).map(|(path, bytes)| ExportedFile {
                 relative_path: path.into(),
@@ -375,6 +409,32 @@ fn write_package(
 fn cover_lookup_pixels(bytes: &[u8]) -> Option<Vec<u8>> {
     let dds = DdsFile::from_bytes(bytes).ok()?;
     dds.decode_rgba(dds.mip_count().checked_sub(1)?).ok()
+}
+
+#[cfg(test)]
+#[test]
+fn terrain_only_wait_reports_cancellation_and_kit_errors_stop_the_worker() {
+    for kit_fails in [false, true] {
+        let cancel = CancelToken::default();
+        let outcome = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                for _ in 0..50 {
+                    cancel.checkpoint()?;
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                anyhow::bail!("terrain kept running")
+            });
+            let kit = if kit_fails { Err(anyhow::anyhow!("kit failed")) } else { Ok(()) };
+            finish_biome::<_, ()>(worker, &cancel, kit, || Err(crate::cancellation::Error::Cancelled.into()))
+        });
+        assert!(cancel.is_cancelled());
+        let error = outcome.unwrap_err();
+        if kit_fails {
+            assert_eq!(error.to_string(), "kit failed");
+        } else {
+            assert!(error.is::<crate::cancellation::Error>());
+        }
+    }
 }
 
 #[cfg(test)]
