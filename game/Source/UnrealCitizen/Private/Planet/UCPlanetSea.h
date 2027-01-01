@@ -23,7 +23,7 @@ UMaterialInstanceDynamic* CreateMaterial(UObject& Owner);
 int32 WaveTierForLevel(uint8 Level, uint8 LeafLevel);
 void WpoFadeRanges(double RadiusM, uint8 LeafLevel, float (&OutStartM)[WpoBandCount], float (&OutEndM)[WpoBandCount]);
 float LeafSpacingM(double RadiusM, uint8 LeafLevel);
-void ApplyGroundShore(UStaticMeshComponent& Component, const FUCPlanetTilePlacement& Placement);
+void ApplyShoreCoordinates(UStaticMeshComponent& Component, const FUCPlanetTilePlacement& Placement, bool bHasSea);
 void ApplySpectrum(UMaterialInstanceDynamic& Material, const FSCSeaFrame& Frame, const SCSeaSpectrum::FSeaState& State,
                    uint64 Seed, const FVector& Wind, const FVector& PrevWind,
                    const float (&FadeStartM)[WpoBandCount], const float (&FadeEndM)[WpoBandCount]);

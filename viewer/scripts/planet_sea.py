@@ -26,8 +26,8 @@ SEA_FOAM_INCLUDE = "/Plugin/SCBridge/Private/SCSeaFoam.ush"
 SEA_SHORE_INCLUDE = "/Plugin/SCBridge/Private/SCSeaShore.ush"
 
 _BODY_COORDS = """
-float3 p = float3(XY, ZCell.x);
-int3 origin = int3(round(float3(CellXY, ZCell.y)));
+float3 p = float3(XY, PhaseZDepth.x);
+int3 origin = int3(round(WaveCell));
 float3 up = normalize(float3(origin) + p);
 """
 

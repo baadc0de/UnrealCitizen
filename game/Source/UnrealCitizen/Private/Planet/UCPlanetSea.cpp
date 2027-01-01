@@ -15,6 +15,13 @@ namespace
 {
 constexpr int32 SeaSlot = 1;
 constexpr int32 SkirtSlot = 2;
+constexpr double WaveCellCm = double(SCSeaSpectrum::MeshCellM) * 100.0;
+
+FVector IntegralWaveCell(const FVector& PositionCm)
+{
+    const FVector Centre = PositionCm / WaveCellCm;
+    return FVector(FMath::FloorToDouble(Centre.X), FMath::FloorToDouble(Centre.Y), FMath::FloorToDouble(Centre.Z));
+}
 }
 
 UMaterialInstanceDynamic* UCPlanetSea::CreateMaterial(UObject& Owner)
@@ -59,14 +66,19 @@ float UCPlanetSea::LeafSpacingM(double RadiusM, uint8 LeafLevel)
     return float(SCPlanetLattice::NominalEdgeM(RadiusM, LeafLevel) / (UC_PLANET_TILE_SIDE - 3));
 }
 
-void UCPlanetSea::ApplyGroundShore(UStaticMeshComponent& Component, const FUCPlanetTilePlacement& Placement)
+void UCPlanetSea::ApplyShoreCoordinates(UStaticMeshComponent& Component, const FUCPlanetTilePlacement& Placement, bool bHasSea)
 {
-    if (!Placement.bGroundHasShore) return;
+    if (!Placement.bGroundHasShore && !bHasSea) return;
 
-    constexpr double CellCm = double(SCSeaSpectrum::MeshCellM) * 100.0;
-    const FVector Centre = Placement.RelativeTransform.GetLocation() / CellCm;
-    const FVector Cell(FMath::FloorToDouble(Centre.X), FMath::FloorToDouble(Centre.Y), FMath::FloorToDouble(Centre.Z));
-    const FVector Offset = Centre - Cell;
+    const FVector PositionCm = Placement.RelativeTransform.GetLocation();
+    const FVector Cell = IntegralWaveCell(PositionCm);
+    if (!Placement.bGroundHasShore)
+    {
+        const float WaveCell[] = {float(Cell.X), float(Cell.Y), float(Cell.Z)};
+        Component.SetCustomPrimitiveDataFloatArray(GroundShoreCpd + 1, MakeArrayView(WaveCell));
+        return;
+    }
+    const FVector Offset = PositionCm / WaveCellCm - Cell;
     const FVector X = Placement.RelativeTransform.GetUnitAxis(EAxis::X);
     const FVector Y = Placement.RelativeTransform.GetUnitAxis(EAxis::Y);
     // Keep the frame body-relative even when the actor or world origin moves.
@@ -191,7 +203,6 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
 {
     constexpr int32 Quads = UC_PLANET_TILE_SIDE - 3;
     constexpr int32 Side = Quads + 1;
-    constexpr double WaveCellCm = double(SCSeaSpectrum::MeshCellM) * 100.0;
     // Keep an exactly level beach out of the depth tie. The mesh remains inside the requested sea sphere.
     const double SeaRadiusCm = RadiusM * 100.0 + SeaMm * 0.1 - SurfaceBiasCm;
     const double EdgeStepCm = SCPlanetLattice::NominalEdgeM(RadiusM, Tile.level) * 100.0 / Quads;
@@ -199,8 +210,7 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
     const double SkirtCm = EdgeStepCm * EdgeStepCm / SeaRadiusCm + 2.0;
     const double OverlapCm = FMath::Max(2.0, EdgeStepCm * 0.04);
     const FVector Centre = Placement.GetLocation();
-    const FVector WaveCell(FMath::FloorToDouble(Centre.X / WaveCellCm), FMath::FloorToDouble(Centre.Y / WaveCellCm),
-                           FMath::FloorToDouble(Centre.Z / WaveCellCm));
+    const FVector WaveCell = IntegralWaveCell(Centre);
 
     Out.bHasGeometry = true;
     FMeshDescription& Mesh = Out.Description;
@@ -212,7 +222,8 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
         Attributes.GetPolygonGroupMaterialSlotNames()[EmptyGround] = TEXT("Slot_0");
         Out.MaterialNames.Add(TEXT("Ground"));
     }
-    Attributes.GetVertexInstanceUVs().SetNumChannels(Shore.IsEmpty() ? 4 : 5);
+    auto UVs = Attributes.GetVertexInstanceUVs();
+    UVs.SetNumChannels(FMath::Max(3, UVs.GetNumChannels()));
     Mesh.ReserveNewVertices(Side * Side + 4 * Quads);
     Mesh.ReserveNewVertexInstances(Side * Side + 4 * Quads);
     Mesh.ReserveNewTriangles(2 * Quads * Quads + 8 * Quads);
@@ -234,7 +245,6 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
     auto Tangents = Attributes.GetVertexInstanceTangents();
     auto Signs = Attributes.GetVertexInstanceBinormalSigns();
     auto Colours = Attributes.GetVertexInstanceColors();
-    auto UVs = Attributes.GetVertexInstanceUVs();
     const uint8 PostLevel = Tile.level + 6;
 
     const auto Vertex = [&](int32 X, int32 Y, double DropCm) {
@@ -272,14 +282,13 @@ void UCPlanetSea::Append(const UcPlanetTile& Tile, TConstArrayView<UcPlanetPost>
         // Keep the local offset precise across tiles at planetary distances.
         const FVector Phase = (Surface - WaveCell * WaveCellCm) / WaveCellCm;
         UVs.Set(Corner, 0, FVector2f(float(Phase.X), float(Phase.Y)));
-        UVs.Set(Corner, 1, FVector2f(float(Phase.Z), float(WaveCell.Z)));
-        UVs.Set(Corner, 2, FVector2f(float(WaveCell.X), float(WaveCell.Y)));
+        // The primitive supplies the integral cell. The vertex supplies only the local offset.
+        UVs.Set(Corner, 2, ShoreGradient);
         const UcPlanetPost& Post = Posts[PostIndex];
-        const FVector2f DepthSlope = Shore.IsEmpty()
-            ? FVector2f(float(FMath::Clamp((double(SeaMm) - Post.height_mm) * 0.001, -1024.0, 1024.0)), 0.f)
-            : Shore[PostIndex];
-        UVs.Set(Corner, 3, DepthSlope);
-        if (!Shore.IsEmpty()) UVs.Set(Corner, 4, ShoreGradient);
+        const float Depth = Shore.IsEmpty()
+            ? float(FMath::Clamp((double(SeaMm) - Post.height_mm) * 0.001, -1024.0, 1024.0))
+            : Shore[PostIndex].X;
+        UVs.Set(Corner, 1, FVector2f(float(Phase.Z), Depth));
         Colours[Corner] = FVector4f(FLinearColor(FColor(Post.record[0], Post.record[1], Post.record[2], Post.record[3])));
         return Corner;
     };
