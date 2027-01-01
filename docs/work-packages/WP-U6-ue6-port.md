@@ -537,6 +537,21 @@ off, 7.7 ms on. The gain is largest in shadow next to lit floor (the C2's landin
 bright reflection of a lamp in the glass of two escape pod windows is gone with the cache on. The cause is not known yet.
 The owner decided the same day to turn it on.
 
+**The lost GPU device, 2027-01-01.** With the cache on, the viewer sometimes loses the GPU device (`DXGI_ERROR_DEVICE_HUNG`) in the first
+seconds of a start: a page fault in a closest-hit shader of the cache's material pass, at an address without a resource. Counted in fresh
+starts with the machine to itself (RTX 4090, 1080p, a Gladius outdoors):
+
+| Build | As it was | Every visible record written again in each frame (`r.RayTracing.PersistentSBT.ForceAlwaysDirty=1`) | No persistent table (`r.RayTracing.PersistentSBT=0`) |
+| --- | --- | --- | --- |
+| `35afe4b7` | 9 lost of 187 | 4 of 80 | **0 of 80** |
+| newer (`1b716c57`, `997f2fe9`) | 1 of 155 | - | 0 of 65 |
+
+So the address stands in a hit record that no visible mesh owns. Both projects set `r.RayTracing.PersistentSBT=0`: the table is made new in each
+frame. It costs 1.3 ms per frame (8.6 to 9.9 ms) with a C2 in the large hangar and nothing outdoors with one small ship (three profiles each,
+RTX 4090, 1080p). The engine's likely fault: it lets go of what a cleared record points to without emptying the record
+(`ClearHitRecordData` in `D3D12RayTracing.cpp`), and never clears the records of the last frame's dynamic meshes. The setting goes when a
+repair of that has passed the same count.
+
 ### 7.4 Machine notes
 
 - **`-Force` prep needs the commit limit to itself.** It rebuilds every ship and place of a scenario in one editor
