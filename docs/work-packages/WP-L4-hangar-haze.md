@@ -81,7 +81,8 @@ UE keeps the previous 0.25 calibration and caps the unshaped optical depth acros
 **Proposed 1080p incremental fog budgets and fallback order:**
 - **RTX 4090 (60 fps):** **0.45 ms** target / **0.60 ms** cap (measured `+0.27 ms` uniform + headroom for `MD_Volume` voxelization and station light counts).
 - **RTX 3080 (30 fps):** **0.75 ms** target / **1.00 ms** cap (estimated ~2x 4090; unmeasured on 3080).
-- **Falls away first when missed:** (1) `r.VolumetricFog.GridPixelSize 8 -> 16` (`GridSizeZ 64`, ~34 % saving); (2) `r.MegaLights.Volume.GridPixelSize 8 -> 16`, `GridSizeZ 128 -> 64` (~54 % total saving); (3) disable `MD_Volume` 3D noise; (4) shorten volumetric distance (`180 -> 100 m`) and restrict `bCastVolumetricShadow` to authored casters; (5) disable volumetric fog (matching `low_cloud_quality` in `rays.patch`).
+- **Falls away first when missed:** (1) `r.VolumetricFog.GridPixelSize 8 -> 16` (`GridSizeZ 64`, ~34 % saving); (2) `r.MegaLights.Volume.GridPixelSize 8 -> 16`, `GridSizeZ 128 -> 64` (~54 % total saving); (3) disable `MD_Volume` 3D noise; (4) shorten volumetric distance (`180 -> 100 m`) and restrict `bCastVolumetricShadow` to authored casters; (5) lower the strength (`sc.Look.HazeStrength`). The haze is not switched off to save time (the owner, 2026-12-31: "Adjust haze strength, do not disable"); the setting for low cloud quality still does that and is to change (board 2).
+- **Measured with the machine to itself** (2027-01-01, RTX 4090, 1080p, the haze on against off): the hangar bay **+0.163 ms**, the C2's hold **+0.121 ms** of GPU time. The RTX 3080 is not measured.
 
 **Decided by the owner on 2026-12-31: yes to all three recommendations.** The questions were:
 1. **Budgets:** Adopt **0.45 ms (0.60 ms cap)** on RTX 4090 and **0.75 ms (1.00 ms cap)** on RTX 3080 at 1080p with the five-step degradation order above? *Recommendation: yes.*
