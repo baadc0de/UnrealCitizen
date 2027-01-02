@@ -16,10 +16,12 @@
 #include "SCSky.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialExpressionCustom.h"
-#include "Materials/MaterialExpressionTextureObject.h"
 #include "Materials/Material.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpressionTextureObject.h" // MaterialBuild, a developer module: not in a game target
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCSkyCanopyRainTest, "SCBridge.Weather.CanopyRain",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

@@ -1176,9 +1176,14 @@ bool FSCMaterialsValleyGround::RunTest(const FString&)
         TestFalse(FString(TEXT("refused: ")) + Bad, FSCMaterialBuilder::DescribeGround(Kit, Bad, D, Error) || Error.IsEmpty());
     }
     Error.Reset();
-    const FString BodyKit = TEXT(R"({"version":2,"ground":[{"use":"soil","surface":"sand","color":"sand.dds"}]})");
-    TestFalse(TEXT("whole-body ground kit refused"), FSCMaterialBuilder::DescribeGround(BodyKit, TEXT("{\"ground\":[0]}"), D, Error));
-    TestTrue(TEXT("names the supported version in one line"), Error.Contains(TEXT("version 1")) && !Error.Contains(TEXT("\n")));
+    const auto BodyKit = [](int32 Version) {
+        return FString::Printf(TEXT(R"({"version":%d,"ground":[{"use":"soil","surface":"sand","color":"sand.dds"}]})"), Version);
+    };
+    TestTrue(TEXT("a whole body's ground kit is read"), FSCMaterialBuilder::DescribeGround(BodyKit(2), TEXT("{\"ground\":[0]}"), D, Error));
+    TestEqual(TEXT("with its layer"), D.GroundLayers.Num(), 1);
+    Error.Reset();
+    TestFalse(TEXT("a later version is refused"), FSCMaterialBuilder::DescribeGround(BodyKit(3), TEXT("{\"ground\":[0]}"), D, Error));
+    TestTrue(TEXT("and named in one line"), Error.Contains(TEXT("version")) && !Error.Contains(TEXT("\n")));
     return true;
 }
 
