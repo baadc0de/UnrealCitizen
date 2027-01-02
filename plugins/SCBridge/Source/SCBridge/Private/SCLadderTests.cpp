@@ -1324,7 +1324,12 @@ bool FSCLadderMiddleOnAimedTest::RunTest(const FString&)
     Call.RadiusCm = 300;
     TestEqual(TEXT("nor does a call point that is used without looking at it"), F.Offered(), Front);
     Call.ViewAngleLimit = 20;
+    TestEqual(TEXT("nor one that is looked at and has nothing to offer"), F.Offered(), Front);
+    Call.Panel.Choices.AddDefaulted_GetRef().Name = TEXT("Call");
     TestEqual(TEXT("one that is looked at does"), F.Offered(), FName());
+    Call.ViewAngleLimit = 0;
+    TestEqual(TEXT("unless it is used without looking at it"), F.Offered(), Front);
+    Call.ViewAngleLimit = 20;
 
     auto* OtherAnchor = NewObject<USceneComponent>(F.Ship);
     OtherAnchor->SetupAttachment(F.Ship->GetRootComponent());
